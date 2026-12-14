@@ -172,7 +172,7 @@ def _roots(cfg, paths):
             data = tree.load_file(entry)
             config_dirs.append((entry.parent, data))
             # An integration repo with a development configuration.yaml is still an integration repo.
-            integ_dirs += _integration_repo(entry.parent)
+            integ_dirs += _integration_repo(entry.parent, config_folder=True)
             roots.append((tree.rel(entry), data))
             roots.extend((tree.rel(entry), body) for body in loader.packages(data))
             for kind in ("automation", "script"):
@@ -189,6 +189,11 @@ def _roots(cfg, paths):
             found = sorted(x for x in base.rglob("*") if x.suffix in (".yaml", ".yml") and x.is_file())
         found = [x for x in found if not loader.is_secrets_file(x)]
         if not found:
+            hint = sorted(x.parent.parent for x in base.glob("**/custom_components/*/manifest.json"))
+            if hint:
+                raise config_mod.ConfigError(
+                    f"no YAML files to check in {p}; it holds custom integrations ({_plain(cfg)(hint[0])}): to run the "
+                    f"Q rules on them, name them in `integrations` (e.g. integrations = [\"{_plain(cfg)(hint[0])}\"])")
             raise config_mod.ConfigError(f"no YAML files to check in {p}")
         tree = loader.Tree(root=cfg.root, boundary=cfg.root)
         for f in found:
@@ -197,14 +202,31 @@ def _roots(cfg, paths):
     return trees, roots, blueprints, config_dirs, integ_dirs
 
 
-def _integration_repo(base: Path):
-    """A standalone integration repo, as HACS lays one out: hacs.json at the root and exactly one
-    integration under custom_components/. Its integration is checked by default."""
+PROJECT_FILES = ("pyproject.toml", "setup.cfg", "setup.py")
+
+
+def _integration_repo(base: Path, config_folder: bool = False):
+    """A standalone integration repo, as HACS lays one out: hacs.json at the root and its
+    integrations under custom_components/. They are checked by default. A folder that also has a
+    configuration.yaml is a config folder, unless it carries Python project metadata as well: an
+    integration repo with a development configuration.yaml does (all three HACS repos probed for
+    0.6.0 have pyproject.toml and setup.cfg), and a Home Assistant config folder does not."""
     cc = base / "custom_components"
     if not ((base / "hacs.json").is_file() and cc.is_dir()):
         return []
-    found = integrations.folders(cc)
-    return found if len(found) == 1 else []
+    if config_folder and not any((base / f).is_file() for f in PROJECT_FILES):
+        return []
+    return integrations.folders(cc)
+
+
+def _unlisted_note(cfg, container: Path, named: set) -> str | None:
+    """A note naming each integration in `container` that the Q rules will not check, so one added
+    later is never left out silently."""
+    left = [f.name for f, _b in integrations.folders(container) if f.resolve() not in named]
+    if not left:
+        return None
+    return (f"{_plain(cfg)(container)}: not checked by the Q rules: {', '.join(left)}; to check one, name it in "
+            f"`integrations` (e.g. integrations = [\"{_plain(cfg)(container / left[0])}\"])")
 
 
 def _plain(cfg):
@@ -226,18 +248,23 @@ def _integrations(cfg, config_dirs, integ_dirs, model, files, notes, meta):
     found = list(integ_dirs)
     for p in cfg.integrations:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
+        if base.exists() and not base.is_dir():
+            raise config_mod.ConfigError(f"integrations entry must be a folder (an integration, or a folder of them): {p}")
         if not base.is_dir():
             raise config_mod.ConfigError(f"integrations path not found: {p}")
         here = integrations.folders(base)
         if not here:
             raise config_mod.ConfigError(f"integrations path has no manifest.json: {p}")
         found += here
-    for folder, _data in config_dirs:
-        cc = folder / "custom_components"
-        named = {f.resolve() for f, _b in found}
-        if cc.is_dir() and not cfg.integrations and any(f.resolve() not in named for f, _b in integrations.folders(cc)):
-            notes.append(f"{_plain(cfg)(cc)}: not checked by the Q rules; name the integrations to check in "
-                         f"`integrations` (e.g. integrations = [\"custom_components/<domain>\"])")
+    # Each folder of integrations the run can see: a config folder's custom_components/, and the folder
+    # holding each named integration. Any integration in one that is not checked gets named in a note.
+    named = {f.resolve() for f, _b in found}
+    containers = [folder / "custom_components" for folder, _data in config_dirs]
+    containers += [f.parent for f, bound in found if f == bound]  # an integration named on its own
+    for cc in dict.fromkeys(c for c in containers if c.is_dir()):
+        note = _unlisted_note(cfg, cc, named)
+        if note:
+            notes.append(note)
     shown = _plain(cfg)
     seen = set()
     for folder, bound in found:

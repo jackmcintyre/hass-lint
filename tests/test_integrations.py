@@ -53,7 +53,7 @@ def test_a_config_folders_custom_components_is_opt_in(config, capsys):
     integration(config / "custom_components" / "thing")
     code, lines, err = run(capsys)
     assert code == 0 and lines == []
-    assert "custom_components: not checked by the Q rules; name the integrations to check in `integrations`" in err
+    assert 'custom_components: not checked by the Q rules: thing; to check one, name it in `integrations`' in err
 
 
 def test_a_standalone_integration_repo_is_checked_by_default(tmp_path, monkeypatch, capsys):
@@ -70,9 +70,56 @@ def test_an_integration_repo_with_a_dev_configuration_yaml_is_still_checked(tmp_
     integration(tmp_path / "custom_components" / "thing")
     (tmp_path / "hacs.json").write_text('{"name": "Thing"}\n')
     (tmp_path / "configuration.yaml").write_text("default_config:\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'thing'\n")  # as in every HACS repo probed
     monkeypatch.chdir(tmp_path)
     code, lines, err = run(capsys)
     assert code == 1 and [x.split()[1] for x in lines] == ["Q202"] and "not checked by the Q rules" not in err
+
+
+def test_a_config_folder_with_a_hacs_json_is_still_a_config_folder(tmp_path, monkeypatch, capsys):
+    # Review round 2, L1: configuration.yaml + hacs.json and no Python project files is a config folder.
+    integration(tmp_path / "custom_components" / "thirdparty")
+    (tmp_path / "hacs.json").write_text('{"name": "x"}\n')
+    (tmp_path / "configuration.yaml").write_text("default_config:\n")
+    monkeypatch.chdir(tmp_path)
+    code, lines, err = run(capsys)
+    assert code == 0 and lines == [] and "not checked by the Q rules: thirdparty" in err
+
+
+def test_an_integration_repo_with_several_integrations_checks_them_all(tmp_path, monkeypatch, capsys):
+    # L3: a HACS repo with two integrations used to say "no YAML files to check".
+    integration(tmp_path / "custom_components" / "a")
+    integration(tmp_path / "custom_components" / "b")
+    (tmp_path / "hacs.json").write_text('{"name": "x"}\n')
+    monkeypatch.chdir(tmp_path)
+    code, lines, _ = run(capsys)
+    assert code == 1 and sorted(x.split(":")[0] for x in lines) == ["custom_components/a/sensor.py",
+                                                                    "custom_components/b/sensor.py"]
+
+
+def test_integrations_out_of_reach_get_a_hint(tmp_path, monkeypatch, capsys):
+    # L3: a hacs.json in a subfolder: no YAML, but say how to run the Q rules.
+    integration(tmp_path / "sub" / "custom_components" / "one")
+    (tmp_path / "sub" / "hacs.json").write_text('{"name": "x"}\n')
+    monkeypatch.chdir(tmp_path)
+    code, _lines, err = run(capsys)
+    assert code == 2 and "it holds custom integrations (sub/custom_components)" in err
+    assert 'name them in `integrations` (e.g. integrations = ["sub/custom_components"])' in err
+
+
+def test_unlisted_integrations_are_named(tmp_path, monkeypatch, capsys):
+    # L2: with `integrations` set, a second integration beside the named one is never left out silently.
+    integration(tmp_path / "custom_components" / "mine")
+    integration(tmp_path / "custom_components" / "added_later")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.yaml").write_text("input_boolean:\n  x:\n")
+    (tmp_path / "hass-lint.toml").write_text('paths = ["pkg"]\nintegrations = ["custom_components/mine"]\n')
+    monkeypatch.chdir(tmp_path)
+    code, lines, err = run(capsys)
+    assert code == 1 and all(x.startswith("custom_components/mine/") for x in lines)
+    assert "custom_components: not checked by the Q rules: added_later; to check one" in err
+    (tmp_path / "hass-lint.toml").write_text('paths = ["pkg"]\nintegrations = ["custom_components"]\n')
+    assert "not checked by the Q rules" not in run(capsys)[2]
 
 
 def test_a_repo_without_hacs_json_is_not_an_integration_repo(tmp_path, monkeypatch, capsys):
@@ -112,9 +159,11 @@ def test_integrations_key(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("value, why", [('["nope"]', "integrations path not found: nope"),
+                                        ('["file.py"]', "integrations entry must be a folder (an integration, or a folder of them): file.py"),
                                         ('["empty"]', "integrations path has no manifest.json: empty")])
 def test_integrations_key_must_name_integrations(tmp_path, monkeypatch, capsys, value, why):
     (tmp_path / "empty").mkdir()
+    (tmp_path / "file.py").write_text("X = 1\n")
     (tmp_path / "configuration.yaml").write_text("default_config:\n")
     (tmp_path / "hass-lint.toml").write_text(f"integrations = {value}\n")
     monkeypatch.chdir(tmp_path)
