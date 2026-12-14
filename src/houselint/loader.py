@@ -13,7 +13,11 @@ from dataclasses import dataclass
 import yaml
 
 
-class IncludeNotSupported(Exception):
+class LoadError(Exception):
+    """A file houselint cannot read as HA package YAML. The message never quotes file content."""
+
+
+class IncludeNotSupported(LoadError):
     """An `!include` family tag, which slice 1 refuses instead of guessing."""
 
 
@@ -67,6 +71,7 @@ def _build(node, loader, path):
             f"{tag} is not supported yet; point houselint at the package directories instead"
         )
     if isinstance(node, yaml.ScalarNode):
+        loader.spans.append(((node.start_mark.line, node.start_mark.column), (node.end_mark.line, node.end_mark.column)))
         if tag.startswith("!"):
             return Placeholder(tag, node.value, node.start_mark.line + 1, node.start_mark.column + 1)
         value = loader.construct_object(node)
@@ -85,19 +90,32 @@ def _build(node, loader, path):
             key = _build(key_node, loader, path)
             if isinstance(key, Placeholder):
                 key = f"{key.tag} {key.value}"
+            if isinstance(key, (dict, list)):
+                raise LoadError(
+                    f"{path}:{key_node.start_mark.line + 1}:{key_node.start_mark.column + 1}: "
+                    "a mapping key must be a plain value, not a list or a mapping"
+                )
             out[key] = _build(value_node, loader, path)
             out.key_lines[key] = key_node.start_mark.line + 1
         return out
     raise TypeError(f"unexpected YAML node {node!r}")
 
 
-def load(text: str, path: str = "<string>"):
-    """Parse one YAML document. Returns None for an empty file."""
+def load_with_spans(text: str, path: str = "<string>"):
+    """(data, spans): data is None for an empty file; spans are every scalar's
+    ((line, col), (end line, end col)), 0-based, so a caller can tell a real
+    comment from a `#` inside a string or block scalar."""
     loader = _Loader(text)
+    loader.spans = []
     try:
         node = loader.get_single_node()
         if node is None:
-            return None
-        return _build(node, loader, path)
+            return None, []
+        return _build(node, loader, path), loader.spans
     finally:
         loader.dispose()
+
+
+def load(text: str, path: str = "<string>"):
+    """Parse one YAML document. Returns None for an empty file."""
+    return load_with_spans(text, path)[0]

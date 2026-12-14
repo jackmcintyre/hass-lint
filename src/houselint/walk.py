@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from .loader import LDict, LList, Node
 
-ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$", re.IGNORECASE)  # HA lowercases ids; we fold
 
 
 @dataclass
@@ -25,6 +25,7 @@ class Ref:
     line: int
     col: int
     where: str  # trigger, condition or action
+    raw: str = ""  # as written, before case-folding
 
 
 @dataclass
@@ -115,7 +116,7 @@ class _Walker:
                 if part.lower() in ("all", "none", ""):
                     continue
                 if ENTITY_ID.match(part):
-                    self.m.refs.append(Ref(part, self.path, line, col, where))
+                    self.m.refs.append(Ref(part.lower(), self.path, line, col, where, raw=part))
 
     def _target(self, node, where, fallback):
         target = node.get("target")
@@ -244,7 +245,7 @@ class _Walker:
 
     def declare(self, entity_id):
         if isinstance(entity_id, str) and ENTITY_ID.match(entity_id):
-            self.m.declared.add(entity_id)
+            self.m.declared.add(entity_id.lower())
 
     def declare_entity(self, domain, item):
         """A template entity or a legacy platform entity: id from default_entity_id, object_id or name."""

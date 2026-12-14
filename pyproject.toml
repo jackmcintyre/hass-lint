@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "houselint"
-version = "0.1.0"
+version = "0.1.1"
 description = "Guardrails for AI-built Home Assistant config: a static linter for HA YAML packages."
 readme = "README.md"
 license = "Apache-2.0"
@@ -20,6 +20,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 # One process, always: no xdist fan-out even where it is installed.
 addopts = "-p no:xdist -p no:cacheprovider"
 

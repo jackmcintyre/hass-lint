@@ -98,7 +98,7 @@ def t101(model: Model, _config) -> list[Finding]:
 
 def _allowed(route: dict, file: str, name: str) -> bool:
     for file_glob, names in route.get("allow", {}).items():
-        if fnmatch.fnmatchcase(file, file_glob) and any(fnmatch.fnmatchcase(name, n) for n in names):
+        if fnmatch.fnmatchcase(file, file_glob) and any(fnmatch.fnmatchcase(name, n.lower()) for n in names):
             return True
     return False
 
@@ -107,7 +107,8 @@ def a201(model: Model, config) -> list[Finding]:
     out = []
     for call in model.calls:
         for pattern, route in config.routes.items():
-            if fnmatch.fnmatchcase(call.name, pattern) and not _allowed(route, call.file, call.name):
+            name = call.name.lower()  # HA lowercases service names
+            if fnmatch.fnmatchcase(name, pattern.lower()) and not _allowed(route, call.file, name):
                 via = route["via"]
                 msg = (
                     f"call `{via}` instead of `{call.name}` (route `{pattern}` in {config.name}). "
@@ -136,8 +137,9 @@ def r301(model: Model, config) -> list[Finding]:
         same_domain = [e for e in known if e.startswith(domain + ".")]
         close = difflib.get_close_matches(ref.entity_id, same_domain, n=1, cutoff=0.8)
         hint = f" Did you mean `{close[0]}`?" if close else ""
+        written = f"`{ref.raw}` (read as `{ref.entity_id}`)" if ref.raw and ref.raw != ref.entity_id else f"`{ref.entity_id}`"
         msg = (
-            f"`{ref.entity_id}` in this {ref.where} is not in the entity inventory ({config.inventory_name}) "
+            f"{written} in this {ref.where} is not in the entity inventory ({config.inventory_name}) "
             f"and no package here declares it; correct the id or declare the entity.{hint} "
             f"Only literal ids are checked, not ids inside templates"
         )

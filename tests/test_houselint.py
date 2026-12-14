@@ -330,3 +330,123 @@ def test_bad_config_is_exit_2(repo, capsys, tmp_path):
 def test_missing_inventory_is_exit_2(repo, capsys):
     code, _, err = run(capsys, "--inventory", "nope.txt")
     assert code == 2 and "inventory file not found" in err
+
+
+# --- v0.1.1: secrets, the exit-2 contract, case-folding, opt-out parsing ---------
+
+SECRET = "hunter2-do-not-print"
+
+
+def test_secrets_files_are_never_read_or_printed(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "secrets.yaml").write_text(f"api_key: [{SECRET}\n")  # malformed: would fail to parse if read
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "my_secrets.yml").write_text(f"x: {{{SECRET}\n")
+    (tmp_path / "ok.yaml").write_text("input_boolean:\n  a:\n    name: A\n")
+    code, lines, err = run(capsys, ".")
+    assert code == 0
+    assert SECRET not in "\n".join(lines) + err
+
+
+def test_parse_error_names_the_line_but_never_quotes_it(repo, capsys):
+    repo("a.yaml", f"script:\n  s:\n    sequence: [{SECRET}\n")
+    code, lines, err = run(capsys)
+    assert code == 2
+    assert "packages/a.yaml:" in err and "does not parse" in err
+    assert SECRET not in err and lines == []
+
+
+def test_non_scalar_key_is_exit_2(repo, capsys):
+    repo("a.yaml", "? [a, b]\n: 1\n")
+    code, _, err = run(capsys)
+    assert code == 2 and "packages/a.yaml:1:3" in err and "mapping key" in err
+    assert "Traceback" not in err
+
+
+def test_non_utf8_file_is_exit_2(repo, capsys, tmp_path):
+    (tmp_path / "packages" / "a.yaml").write_bytes(b"name: caf\xe9\n")
+    code, _, err = run(capsys)
+    assert code == 2 and "not UTF-8" in err
+
+
+def test_path_with_no_yaml_is_exit_2(repo, capsys, tmp_path):
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "notes.md").write_text("# hi\n")
+    code, _, err = run(capsys, "empty")
+    assert code == 2 and "no YAML files to check in empty" in err
+
+
+def test_unexpected_error_is_exit_2_without_traceback(repo, capsys, monkeypatch):
+    from houselint import cli
+
+    def boom(*_a):
+        raise KeyError(SECRET)
+
+    monkeypatch.setattr(cli, "walk", boom)
+    repo("a.yaml", "input_boolean:\n  a:\n    name: A\n")
+    code, _, err = run(capsys)
+    assert code == 2 and "internal error (KeyError)" in err and SECRET not in err
+
+
+def test_a201_folds_case(repo, capsys):
+    repo("a.yaml", "script:\n  s:\n    sequence:\n      - service: notify.MOBILE_APP_Phone\n")
+    code, lines, _ = run(capsys)
+    assert code == 1 and "A201" in lines[0]
+
+
+def test_r301_folds_case(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id:
+                    - Light.Living_Room
+                    - LIGHT.NOT_THERE
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1
+    assert "`LIGHT.NOT_THERE` (read as `light.not_there`)" in lines[0]
+
+
+def test_marker_inside_a_block_scalar_is_not_an_opt_out(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            description: |
+              # houselint: ignore[T101] this is description text, not a comment
+            sequence:
+              - condition: template
+                value_template: "{{ is_state('light.living_room', 'on') }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and [line.split()[1] for line in lines] == ["T101"]
+
+
+def test_marker_inside_a_quoted_string_is_not_an_opt_out(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - alias: "x # houselint: ignore[T101] in a string"
+                condition: template
+                value_template: "{{ is_state('light.living_room', 'on') }}"
+        """,
+    )
+    assert run(capsys)[0] == 1
+
+
+def test_unknown_code_in_ignore_is_a_finding(repo, capsys):
+    repo("a.yaml", PLANT.format(comment="# houselint: ignore[T101,X999] fails open on purpose"))
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert [line.split()[1] for line in lines] == ["H002"] and "X999" in lines[0]

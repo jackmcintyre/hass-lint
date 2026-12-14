@@ -9,12 +9,12 @@ houselint is a static linter for Home Assistant YAML packages. It runs before a 
 ## Install and run
 
 ```bash
-pip install git+https://github.com/jackmcintyre/houselint@v0.1.0
+pip install git+https://github.com/jackmcintyre/houselint@v0.1.1
 houselint check            # reads ./houselint.toml
 houselint check packages/ --inventory entities.txt --format github
 ```
 
-Exit 0 means clean, 1 means findings, 2 means a usage or config error. Each finding is printed as `file:line:col CODE slug message`, or as a GitHub Actions annotation with `--format github`.
+Exit 0 means clean, 1 means findings, 2 means a usage, config or read error (always one line on stderr, never a traceback). Service and entity ids are case-folded, as HA does. Each finding is printed as `file:line:col CODE slug message`, or as a GitHub Actions annotation with `--format github`.
 
 ## Rules
 
@@ -55,16 +55,16 @@ Put a comment at the end of the line, or on its own line just above it:
   value_template: "{{ not is_state('input_boolean.vacation_mode', 'on') }}"
 ```
 
-The reason is required. An ignore without one is itself a finding (`H001 ignore-needs-reason`) and suppresses nothing.
+The reason is required. An ignore without one is itself a finding (`H001 ignore-needs-reason`) and suppresses nothing, and an ignore naming no known rule is `H002 ignore-unknown-code`. Only a real YAML comment counts: the same text inside a string or a block scalar is ignored.
 
 ## What it reads
 
-The package directories named in the config. `!secret`, `!input` and `!env_var` are treated as placeholders, and `secrets.yaml` is never read. `!include` tags are not supported yet: houselint stops with exit 2 rather than guess.
+The package directories named in the config. `!secret`, `!input` and `!env_var` are treated as placeholders. Any file named like `*secrets*.yaml` is skipped unread, wherever it sits, and a parse error reports the file and line but never quotes the line. `!include` tags are not supported yet: houselint stops with exit 2 rather than guess.
 
 ## Development
 
 ```bash
-uv run --no-project --python 3.12 --with pyyaml --with pytest env PYTHONPATH=src pytest
+uv run --no-project --python 3.12 --with pyyaml --with pytest pytest
 ```
 
 Tests run in one process (`-p no:xdist` in `pyproject.toml`).

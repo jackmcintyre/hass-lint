@@ -31,7 +31,7 @@ def read_inventory(path: Path) -> set[str]:
     for line in path.read_text().splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
-            ids.add(line)
+            ids.add(line.lower())
     return ids
 
 

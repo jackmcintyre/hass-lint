@@ -7,6 +7,7 @@ the fix. `--format github` prints GitHub Actions annotations instead.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import re
 import sys
 from pathlib import Path
@@ -18,7 +19,13 @@ from . import config as config_mod
 from .rules import RULES, Finding
 from .walk import walk
 
-IGNORE = re.compile(r"#\s*houselint:\s*ignore\[([A-Z0-9,\s]+)\]\s*(.*)$")
+IGNORE = re.compile(r"#\s*houselint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*)$")
+RULE_CODES = {"T101", "A201", "R301"}
+
+
+def _is_secrets_file(path: Path) -> bool:
+    """Never read: secrets.yaml and anything named like it (E5)."""
+    return fnmatch.fnmatch(path.name.lower(), "*secrets*.y*ml")
 
 
 def _files(cfg, paths):
@@ -26,11 +33,15 @@ def _files(cfg, paths):
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if base.is_file():
-            out.append(base)
+            found = [base] if base.suffix in (".yaml", ".yml") else []
         elif base.is_dir():
-            out.extend(sorted(x for x in base.rglob("*") if x.suffix in (".yaml", ".yml") and x.is_file()))
+            found = sorted(x for x in base.rglob("*") if x.suffix in (".yaml", ".yml") and x.is_file())
         else:
             raise config_mod.ConfigError(f"path not found: {p}")
+        found = [x for x in found if not _is_secrets_file(x)]
+        if not found:
+            raise config_mod.ConfigError(f"no YAML files to check in {p}")
+        out.extend(found)
     return out
 
 
@@ -41,12 +52,17 @@ def _rel(cfg, path: Path) -> str:
         return str(path)
 
 
-def _ignores(text: str):
-    """line number -> (codes, reason, comment-only line?)"""
+def _inside_scalar(pos, spans) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _ignores(text: str, spans):
+    """line number -> (codes, reason, comment-only line?), for markers in real YAML comments only:
+    a marker inside a quoted string or a block scalar is text, not an opt-out."""
     found = {}
     for n, line in enumerate(text.splitlines(), 1):
         m = IGNORE.search(line)
-        if m:
+        if m and not _inside_scalar((n - 1, m.start()), spans):
             codes = {c.strip() for c in m.group(1).split(",") if c.strip()}
             found[n] = (codes, m.group(2).strip(), line.lstrip().startswith("#"))
     return found
@@ -69,13 +85,32 @@ def run(cfg, paths) -> list[Finding]:
     loaded, ignores, meta = [], {}, []
     for path in _files(cfg, paths):
         rel = _rel(cfg, path)
-        text = path.read_text()
         try:
-            loaded.append((rel, loader.load(text, rel)))
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise config_mod.ConfigError(f"{rel}: is not UTF-8 text") from None
+        try:
+            data, spans = loader.load_with_spans(text, rel)
         except yaml.YAMLError as err:
-            raise config_mod.ConfigError(f"{rel}: does not parse: {err}") from None
-        ignores[rel] = _ignores(text)
-        for n, (_codes, reason, _c) in ignores[rel].items():
+            # Never PyYAML's own message: it quotes the offending line.
+            mark = getattr(err, "problem_mark", None) or getattr(err, "context_mark", None)
+            where = f"{rel}:{mark.line + 1}" if mark else rel
+            raise config_mod.ConfigError(f"{where}: does not parse ({type(err).__name__})") from None
+        loaded.append((rel, data))
+        ignores[rel] = _ignores(text, spans)
+        for n, (codes, reason, _c) in ignores[rel].items():
+            unknown = sorted(codes - RULE_CODES)
+            if unknown or not codes:
+                meta.append(
+                    Finding(
+                        rel,
+                        n,
+                        1,
+                        "H002",
+                        "ignore-unknown-code",
+                        f"`ignore[{', '.join(unknown)}]` names no rule; use one of {', '.join(sorted(RULE_CODES))}",
+                    )
+                )
             if not reason:
                 meta.append(
                     Finding(
@@ -111,8 +146,11 @@ def main(argv=None) -> int:
     try:
         cfg = config_mod.load(args.config, args.inventory)
         findings = run(cfg, args.paths or cfg.paths)
-    except (config_mod.ConfigError, loader.IncludeNotSupported) as err:
+    except (config_mod.ConfigError, loader.LoadError) as err:
         print(f"houselint: {err}", file=sys.stderr)
+        return 2
+    except Exception as err:  # noqa: BLE001 - the exit-2 contract: never a traceback, never file content
+        print(f"houselint: internal error ({type(err).__name__}); please report it", file=sys.stderr)
         return 2
     if cfg.inventory is None:
         print("houselint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
