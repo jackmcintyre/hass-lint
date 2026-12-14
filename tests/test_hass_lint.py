@@ -210,6 +210,96 @@ def test_t101_is_state_attr_and_if_else(repo, capsys):
     assert '`condition: not` with `condition: state`, `entity_id: light.living_room`, `state: "on"`' in lines[1]
 
 
+def test_t101_attribute_numbers_and_booleans_stay_unquoted(repo, capsys):
+    # The attribute form compares the value as written (core STATE_CONDITION_ATTRIBUTE_SCHEMA: match_all).
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ is_state_attr('light.living_room', 'brightness', 255) }}"
+              - condition: template
+                value_template: "{{ is_state_attr('light.living_room', 'occupied', True) }}"
+              - condition: template
+                value_template: "{{ is_state_attr('light.living_room', 'brightness', '255') }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 3
+    assert "`attribute: brightness`, `state: 255` instead" in lines[0]
+    assert "`attribute: occupied`, `state: true` instead" in lines[1]
+    assert '`attribute: brightness`, `state: "255"` instead' in lines[2]
+
+
+def test_t101_float_without_default_on_unavailable(repo, capsys):
+    # float() with no default raises on unavailable/unknown; numeric_state is quietly false there.
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ states('sensor.lux') | float > 3 }}"
+              - condition: not
+                conditions:
+                  - condition: template
+                    value_template: "{{ states('sensor.lux') | float > 3 }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert "If sensor.lux is unavailable or unknown, both forms stop the run: this template with an error, the native form quietly" in lines[0]
+    assert ("If sensor.lux is unavailable or unknown, this template raises an error and stops the run, while the "
+            "native form is false, so the `not` passes and the run continues") in lines[1]
+
+
+def test_t101_under_not_with_siblings_says_it_depends(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: not
+                conditions:
+                  - condition: or
+                    conditions:
+                      - condition: template
+                        value_template: "{{ is_state('lock.front_door', 'locked') }}"
+                      - condition: state
+                        entity_id: light.living_room
+                        state: "on"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1
+    assert ("If lock.front_door is missing, the native form raises an error where this template does not; whether "
+            "that stops the run depends on the other conditions in this `not` block") in lines[0]
+    assert "the run continues" not in lines[0]
+
+
+def test_t101_comment_marks_inside_a_string_are_text(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ states('select.study_mode') == '{#x#}' }}"
+              - condition: template
+                value_template: "{{ is_state('light.living_room', 'on') }}{# {{ is_state('light.x', 'on') }} #}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert '`state: "{#x#}"` instead' in lines[0]
+    assert "`entity_id: light.living_room`" in lines[1]
+
+
 def test_t101_numeric_and_shorthand(repo, capsys):
     repo(
         "a.yaml",

@@ -25,6 +25,7 @@ light.recall_b
 sensor.recall_power
 input_boolean.recall_flag
 alarm_control_panel.recall_alarm
+binary_sensor.recall_door
 """
 
 ACTION_OK = "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n"
