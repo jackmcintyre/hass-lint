@@ -17,16 +17,24 @@ Do these in order. Each step depends on the one before it.
 0. **Create the new repo empty, then its `pypi` environment.** hass-lint is published from a fresh
    repo, `jackmcintyre/hass-lint`, filled from the scrubbed history. The old private repo is
    archived, not rewritten in place: GitHub keeps old commits reachable by SHA, so a force-push
-   would not remove them. Create `jackmcintyre/hass-lint` with no README, licence or other files.
-   Then, before anything is pushed to it, add the environment: *Settings → Environments → New
-   environment*, named `pypi`, with yourself as a *Required reviewer*. If a workflow names an
-   environment that does not exist, GitHub creates it with no protection, so it has to exist first.
+   would not remove them. Create `jackmcintyre/hass-lint` private, with no README, licence or other
+   files. Then, before anything is pushed to it, create the environment: *Settings → Environments →
+   New environment*, named `pypi`. If a workflow names an environment that does not exist, GitHub
+   creates it with no protection, so it has to exist first.
 
-1. **Push the scrubbed history** to the new repo, in one push of every branch and tag (the
-   `--push-to` option of the scrub script). GitHub creates no tag events when more than three tags
-   are pushed at once ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)),
-   so the old release tags do not start release runs. If one does start, it stops at the
-   environment for your approval: reject it.
+   The environment cannot have a required reviewer yet. On GitHub Free, Pro and Team plans,
+   required reviewers work only in public repos
+   ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)).
+   **While the repo is private, what stops an upload is the publish job's own guard**
+   (`if: ${{ !github.event.repository.private }}` in `release.yml`): in a private repo the job is
+   skipped, whatever tag is pushed.
+
+1. **Push the scrubbed history** to the new repo, in one push of `main` and the old tags v0.1.0
+   to v0.2.1 (the `--push-to` option of the scrub script). GitHub creates no tag events when more
+   than three tags are pushed at once
+   ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)),
+   so the old tags start no release runs, and the private-repo guard would skip their upload
+   anyway.
 
 2. **Add the trusted publisher on pypi.org.** If the `hass-lint` project already exists on PyPI (a
    placeholder upload, say), open the project's *Manage → Publishing* page
@@ -44,11 +52,14 @@ Do these in order. Each step depends on the one before it.
    A pending publisher creates the project on its first upload
    ([docs](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)).
 
-3. **Make the first release from a fresh tag.** The publish job is skipped while a repo is
-   private, and a skipped run cannot later be re-run into a publish. The old release tags arrive
-   with the history and are not a release of the public repo. So the first publish needs a new
-   version tag, pushed after the repo is public and steps 0 to 2 are done. Follow *Each release*
-   below.
+3. **Make the repo public, then straight away add yourself as the `pypi` environment's required
+   reviewer** (*Settings → Environments → pypi → Required reviewers*). From the moment the repo is
+   public, the private-repo guard no longer applies, so push no tag until the reviewer is set.
+   From then on, every upload waits for your approval.
+
+4. **Make the first release from a fresh tag**, v0.4.1, pushed after step 3. The old tags were
+   never releases of the public repo, and a run skipped while the repo was private cannot be re-run
+   into a publish. Follow *Each release* below.
 
 ## Each release
 
