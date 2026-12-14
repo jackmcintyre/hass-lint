@@ -159,13 +159,20 @@ def _roots(cfg, paths):
         if not base.exists():
             raise config_mod.ConfigError(f"path not found: {p}")
         entry = _entry(base)
-        if entry is None and base.is_dir() and ((base / "manifest.json").is_file() or base.name == "custom_components"):
-            integ_dirs += integrations.folders(base)  # a custom integration, or a folder of them
-            continue
+        if entry is None and base.is_dir():
+            if (base / "manifest.json").is_file() or base.name == "custom_components":
+                integ_dirs += integrations.folders(base)  # named: a custom integration, or a folder of them
+                continue
+            repo = _integration_repo(base)
+            if repo:
+                integ_dirs += repo  # a standalone integration repo: its own integration, on by default
+                continue
         if entry is not None:
             tree = loader.Tree(root=cfg.root, boundary=entry.parent)
             data = tree.load_file(entry)
             config_dirs.append((entry.parent, data))
+            # An integration repo with a development configuration.yaml is still an integration repo.
+            integ_dirs += _integration_repo(entry.parent)
             roots.append((tree.rel(entry), data))
             roots.extend((tree.rel(entry), body) for body in loader.packages(data))
             for kind in ("automation", "script"):
@@ -190,9 +197,32 @@ def _roots(cfg, paths):
     return trees, roots, blueprints, config_dirs, integ_dirs
 
 
+def _integration_repo(base: Path):
+    """A standalone integration repo, as HACS lays one out: hacs.json at the root and exactly one
+    integration under custom_components/. Its integration is checked by default."""
+    cc = base / "custom_components"
+    if not ((base / "hacs.json").is_file() and cc.is_dir()):
+        return []
+    found = integrations.folders(cc)
+    return found if len(found) == 1 else []
+
+
+def _plain(cfg):
+    """A path as given, never resolved: a refused symlink is named by the link, not by where it points."""
+    def shown(path: Path) -> str:
+        for base in (cfg.root, Path.cwd()):
+            try:
+                return path.relative_to(base).as_posix()
+            except ValueError:
+                pass
+        return path.as_posix()
+    return shown
+
+
 def _integrations(cfg, config_dirs, integ_dirs, model, files, notes, meta):
-    """Each custom integration: those named in `paths` or `integrations`, and each config folder's
-    custom_components/. Read into model.integrations for the Q rules."""
+    """The custom integrations the Q rules check: those named in `integrations` or given as a path,
+    and a standalone integration repo's own. A config folder's custom_components/ is not checked
+    unless named: it usually holds third-party (HACS) integrations its owner cannot fix."""
     found = list(integ_dirs)
     for p in cfg.integrations:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
@@ -203,15 +233,18 @@ def _integrations(cfg, config_dirs, integ_dirs, model, files, notes, meta):
             raise config_mod.ConfigError(f"integrations path has no manifest.json: {p}")
         found += here
     for folder, _data in config_dirs:
-        if (folder / "custom_components").is_dir():
-            found += integrations.folders(folder / "custom_components")
-    tree = loader.Tree(root=cfg.root, boundary=cfg.root)
+        cc = folder / "custom_components"
+        named = {f.resolve() for f, _b in found}
+        if cc.is_dir() and not cfg.integrations and any(f.resolve() not in named for f, _b in integrations.folders(cc)):
+            notes.append(f"{_plain(cfg)(cc)}: not checked by the Q rules; name the integrations to check in "
+                         f"`integrations` (e.g. integrations = [\"custom_components/<domain>\"])")
+    shown = _plain(cfg)
     seen = set()
-    for folder in found:
+    for folder, bound in found:
         if folder.resolve() in seen:
             continue
         seen.add(folder.resolve())
-        integ = integrations.load(folder, tree.rel, files, notes, meta, Finding)
+        integ = integrations.load(folder, bound, shown, files, notes, meta, Finding)
         if integ is not None:
             model.integrations.append(integ)
 

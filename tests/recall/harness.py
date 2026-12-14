@@ -139,10 +139,15 @@ def _integration(place: str, overlay: str):
         elif name is not None:
             files[name] += line
     files = {k: v for k, v in files.items() if v.strip() != "!delete"}
-    folder = {"custom_components": "custom_components/recall_int", "integrations_key": "integ/recall_int"}[place]
+    folder = {"custom_components": "custom_components/recall_int", "integrations_key": "integ/recall_int",
+              "hacs_repo": "custom_components/recall_int"}[place]
     out = {f"{folder}/{k}": v for k, v in files.items()}
-    if place == "integrations_key":
+    if place == "custom_components":  # a config folder's custom_components/ is checked only when named
+        out["hass-lint.toml"] = 'integrations = ["custom_components/recall_int"]\n' + TOML
+    elif place == "integrations_key":
         out["hass-lint.toml"] = 'integrations = ["integ"]\n' + TOML
+    else:  # a standalone integration repo (hacs.json at the root): checked by default
+        out["hacs.json"] = '{"name": "Recall"}\n'
     return out
 
 
@@ -210,7 +215,7 @@ PLACEMENTS = {
     "automation": (lambda _p, body: ("automation", body), ["automation"], []),
     "template": (lambda _p, item: ("template", item), ["template"], []),
     "macro": (_macro, ["custom_templates", "subfolder", "templates_key"], []),
-    "integration": (_integration, ["custom_components", "integrations_key"], []),
+    "integration": (_integration, ["custom_components", "integrations_key", "hacs_repo"], []),
     "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
                      "dashboards_key"], []),
 }
@@ -242,6 +247,8 @@ def is_quiet(case, place: str, container: str) -> bool:
 
 
 def files_for(case, item: str, place: str, container: str) -> dict[str, str]:
+    if case.kind == "integration" and place == "hacs_repo":
+        return PLACEMENTS[case.kind][0](place, item)  # no configuration.yaml: the repo root is the integration repo
     if case.kind in FILE_KINDS:
         return {"configuration.yaml": "default_config:\n", **PLACEMENTS[case.kind][0](place, item)}
     kind, text = PLACEMENTS[case.kind][0](place, item)

@@ -46,8 +46,7 @@ RULES = {
     "Q103": ("unique-config-entry", "Bronze", "hassfest's unique-config-entry validator"),
     "Q104": ("test-before-setup", "Bronze", "hassfest's test-before-setup validator"),
     "Q105": ("common-modules", "Bronze", "pylint's `home-assistant-enforce-class-module`"),
-    "Q201": ("config-entry-unloading", "Silver",
-             "pylint's `home-assistant-missing-config-entry-unloading` and hassfest's config-entry-unloading validator"),
+    "Q201": ("config-entry-unloading", "Silver", "pylint's `home-assistant-missing-config-entry-unloading`"),
     "Q202": ("parallel-updates", "Silver", "pylint's `home-assistant-missing-parallel-updates`"),
 }
 BY_RULE = {rule: code for code, (rule, _t, _c) in RULES.items()}
@@ -99,11 +98,16 @@ class Integration:
         return next((m for m in self.modules if m.parts == parts), None)
 
 
-def folders(base: Path) -> list[Path]:
-    """An integration folder (it has manifest.json), or a custom_components folder of them."""
+def folders(base: Path) -> list[tuple[Path, Path]]:
+    """(integration folder, the folder it must stay inside): an integration folder (it has
+    manifest.json), or a custom_components folder of them."""
     if (base / "manifest.json").is_file():
-        return [base]
-    return sorted(p for p in base.iterdir() if p.is_dir() and (p / "manifest.json").is_file())
+        return [(base, base)]
+    return [(p, base) for p in sorted(base.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()]
+
+
+# A file that cannot be read or parsed is a note and is skipped: never an exit, never a traceback.
+UNREADABLE = (OSError, ValueError, SyntaxError, RecursionError, MemoryError)
 
 
 def string_spans(text: str):
@@ -125,13 +129,26 @@ def string_spans(text: str):
     return spans
 
 
-def load(folder: Path, shown, files: dict, notes: list, meta: list, finding) -> Integration | None:
-    """Read one integration. `shown(path)` gives the path to print; `files` collects each module's
-    text for opt-out comments; a file that cannot be read is a note, never an exit."""
+def _outside(path: Path, inside: Path) -> bool:
+    return not path.resolve().is_relative_to(inside)
+
+
+def load(folder: Path, bound: Path, shown, files: dict, notes: list, meta: list, finding) -> Integration | None:
+    """Read one integration. Every file it reads must stay inside `bound` (the folder named in the
+    config or on the command line) on its real path, after symlinks; a refusal is a note that names
+    only the link, never where it points. `shown(path)` gives the path to print; `files` collects each
+    module's text for opt-out comments; a file that cannot be read is a note, never an exit."""
+    if _outside(folder, bound.resolve()):
+        notes.append(f"{shown(folder)}: refusing to read {folder.name}: it resolves outside {bound.name}; not read")
+        return None
     real = folder.resolve()
+    if _outside(folder / "manifest.json", real):
+        notes.append(f"{shown(folder / 'manifest.json')}: refusing to read manifest.json: it resolves outside "
+                     f"{folder.name}; integration not checked")
+        return None
     try:
-        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8-sig"))
+    except UNREADABLE:
         notes.append(f"{shown(folder / 'manifest.json')}: not valid JSON; integration not checked")
         return None
     if not isinstance(manifest, dict):
@@ -145,13 +162,20 @@ def load(folder: Path, shown, files: dict, notes: list, meta: list, finding) -> 
         if not target.is_relative_to(real):
             notes.append(f"{shown(f)}: refusing to read {f.name}: it resolves outside {folder.name}; not read")
             continue
-        if target.stat().st_size > MAX_MODULE_BYTES:
-            notes.append(f"{shown(f)}: over 5 MiB; not checked")
+        try:
+            if target.stat().st_size > MAX_MODULE_BYTES:
+                notes.append(f"{shown(f)}: over 5 MiB; not checked")
+                continue
+            text = target.read_text(encoding="utf-8-sig")  # a BOM is valid Python source
+        except OSError as err:
+            notes.append(f"{shown(f)}: cannot be read ({type(err).__name__}); module not checked")
+            continue
+        except UNREADABLE:
+            notes.append(f"{shown(f)}: not valid Python 3 source; module not checked")
             continue
         try:
-            text = target.read_text(encoding="utf-8")
             tree = ast.parse(text, f.name)
-        except (UnicodeDecodeError, SyntaxError, ValueError):
+        except UNREADABLE:
             notes.append(f"{shown(f)}: not valid Python 3 source; module not checked")
             continue
         rel = shown(f)
@@ -164,11 +188,15 @@ def load(folder: Path, shown, files: dict, notes: list, meta: list, finding) -> 
 def _exemptions(integ, path, shown, notes, meta, finding):
     """`rules: <rule>: {status: exempt, comment: ...}`: the comment is the reason, as core's schema
     requires. An exempt with no comment suppresses nothing and is itself an H001 finding."""
-    if not path.is_file() or not path.resolve().is_relative_to(integ.folder):
+    if not path.is_file():
+        return
+    if _outside(path, integ.folder):
+        notes.append(f"{shown(path)}: refusing to read quality_scale.yaml: it resolves outside "
+                     f"{integ.folder.name}; its exemptions are not read")
         return
     try:
-        root = yaml.compose(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        root = yaml.compose(path.read_text(encoding="utf-8-sig"))
+    except (*UNREADABLE, yaml.YAMLError):
         notes.append(f"{shown(path)}: does not parse; its exemptions are not read")
         return
     rules = _get(root, "rules")
@@ -232,7 +260,9 @@ def _parents(tree):
 
 def _enclosing_function(node, parents):
     node = parents.get(node)
-    while node is not None and not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+    # A lambda is not a function here, as in core (astroid's FunctionDef): hass.data[DOMAIN] in a lambda
+    # inside async_unload_entry counts as inside async_unload_entry.
+    while node is not None and not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         node = parents.get(node)
     return node
 

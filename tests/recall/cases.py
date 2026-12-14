@@ -463,6 +463,10 @@ CASES += [
          init(RUNTIME_OK) + module("helpers.py", "def lookup(hass):\n    return hass.data[DOMAIN]\n"),
          py("manifest.json", MANIFEST_YAML_ONLY) + init(SETUP)
          + module("helpers.py", "def lookup(hass):\n    return hass.data[DOMAIN]\n")),
+    Case("Q101", "integration", "hass.data[DOMAIN] in a lambda outside the unload/remove functions",
+         init(RUNTIME_OK, extra="\n\ndef cleanup(hass):\n    return lambda: hass.data[DOMAIN]\n"),
+         init(RUNTIME_OK, extra="\n\nasync def async_remove_entry(hass, entry):\n"
+              "    cb = lambda: hass.data[DOMAIN]\n    cb()\n")),
     Case("Q101", "integration", "hass.data[DOMAIN] outside async_unload_entry",
          init(RUNTIME_OK, extra="\n\ndef cleanup(hass, entry):\n    hass.data[DOMAIN][entry.entry_id] = None\n"),
          init(RUNTIME_OK, unload="async def async_unload_entry(hass, entry):\n"
