@@ -7,12 +7,9 @@ the fix. `--format github` prints GitHub Actions annotations instead.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import re
 import sys
 from pathlib import Path
-
-import yaml
 
 from . import __version__, loader
 from . import config as config_mod
@@ -23,33 +20,47 @@ IGNORE = re.compile(r"#\s*houselint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*)$")
 RULE_CODES = {"T101", "A201", "R301"}
 
 
-def _is_secrets_file(path: Path) -> bool:
-    """Never read: secrets.yaml and anything named like it (E5)."""
-    return fnmatch.fnmatch(path.name.lower(), "*secrets*.y*ml")
+ENTRY = "configuration.yaml"
 
 
-def _files(cfg, paths):
-    out = []
+def _entry(base: Path) -> Path | None:
+    """A config folder (or its configuration.yaml) is read from the entry point, as HA reads it."""
+    if base.is_file() and base.name == ENTRY:
+        return base
+    if base.is_dir() and (base / ENTRY).is_file():
+        return base / ENTRY
+    return None
+
+
+def _roots(cfg, paths):
+    """(tree, [(file, data)]): what the walk visits. A config folder is read from
+    configuration.yaml through its includes and packages; any other folder is a set of
+    package files, each read on its own (their includes are still resolved)."""
+    trees, roots = [], []
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
+        if not base.exists():
+            raise config_mod.ConfigError(f"path not found: {p}")
+        entry = _entry(base)
+        if entry is not None:
+            tree = loader.Tree(root=cfg.root, boundary=entry.parent)
+            data = tree.load_file(entry)
+            roots.append((tree.rel(entry), data))
+            roots.extend((tree.rel(entry), body) for body in loader.packages(data))
+            trees.append(tree)
+            continue
         if base.is_file():
             found = [base] if base.suffix in (".yaml", ".yml") else []
-        elif base.is_dir():
-            found = sorted(x for x in base.rglob("*") if x.suffix in (".yaml", ".yml") and x.is_file())
         else:
-            raise config_mod.ConfigError(f"path not found: {p}")
-        found = [x for x in found if not _is_secrets_file(x)]
+            found = sorted(x for x in base.rglob("*") if x.suffix in (".yaml", ".yml") and x.is_file())
+        found = [x for x in found if not loader.is_secrets_file(x)]
         if not found:
             raise config_mod.ConfigError(f"no YAML files to check in {p}")
-        out.extend(found)
-    return out
-
-
-def _rel(cfg, path: Path) -> str:
-    try:
-        return str(path.resolve().relative_to(cfg.root))
-    except ValueError:
-        return str(path)
+        tree = loader.Tree(root=cfg.root, boundary=cfg.root)
+        for f in found:
+            roots.append((tree.rel(f), tree.load_file(f)))
+        trees.append(tree)
+    return trees, roots
 
 
 def _inside_scalar(pos, spans) -> bool:
@@ -82,21 +93,12 @@ def _suppressed(f: Finding, ignores) -> bool:
 
 
 def run(cfg, paths) -> list[Finding]:
-    loaded, ignores, meta = [], {}, []
-    for path in _files(cfg, paths):
-        rel = _rel(cfg, path)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            raise config_mod.ConfigError(f"{rel}: is not UTF-8 text") from None
-        try:
-            data, spans = loader.load_with_spans(text, rel)
-        except yaml.YAMLError as err:
-            # Never PyYAML's own message: it quotes the offending line.
-            mark = getattr(err, "problem_mark", None) or getattr(err, "context_mark", None)
-            where = f"{rel}:{mark.line + 1}" if mark else rel
-            raise config_mod.ConfigError(f"{where}: does not parse ({type(err).__name__})") from None
-        loaded.append((rel, data))
+    ignores, meta = {}, []
+    trees, loaded = _roots(cfg, paths)
+    files = {}
+    for tree in trees:
+        files.update(tree.files)
+    for rel, (text, spans) in sorted(files.items()):
         ignores[rel] = _ignores(text, spans)
         for n, (codes, reason, _c) in ignores[rel].items():
             unknown = sorted(codes - RULE_CODES)
@@ -125,7 +127,8 @@ def run(cfg, paths) -> list[Finding]:
     model = walk(loaded)
     findings = [f for rule in RULES for f in rule(model, cfg)]
     findings = [f for f in findings if not _suppressed(f, ignores.get(f.file, {}))] + meta
-    return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code))
+    notes = [n for tree in trees for n in tree.notes]
+    return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code)), notes
 
 
 def _escape(s: str) -> str:
@@ -145,13 +148,15 @@ def main(argv=None) -> int:
 
     try:
         cfg = config_mod.load(args.config, args.inventory)
-        findings = run(cfg, args.paths or cfg.paths)
+        findings, notes = run(cfg, args.paths or cfg.paths)
     except (config_mod.ConfigError, loader.LoadError) as err:
         print(f"houselint: {err}", file=sys.stderr)
         return 2
     except Exception as err:  # noqa: BLE001 - the exit-2 contract: never a traceback, never file content
         print(f"houselint: internal error ({type(err).__name__}); please report it", file=sys.stderr)
         return 2
+    for note in sorted(set(notes)):
+        print(f"houselint: note: {note}", file=sys.stderr)
     if cfg.inventory is None:
         print("houselint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
 

@@ -88,12 +88,6 @@ def _as_list(value):
     return [value]
 
 
-def _pos(node, fallback):
-    if isinstance(node, Node) and node.line:
-        return node.line, node.col
-    return fallback
-
-
 def _is_literal(value) -> bool:
     return isinstance(value, str) and "{" not in value and "%" not in value
 
@@ -103,6 +97,15 @@ class _Walker:
         self.path = path
         self.m = model
 
+    def _pos(self, node, fallback):
+        """Where a node starts. A node from an included file also moves `self.path` there,
+        so everything found under it is reported in the file it is written in."""
+        if isinstance(node, Node) and node.line:
+            if node.file:
+                self.path = node.file
+            return node.line, node.col
+        return fallback
+
     # --- references -------------------------------------------------------
 
     def ids(self, value, where, fallback):
@@ -110,7 +113,7 @@ class _Walker:
         for item in _as_list(value):
             if not _is_literal(item):
                 continue
-            line, col = _pos(item, fallback)
+            line, col = self._pos(item, fallback)
             for part in str(item).split(","):
                 part = part.strip()
                 if part.lower() in ("all", "none", ""):
@@ -130,7 +133,7 @@ class _Walker:
             if not isinstance(trig, dict):
                 continue
             kind = trig.get("trigger", trig.get("platform"))
-            fb = _pos(trig, (0, 0))
+            fb = self._pos(trig, (0, 0))
             if "entity_id" in trig:  # state, numeric_state, zone, calendar ...
                 self.ids(trig["entity_id"], "trigger", fb)
             self._target(trig, "trigger", fb)  # purpose-specific triggers (select.selection_changed ...)
@@ -142,12 +145,12 @@ class _Walker:
     def conditions(self, value):
         for cond in _as_list(value):
             if isinstance(cond, str):
-                line, col = _pos(cond, (0, 0))
+                line, col = self._pos(cond, (0, 0))
                 self.m.conds.append(Cond(cond, self.path, line, col))
                 continue
             if not isinstance(cond, dict):
                 continue
-            line, col = _pos(cond, (0, 0))
+            line, col = self._pos(cond, (0, 0))
             self.m.conds.append(Cond(cond, self.path, line, col))
             kind = cond.get("condition")
             if kind is not None and "entity_id" in cond:
@@ -168,11 +171,11 @@ class _Walker:
         for step in _as_list(value):
             if not isinstance(step, dict):
                 continue
-            fb = _pos(step, (0, 0))
+            fb = self._pos(step, (0, 0))
             for key in ("action", "service"):
                 name = step.get(key)
                 if isinstance(name, str) and _is_literal(name):
-                    line, col = _pos(name, fb)
+                    line, col = self._pos(name, fb)
                     self.m.calls.append(Call(str(name), key, self.path, line, col))
                     break
             if "action" in step or "service" in step:

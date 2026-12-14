@@ -1,29 +1,44 @@
-"""Read Home Assistant package YAML into plain Python values that remember their line.
+"""Read Home Assistant YAML into plain Python values that remember their file and line.
 
-Slice 1 reads package directories only. `!secret`, `!input` and `!env_var` become
-placeholders: the secret is never looked up and `secrets.yaml` is never read. Any
-`!include` tag stops the run with a clear error, because a half-resolved include
-would give wrong findings silently.
+The `!include` family is resolved the way Home Assistant resolves it (its loader is
+the `annotatedyaml` library, home-assistant-libs/annotatedyaml, `loader.py`):
+
+- `!include f` loads one file relative to the including file; an empty file is `{}`.
+- `!include_dir_list d` is a list of each file's content; empty files are dropped.
+- `!include_dir_merge_list d` concatenates the files that hold lists.
+- `!include_dir_named d` maps each file's basename (no extension) to its content.
+- `!include_dir_merge_named d` merges the files that hold mappings.
+- Directory includes read only `*.yaml` (not `.yml`), skip hidden files and
+  folders, and walk each folder's files in sorted order. A missing folder is empty.
+
+houselint's own promises on top of that (plan E5):
+
+- Secrets files are never read: `secrets.yaml`, and anything named like
+  `*secrets*.yaml` or `.yml`, wherever an include points.
+- `!secret`, `!input` and `!env_var` stay opaque placeholders.
+- An include that points outside the config folder, at a file that is not YAML
+  (a JSON credentials file, say), or at a file that is not in the checkout (often
+  gitignored) is not read either. It becomes a placeholder and a note on stderr.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import fnmatch
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import yaml
 
 
 class LoadError(Exception):
-    """A file houselint cannot read as HA package YAML. The message never quotes file content."""
-
-
-class IncludeNotSupported(LoadError):
-    """An `!include` family tag, which slice 1 refuses instead of guessing."""
+    """A file houselint cannot read as HA YAML. The message never quotes file content."""
 
 
 class Node:
-    """Mixin: where a value starts in its file (1-based line and column)."""
+    """Mixin: where a value starts (file relative to the root, 1-based line and column)."""
 
+    file: str = ""
     line: int = 0
     col: int = 0
 
@@ -42,7 +57,7 @@ class LStr(str, Node):
 
 @dataclass(frozen=True)
 class Placeholder:
-    """A `!secret`, `!input`, `!env_var` or unknown tag: never resolved."""
+    """A `!secret`, `!input`, `!env_var`, an unread include, or an unknown tag: never resolved."""
 
     tag: str
     value: str
@@ -51,71 +66,209 @@ class Placeholder:
 
 
 PLACEHOLDER_TAGS = {"!secret", "!input", "!env_var"}
+INCLUDE_TAGS = {
+    "!include",
+    "!include_dir_list",
+    "!include_dir_merge_list",
+    "!include_dir_named",
+    "!include_dir_merge_named",
+}
+
+
+def is_secrets_file(path: Path) -> bool:
+    """Never read: secrets.yaml and anything named like it (E5)."""
+    return fnmatch.fnmatch(path.name.lower(), "*secrets*.y*ml")
 
 
 class _Loader(yaml.SafeLoader):
     pass
 
 
-def _mark(obj, node):
+def _mark(obj, node, rel):
+    obj.file = rel
     obj.line = node.start_mark.line + 1
     obj.col = node.start_mark.column + 1
     return obj
 
 
-def _build(node, loader, path):
-    tag = node.tag or ""
-    if tag.startswith("!include"):
-        raise IncludeNotSupported(
-            f"{path}:{node.start_mark.line + 1}:{node.start_mark.column + 1}: "
-            f"{tag} is not supported yet; point houselint at the package directories instead"
-        )
-    if isinstance(node, yaml.ScalarNode):
-        loader.spans.append(((node.start_mark.line, node.start_mark.column), (node.end_mark.line, node.end_mark.column)))
-        if tag.startswith("!"):
-            return Placeholder(tag, node.value, node.start_mark.line + 1, node.start_mark.column + 1)
-        value = loader.construct_object(node)
-        if isinstance(value, str):
-            return _mark(LStr(value), node)
-        return value
-    if isinstance(node, yaml.SequenceNode):
-        out = _mark(LList(), node)
-        out.extend(_build(child, loader, path) for child in node.value)
-        return out
-    if isinstance(node, yaml.MappingNode):
-        loader.flatten_mapping(node)
-        out = _mark(LDict(), node)
+@dataclass
+class Tree:
+    """Every file read for one run, and the notes about includes that were not followed.
+
+    `files` maps the relative path of each file read to (text, scalar spans); the CLI
+    uses them to find opt-out comments. `boundary` is the folder includes may not leave.
+    """
+
+    root: Path
+    boundary: Path
+    files: dict = field(default_factory=dict)
+    notes: list = field(default_factory=list)
+    _cache: dict = field(default_factory=dict)
+    _stack: list = field(default_factory=list)
+
+    def rel(self, path: Path) -> str:
+        try:
+            return str(path.resolve().relative_to(self.root.resolve()))
+        except ValueError:
+            return str(path)
+
+    # --- one file -----------------------------------------------------------
+
+    def load_file(self, path: Path):
+        """Parse one file and resolve its includes. Returns None for an empty file."""
+        path = path.resolve()
+        if path in self._cache:
+            return self._cache[path]
+        rel = self.rel(path)
+        if path in self._stack:
+            raise LoadError(f"{rel}: includes itself (an include loop)")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise LoadError(f"{rel}: is not UTF-8 text") from None
+        self._stack.append(path)
+        try:
+            data, spans = self._parse(text, path, rel)
+        finally:
+            self._stack.pop()
+        self.files[rel] = (text, spans)
+        self._cache[path] = data
+        return data
+
+    def _parse(self, text: str, path: Path, rel: str):
+        loader = _Loader(text)
+        spans = []
+        try:
+            try:
+                node = loader.get_single_node()
+            except yaml.YAMLError as err:
+                # Never PyYAML's own message: it quotes the offending line.
+                mark = getattr(err, "problem_mark", None) or getattr(err, "context_mark", None)
+                where = f"{rel}:{mark.line + 1}" if mark else rel
+                raise LoadError(f"{where}: does not parse ({type(err).__name__})") from None
+            if node is None:
+                return None, spans
+            return self._build(node, loader, path, rel, spans), spans
+        finally:
+            loader.dispose()
+
+    def _build(self, node, loader, path, rel, spans):
+        tag = node.tag or ""
+        if tag in INCLUDE_TAGS or tag.startswith("!include"):
+            return self._include(tag, node, path, rel)
+        if isinstance(node, yaml.ScalarNode):
+            spans.append(((node.start_mark.line, node.start_mark.column), (node.end_mark.line, node.end_mark.column)))
+            if tag.startswith("!"):
+                return Placeholder(tag, node.value, node.start_mark.line + 1, node.start_mark.column + 1)
+            value = loader.construct_object(node)
+            if isinstance(value, str):
+                return _mark(LStr(value), node, rel)
+            return value
+        if isinstance(node, yaml.SequenceNode):
+            out = _mark(LList(), node, rel)
+            out.extend(self._build(child, loader, path, rel, spans) for child in node.value)
+            return out
+        if isinstance(node, yaml.MappingNode):
+            loader.flatten_mapping(node)
+            out = _mark(LDict(), node, rel)
+            out.key_lines = {}
+            for key_node, value_node in node.value:
+                key = self._build(key_node, loader, path, rel, spans)
+                if isinstance(key, Placeholder):
+                    key = f"{key.tag} {key.value}"
+                if isinstance(key, (dict, list)):
+                    raise LoadError(
+                        f"{rel}:{key_node.start_mark.line + 1}:{key_node.start_mark.column + 1}: "
+                        "a mapping key must be a plain value, not a list or a mapping"
+                    )
+                out[key] = self._build(value_node, loader, path, rel, spans)
+                out.key_lines[key] = key_node.start_mark.line + 1
+            return out
+        raise LoadError(f"{rel}: unexpected YAML node")
+
+    # --- includes -----------------------------------------------------------
+
+    def _skip(self, tag, node, rel, why):
+        where = f"{rel}:{node.start_mark.line + 1}"
+        self.notes.append(f"{where}: {tag} {node.value} not read ({why})")
+        return Placeholder(tag, str(node.value), node.start_mark.line + 1, node.start_mark.column + 1)
+
+    def _inside(self, target: Path) -> bool:
+        try:
+            target.resolve().relative_to(self.boundary.resolve())
+            return True
+        except ValueError:
+            return False
+
+    def _include(self, tag, node, path, rel):
+        if tag not in INCLUDE_TAGS:
+            raise LoadError(f"{rel}:{node.start_mark.line + 1}: unknown tag {tag}")
+        if not isinstance(node, yaml.ScalarNode) or not str(node.value).strip():
+            raise LoadError(f"{rel}:{node.start_mark.line + 1}: {tag} needs a file or folder name")
+        target = path.parent / str(node.value).strip()
+        if target.is_absolute() and target.parts[1:2] == ("config",) and not self._inside(target):
+            # HA OS and the HA container mount the config folder at /config, so configs
+            # write `!include /config/x`. Read that as the config folder being checked.
+            target = self.boundary.joinpath(*target.parts[2:])
+        if not self._inside(target):
+            return self._skip(tag, node, rel, "outside the config folder")
+        if tag == "!include":
+            if is_secrets_file(target):
+                return self._skip(tag, node, rel, "a secrets file is never read")
+            if target.suffix.lower() not in (".yaml", ".yml"):
+                return self._skip(tag, node, rel, "not a YAML file")
+            if not target.is_file():
+                return self._skip(tag, node, rel, "not in this checkout")
+            data = self.load_file(target)
+            return LDict() if data is None else data
+        files = list(self._dir_files(target))
+        loaded = [(f, self.load_file(f)) for f in files]
+        if tag == "!include_dir_list":
+            return _mark(LList(d for _, d in loaded if d is not None), node, rel)
+        if tag == "!include_dir_merge_list":
+            out = _mark(LList(), node, rel)
+            for _, d in loaded:
+                if isinstance(d, list):
+                    out.extend(d)
+            return out
+        out = _mark(LDict(), node, rel)
         out.key_lines = {}
-        for key_node, value_node in node.value:
-            key = _build(key_node, loader, path)
-            if isinstance(key, Placeholder):
-                key = f"{key.tag} {key.value}"
-            if isinstance(key, (dict, list)):
-                raise LoadError(
-                    f"{path}:{key_node.start_mark.line + 1}:{key_node.start_mark.column + 1}: "
-                    "a mapping key must be a plain value, not a list or a mapping"
-                )
-            out[key] = _build(value_node, loader, path)
-            out.key_lines[key] = key_node.start_mark.line + 1
+        for f, d in loaded:
+            if tag == "!include_dir_named":
+                out[f.stem] = LDict() if d is None else d
+                out.key_lines[f.stem] = 1
+            elif isinstance(d, dict):
+                out.update(d)
+                out.key_lines.update(getattr(d, "key_lines", {}))
         return out
-    raise TypeError(f"unexpected YAML node {node!r}")
+
+    def _dir_files(self, folder: Path):
+        """HA's order: os.walk top-down, hidden names skipped, each folder's files sorted."""
+        if not folder.is_dir():
+            return
+        for here, dirs, names in os.walk(folder, topdown=True):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(names):
+                f = Path(here) / name
+                if name.startswith(".") or not fnmatch.fnmatch(name, "*.yaml"):
+                    continue
+                if is_secrets_file(f) or not self._inside(f):
+                    continue
+                yield f
 
 
-def load_with_spans(text: str, path: str = "<string>"):
-    """(data, spans): data is None for an empty file; spans are every scalar's
-    ((line, col), (end line, end col)), 0-based, so a caller can tell a real
-    comment from a `#` inside a string or block scalar."""
-    loader = _Loader(text)
-    loader.spans = []
-    try:
-        node = loader.get_single_node()
-        if node is None:
-            return None, []
-        return _build(node, loader, path), loader.spans
-    finally:
-        loader.dispose()
+def packages(config) -> list:
+    """The package bodies under `homeassistant: packages:`, each walked like a top-level config.
 
-
-def load(text: str, path: str = "<string>"):
-    """Parse one YAML document. Returns None for an empty file."""
-    return load_with_spans(text, path)[0]
+    Walking each package separately finds the same automations, scripts and entities as
+    HA's merge: list domains are concatenated and keyed domains must not overlap, so no
+    item changes by merging."""
+    if not isinstance(config, dict):
+        return []
+    core = config.get("homeassistant")
+    if not isinstance(core, dict):
+        return []
+    pkgs = core.get("packages")
+    if not isinstance(pkgs, dict):
+        return []
+    return [body for body in pkgs.values() if isinstance(body, dict)]

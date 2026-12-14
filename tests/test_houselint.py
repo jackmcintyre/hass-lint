@@ -339,10 +339,13 @@ def test_ignore_for_another_code_does_not_suppress(repo, capsys):
     assert run(capsys)[0] == 1
 
 
-def test_include_is_refused_with_exit_2(repo, capsys):
-    repo("a.yaml", "automation: !include automations.yaml\n")
+def test_include_in_a_package_file_is_followed(repo, capsys, tmp_path):
+    repo("a.yaml", "automation: !include b.part\n")
+    (tmp_path / "packages" / "b.part").write_text(
+        "- id: a\n  triggers: []\n  conditions:\n    - \"{{ is_state('light.living_room', 'on') }}\"\n  actions: []\n"
+    )
     code, _, err = run(capsys)
-    assert code == 2 and "!include is not supported yet" in err and "a.yaml:1:13" in err
+    assert code == 0 and "b.part not read (not a YAML file)" in err
 
 
 def test_secret_is_a_placeholder_and_never_read(repo, capsys, tmp_path):

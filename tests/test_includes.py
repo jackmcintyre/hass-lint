@@ -1,0 +1,201 @@
+"""configuration.yaml as the entry point and the !include family (plan E5).
+
+Layouts follow HA's docs, /docs/configuration/splitting_configuration/ and
+/docs/configuration/packages/ (home-assistant.io, read 14 Dec 2026), and the include
+semantics of HA's loader (home-assistant-libs/annotatedyaml, loader.py).
+"""
+
+from __future__ import annotations
+
+import textwrap
+
+import pytest
+
+from houselint.cli import main
+
+SECRET = "hunter2-do-not-print"
+
+T101_AUTOMATION = """- id: a
+  triggers: []
+  conditions:
+    - condition: template
+      value_template: "{{ is_state('light.living_room', 'on') }}"
+  actions: []
+"""
+
+
+def as_package(body: str, indent: int = 2) -> str:
+    return "automation:\n" + textwrap.indent(body, " " * indent)
+
+
+def run(capsys, *args):
+    code = main(["check", *args])
+    out = capsys.readouterr()
+    return code, out.out.splitlines(), out.err
+
+
+@pytest.fixture
+def ha(tmp_path, monkeypatch):
+    """A Home Assistant config folder with no houselint.toml: read from configuration.yaml."""
+    monkeypatch.chdir(tmp_path)
+
+    def write(name, body):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        return path
+
+    return write
+
+
+def test_entry_point_follows_include(ha, capsys):
+    ha("configuration.yaml", "homeassistant:\n  name: Home\nautomation: !include automations.yaml\n")
+    ha("automations.yaml", T101_AUTOMATION)
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1
+    assert lines[0].startswith("automations.yaml:4:") and "T101" in lines[0]
+
+
+def test_unreferenced_files_are_not_read(ha, capsys):
+    ha("configuration.yaml", "default_config:\n")
+    ha("old/automations.yaml", T101_AUTOMATION)
+    code, lines, _ = run(capsys)
+    assert code == 0 and lines == []
+
+
+def test_config_folder_given_as_a_path(ha, capsys):
+    ha("config/configuration.yaml", "automation: !include automations.yaml\n")
+    ha("config/automations.yaml", T101_AUTOMATION)
+    code, lines, _ = run(capsys, "config")
+    assert code == 1 and lines[0].startswith("config/automations.yaml:4:")
+
+
+def test_packages_include_dir_named(ha, capsys):
+    # Docs: `packages: !include_dir_named packages`, subfolders allowed, filename = package name.
+    ha("configuration.yaml", "homeassistant:\n  packages: !include_dir_named packages\n")
+    ha("packages/lights/hall.yaml", as_package(T101_AUTOMATION))
+    ha("packages/ignored.yml", as_package(T101_AUTOMATION))  # HA's dir includes read *.yaml only
+    ha("packages/.hidden/x.yaml", as_package(T101_AUTOMATION))  # hidden folders are skipped
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("packages/lights/hall.yaml:5:")
+
+
+def test_packages_include_dir_merge_named(ha, capsys):
+    # Docs: with merge_named the package name is the top-level key inside the file.
+    ha("configuration.yaml", "homeassistant:\n  packages: !include_dir_merge_named packages\n")
+    ha(
+        "packages/subsystem1/functionality1.yaml",
+        "subsystem1_functionality1:\n" + textwrap.indent(as_package(T101_AUTOMATION), "  "),
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("packages/subsystem1/functionality1.yaml:6:")
+
+
+def test_inline_and_included_packages(ha, capsys, tmp_path):
+    # Docs: a package inline in configuration.yaml, and `pack_1: !include my_package.yaml`.
+    (tmp_path / "houselint.toml").write_text(
+        'paths = ["."]\n[routes."notify.mobile_app_*"]\nvia = "script.notify_everyone"\n'
+    )
+    ha(
+        "configuration.yaml",
+        textwrap.dedent(
+            """\
+            homeassistant:
+              packages:
+                inline:
+                  script:
+                    s:
+                      sequence:
+                        - action: notify.mobile_app_phone
+                pack_1: !include my_package.yaml
+            """
+        ),
+    )
+    ha("my_package.yaml", as_package(T101_AUTOMATION))
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert lines[0].startswith("configuration.yaml:7:") and "A201" in lines[0]
+    assert lines[1].startswith("my_package.yaml:5:") and "T101" in lines[1]
+
+
+def test_automation_include_dir_list(ha, capsys):
+    # Docs: `automation: !include_dir_list automation/`: one automation per file.
+    ha("configuration.yaml", "automation: !include_dir_list automation/\n")
+    one = "\n".join(line[2:] for line in T101_AUTOMATION.splitlines()) + "\n"
+    ha("automation/b.yaml", one)
+    ha("automation/a.yaml", "")  # empty files are dropped
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("automation/b.yaml:4:")
+
+
+def test_automation_include_dir_merge_list(ha, capsys):
+    # Docs: `automation: !include_dir_merge_list automation/`: a list per file.
+    ha("configuration.yaml", "automation manual: !include_dir_merge_list automation/\n")
+    ha("automation/b.yaml", T101_AUTOMATION)
+    ha("automation/a.yaml", "not_a_list: 1\n")  # files that hold no list are skipped
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("automation/b.yaml:4:")
+
+
+def test_opt_out_in_an_included_file(ha, capsys):
+    ha("configuration.yaml", "automation: !include automations.yaml\n")
+    marked = T101_AUTOMATION.replace(
+        "    - condition: template", "    # houselint: ignore[T101] fixture\n    - condition: template"
+    )
+    ha("automations.yaml", marked)
+    code, lines, _ = run(capsys)
+    assert code == 0 and lines == []
+
+
+def test_include_never_reads_secrets_json_outside_or_missing(ha, capsys, tmp_path):
+    (tmp_path / "secrets.yaml").write_text(f"api_key: [{SECRET}\n")  # malformed: fails if read
+    ha("creds.json", f'{{"key": "{SECRET}"}}')
+    (tmp_path.parent / "elsewhere.yaml").write_text(f"x: [{SECRET}\n")
+    ha(
+        "configuration.yaml",
+        textwrap.dedent(
+            """\
+            a: !include secrets.yaml
+            b: !include creds.json
+            c: !include ../elsewhere.yaml
+            d: !include not_committed.yaml
+            e: !include_dir_named nowhere
+            """
+        ),
+    )
+    code, lines, err = run(capsys)
+    assert code == 0 and lines == [] and SECRET not in err
+    assert "secrets.yaml not read (a secrets file is never read)" in err
+    assert "creds.json not read (not a YAML file)" in err
+    assert "../elsewhere.yaml not read (outside the config folder)" in err
+    assert "not_committed.yaml not read (not in this checkout)" in err
+
+
+def test_include_dir_skips_secrets(ha, capsys):
+    ha("configuration.yaml", "homeassistant:\n  packages: !include_dir_named packages\n")
+    ha("packages/secrets.yaml", f"x: [{SECRET}\n")
+    ha("packages/ok.yaml", "input_boolean:\n  a:\n")
+    code, _, err = run(capsys)
+    assert code == 0 and SECRET not in err
+
+
+def test_include_loop_is_exit_2(ha, capsys):
+    ha("configuration.yaml", "a: !include a.yaml\n")
+    ha("a.yaml", "b: !include configuration.yaml\n")
+    code, _, err = run(capsys)
+    assert code == 2 and "include loop" in err
+
+
+def test_parse_error_in_an_included_file_names_it(ha, capsys):
+    ha("configuration.yaml", "automation: !include automations.yaml\n")
+    ha("automations.yaml", f"- id: [{SECRET}\n")
+    code, _, err = run(capsys)
+    assert code == 2 and "automations.yaml:2: does not parse" in err and SECRET not in err
+
+
+def test_absolute_config_path_is_the_config_folder(ha, capsys):
+    # HA OS and the container mount the config folder at /config; configs write that path.
+    ha("configuration.yaml", "automation: !include_dir_merge_list /config/automations\n")
+    ha("automations/a.yaml", T101_AUTOMATION)
+    code, lines, _ = run(capsys)
+    assert code == 1 and lines[0].startswith("automations/a.yaml:4:")
