@@ -51,6 +51,9 @@ def _roots(cfg, paths):
             for kind in ("automation", "script"):
                 for f in tree._dir_files(entry.parent / "blueprints" / kind):
                     blueprints.append((tree.rel(f), kind, tree.load_file(f)))
+            other = [f for f in tree._dir_files(entry.parent / "blueprints") if f.parent.relative_to(entry.parent / "blueprints").parts[:1] not in (("automation",), ("script",))]
+            if other:
+                tree.notes.append(f"{tree.rel(entry.parent / 'blueprints')}: {len(other)} blueprint file(s) not checked (only automation and script blueprints are)")
             trees.append(tree)
             continue
         if base.is_file():

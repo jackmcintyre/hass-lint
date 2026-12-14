@@ -232,7 +232,8 @@ def test_automation_and_script_blueprints_are_checked_except_r301(ha, capsys, tm
         "blueprint:\n  name: Note\n  domain: script\nsequence:\n  - service: notify.notify\n",
     )
     ha("blueprints/template/someone/t.yaml", "blueprint:\n  name: T\n  domain: template\n")
-    code, lines, _ = run(capsys)
+    code, lines, err = run(capsys)
+    assert "blueprints: 1 blueprint file(s) not checked (only automation and script blueprints are)" in err
     got = [(line.split(":")[0], line.split()[1]) for line in lines]
     assert code == 1
     assert ("blueprints/automation/someone/motion.yaml", "K202") in got  # platform: in a trigger
