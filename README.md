@@ -111,6 +111,17 @@ Each finding is one line on stdout, `file:line:col CODE name message`, or a GitH
 | 1 | One or more findings |
 | 2 | A usage, configuration or read error: one line on stderr, never a traceback |
 
+### Known limits
+
+T101 leaves these alone on purpose:
+
+- `has_value(x)`: the native form (`not` + state unavailable/unknown) errors on a missing entity where the template is false, so it is a different check, not a respelling.
+- `iif(...)`: its two- and three-argument forms return arbitrary values, so it cannot be read as a plain condition.
+- A test of two entities joined with `or`: the native form is a different shape (an entity list with `match: any`, or `condition: or`), not a one-entity check.
+- `states(x) != 'unknown'`: it reads as an existence test, and every `states()` comparison with `unknown` is left alone.
+
+Recall is measured per rule by `tests/recall/`: run `python tests/recall/report.py`, or see the table in [docs/corpus-2026-12.md](docs/corpus-2026-12.md#recall-042).
+
 ## What it reads
 
 A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml` through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked. The automation and script blueprints in `blueprints/automation/` and `blueprints/script/` are checked too, because HA loads them. Every rule but R301 runs on them, since a blueprint's entities come from `!input`. Other blueprints get a note. `!include /config/...` is read as the config folder, as on HA OS and in the HA container. Any other folder is read as a set of package files.
