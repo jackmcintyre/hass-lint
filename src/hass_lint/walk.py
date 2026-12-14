@@ -50,6 +50,7 @@ class Cond:
     col: int
     ctx: str = ""  # "repeat" for a loop's while/until
     nots: int = 0  # how many `not` conditions enclose it
+    shared: bool = False  # inside a `not`, it sits in a block (and/or/not) with other conditions
 
 
 @dataclass
@@ -168,16 +169,16 @@ class _Walker:
 
     # --- conditions -------------------------------------------------------
 
-    def conditions(self, value, ctx="", nots=0):
+    def conditions(self, value, ctx="", nots=0, shared=False):
         for cond in _as_list(value):
             if isinstance(cond, str):
                 line, col = self._pos(cond, (0, 0))
-                self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots))
+                self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots, shared))
                 continue
             if not isinstance(cond, dict):
                 continue
             line, col = self._pos(cond, (0, 0))
-            self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots))
+            self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots, shared))
             kind = cond.get("condition")
             if kind is not None and "entity_id" in cond:
                 self.ids(cond["entity_id"], "condition", (line, col))
@@ -186,10 +187,15 @@ class _Walker:
             if kind == "zone" and "zone" in cond:
                 self.ids(cond["zone"], "condition", (line, col))
             if kind in ("and", "or", "not"):
-                self.conditions(cond.get("conditions"), ctx, nots + (kind == "not"))
+                self._compound(cond.get("conditions"), kind, ctx, nots, shared)
             for short in ("and", "or", "not"):  # shorthand: `- and: [...]`
                 if kind is None and short in cond:
-                    self.conditions(cond[short], ctx, nots + (short == "not"))
+                    self._compound(cond[short], short, ctx, nots, shared)
+
+    def _compound(self, children, kind, ctx, nots, shared):
+        nots += kind == "not"
+        shared = shared or (nots > 0 and len(_as_list(children)) > 1)
+        self.conditions(children, ctx, nots, shared)
 
     # --- actions ----------------------------------------------------------
 

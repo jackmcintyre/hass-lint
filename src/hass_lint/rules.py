@@ -72,12 +72,13 @@ _ENTITY = f"(?:{_FN}|{_DOT})"
 _STATE = r"(?P<qs>['\"])(?P<state>[^'\"]*)(?P=qs)"
 _LIST = r"\[(?P<list>[^\]]*)\]"
 _NUM = r"(?P<num>-?\d+(?:\.\d+)?)"
+_BOOL = r"(?P<bool>true|false|True|False)"
 _IS_STATE = re.compile(
     r"is_state\(\s*(?P<qe>['\"])(?P<entity>" + _ENT_ID + r")(?P=qe)\s*,\s*(?:" + _STATE + "|" + _LIST + r")\s*\)"
 )
 _IS_STATE_ATTR = re.compile(
     r"is_state_attr\(\s*(?P<qe>['\"])(?P<entity>" + _ENT_ID + r")(?P=qe)\s*,\s*(?P<qa>['\"])(?P<attr>[a-z0-9_]+)(?P=qa)"
-    r"\s*,\s*(?:" + _STATE + "|" + _NUM + r")\s*\)"
+    r"\s*,\s*(?:" + _STATE + "|" + _NUM + "|" + _BOOL + r")\s*\)"
 )
 _CMP = re.compile(_ENTITY + r"\s*(?P<op>==|!=)\s*" + _STATE)
 _CMP_REVERSED = re.compile(_STATE + r"\s*(?P<op>==|!=)\s*" + _ENTITY)
@@ -87,10 +88,9 @@ _NUMERIC = re.compile(
     r"(?P<op><|>)(?!=)\s*(?P<limit>-?\d+(?:\.\d+)?)"
 )
 _LIST_ITEM = re.compile(r"""\s*(['"])([^'"]*)\1\s*""")
-_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
 _EXPR = re.compile(r"\{\{-?\s*(?P<expr>.*?)\s*-?\}\}", re.DOTALL)
 _IF = re.compile(
-    r"\{%-?\s*if\s+(?P<expr>.+?)\s*-?%\}\s*(?P<then>true|false)\s*\{%-?\s*else\s*-?%\}\s*(?P<else>true|false)\s*"
+    r"\{%-?\s*if\s+(?P<expr>.+?)\s*-?%\}\s*(?P<then>true|false)\s*(?:\{%-?\s*else\s*-?%\}\s*(?P<else>true|false)\s*)?"
     r"\{%-?\s*endif\s*-?%\}",
     re.DOTALL | re.IGNORECASE,
 )
@@ -104,6 +104,7 @@ class _Check:
     entity: str
     negated: bool
     states: tuple = ()  # a state check
+    typed: bool = False  # an attribute value that is a number or a boolean: written unquoted
     attribute: str | None = None
     numeric: tuple | None = None  # (side, limit, default): a numeric check
     on_missing: object = False  # the template's value for a missing entity: True, False, None (error) or "?"
@@ -135,15 +136,53 @@ def _quoted_list(text: str) -> list[str] | None:
     return out or None
 
 
+def _strip_comments(body: str) -> str:
+    """Drop `{# ... #}` comments at template level. Inside `{{ }}` or `{% %}`, `{#` is not a comment
+    (in a string literal it is text), so those blocks are copied as they are, quotes respected."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        if body.startswith("{#", i):
+            end = body.find("#}", i + 2)
+            if end < 0:
+                return body
+            i = end + 2
+            continue
+        if body.startswith("{{", i) or body.startswith("{%", i):
+            close = "}}" if body[i + 1] == "{" else "%}"
+            j, quote = i + 2, None
+            while j < n:
+                c = body[j]
+                if quote:
+                    if c == quote:
+                        quote = None
+                elif c in "'\"":
+                    quote = c
+                elif body.startswith(close, j):
+                    break
+                j += 1
+            out.append(body[i : j + 2])
+            i = j + 2
+            continue
+        out.append(body[i])
+        i += 1
+    return "".join(out)
+
+
 def _expression(body: str) -> tuple[str, bool] | None:
     """The one expression a template condition tests, and whether its output is inverted."""
-    body = _COMMENT.sub("", body).strip()
+    body = _strip_comments(body).strip()
     m = _EXPR.fullmatch(body)
     if m:
         return m.group("expr"), False
     m = _IF.fullmatch(body)
-    if m and m.group("then").lower() != m.group("else").lower():
-        return m.group("expr").strip(), m.group("then").lower() == "false"
+    if m:
+        then, other = m.group("then").lower(), (m.group("else") or "").lower()
+        # With no else the output is empty when the test is false, and only "true" passes, so
+        # `{% if C %}true{% endif %}` is C; `{% if C %}false{% endif %}` never passes.
+        if other == "" and then == "true":
+            return m.group("expr").strip(), False
+        if other and then != other:
+            return m.group("expr").strip(), then == "false"
     return None
 
 
@@ -186,6 +225,8 @@ def _check(body: str) -> _Check | None:
             states = _quoted_list(m.group("list"))
         elif groups.get("num") is not None:
             states = [m.group("num")]
+        elif groups.get("bool") is not None:
+            states = [m.group("bool").lower()]
         else:
             states = [m.group("state")]
         if not states:
@@ -200,22 +241,34 @@ def _check(body: str) -> _Check | None:
         # A missing entity: is_state/is_state_attr give False, states() gives 'unknown' (not in `states`),
         # and states.<entity> is None, so `.state` is undefined, which equals no state. The bare check is
         # false; the template's value is `negated`.
-        return _Check(entity, negated, tuple(states), attribute, on_missing=negated)
+        typed = groups.get("num") is not None or groups.get("bool") is not None
+        return _Check(entity, negated, tuple(states), typed, attribute, on_missing=negated)
     return None
 
 
-def _state_value(states) -> str:
+def _state_value(states, typed: bool = False) -> str:
+    """The `state:` line. An attribute is compared as it is, with no conversion (core
+    STATE_CONDITION_ATTRIBUTE_SCHEMA is match_all), so a number or a boolean stays unquoted."""
+    if typed:
+        return f"`state: {states[0]}`"
     if len(states) == 1:
         return f'`state: "{states[0]}"`'
     return "`state: [" + ", ".join(f'"{x}"' for x in states) + "]`"
 
 
-def _on_missing(entity: str, passes: object, nots: int) -> str:
+def _on_missing(entity: str, passes: object, nots: int, shared: bool = False) -> str:
     """What happens when the entity is missing. A state or numeric_state condition on a missing entity
     raises, and `not` re-raises it when no child is true (helpers/condition/conditions.py), so the native
-    form stops the run with an error. The template does whatever its value says."""
+    form stops the run with an error. The template does whatever its value says. Inside a `not` with other
+    conditions in the block, `and` returns False on a false sibling even after an error and `or` passes on
+    a true one, so the outcome depends on the siblings: say that instead of guessing."""
     where = " (it sits under `condition: not`)" if nots else ""
+    if nots and shared and passes is not None:
+        return (f"If {entity} is missing, the native form raises an error where this template does not; whether "
+                f"that stops the run depends on the other conditions in this `not` block. ")
     if passes is None:
+        if nots and shared:
+            return f"If {entity} is missing, both forms raise an error. "
         return f"If {entity} is missing, both forms stop the run with an error. "
     if passes == "?":
         return (f"If {entity} is missing, the native form stops the run with an error, and this template "
@@ -228,6 +281,20 @@ def _on_missing(entity: str, passes: object, nots: int) -> str:
                 f"{_ignore_hint('T101')}. ")
     return (f"If {entity} is missing, both forms stop the run: the native form with an error in the log, this "
             f"template quietly{where}. ")
+
+
+def _unavailable_float(entity: str, nots: int, shared: bool) -> str:
+    """`float` with no default raises on 'unavailable' or 'unknown'; numeric_state is quietly false there
+    (helpers/condition/conditions.py async_numeric_state). Under an odd number of `not`s the native form
+    then passes where the template stops the run."""
+    if nots and shared:
+        return (f"If {entity} is unavailable or unknown, this template raises an error and the native form is "
+                f"false; whether that stops the run depends on the other conditions in this `not` block. ")
+    if nots % 2:
+        return (f"If {entity} is unavailable or unknown, this template raises an error and stops the run, while "
+                f"the native form is false, so the `not` passes and the run continues. ")
+    return (f"If {entity} is unavailable or unknown, both forms stop the run: this template with an error, the "
+            f"native form quietly. ")
 
 
 def _fails_open(passes: object, nots: int) -> bool:
@@ -263,7 +330,7 @@ def t101(model: Model, _config) -> list[Finding]:
             native = f"`condition: state`, `entity_id: {entity}`, "
             if check.attribute:
                 native += f"`attribute: {check.attribute}`, "
-            native += _state_value(check.states)
+            native += _state_value(check.states, check.typed)
             if check.negated:
                 msg = f"this template only checks one entity's state; use `condition: not` with {native} inside it. "
                 others = [s for s in ("unavailable", "unknown") if s not in check.states]
@@ -273,8 +340,10 @@ def t101(model: Model, _config) -> list[Finding]:
                             f"condition on the other states would not. ")
             else:
                 msg = f"this template only checks one entity's state; use {native} instead. "
-        msg += _on_missing(entity, check.on_missing, cond.nots)
-        if not _fails_open(check.on_missing, cond.nots):
+        msg += _on_missing(entity, check.on_missing, cond.nots, cond.shared)
+        if check.numeric and not check.numeric[2]:
+            msg += _unavailable_float(entity, cond.nots, cond.shared)
+        if not _fails_open(check.on_missing, cond.nots) or cond.shared:
             msg += f"If it must stay a template, add {_ignore_hint('T101')}"
         else:
             msg = msg.rstrip(". ")

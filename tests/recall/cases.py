@@ -184,6 +184,18 @@ CASES = [
          "- condition: template\n  value_template: >-\n    {%- if is_state('light.recall_a', 'on') -%}\n      true\n    {%- else -%}\n      false\n    {%- endif -%}\n",
          "- condition: template\n  value_template: >-\n    {%- if is_state('light.recall_a', 'on') -%}\n      true\n    {%- else -%}\n      {{ is_state('light.recall_b', 'on') }}\n    {%- endif -%}\n",
          quiet=T101_QUIET),
+    # Round 4: attribute values are compared as written (no conversion), so numbers and booleans.
+    Case("T101", "condition", "is_state_attr with a number",
+         cond("\"{{ is_state_attr('light.recall_a', 'brightness', 255) }}\""),
+         cond("\"{{ is_state_attr('light.recall_a', 'brightness', 255 * scale) }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "is_state_attr with a boolean",
+         cond("\"{{ is_state_attr('binary_sensor.recall_door', 'occupied', true) }}\""),
+         cond("\"{{ is_state_attr('binary_sensor.recall_door', 'occupied', true) or is_state('light.recall_b', 'on') }}\""),
+         quiet=T101_QUIET),
+    Case("T101", "condition", "{% if %}true{% endif %} with no else",
+         "- condition: template\n  value_template: \"{% if is_state('light.recall_a', 'on') %}true{% endif %}\"\n",
+         "- condition: template\n  value_template: \"{% if is_state('light.recall_a', 'on') %}false{% endif %}\"\n",
+         quiet=T101_QUIET),
     # A state shaped like an input helper id: the native state condition reads it as that helper's state,
     # so the native form would not be the same check (core cv.INPUT_ENTITY_ID). Twins only.
     Case("T101", "condition", "state literal vs helper-id literal", cond("\"{{ states('light.recall_a') == 'on' }}\""),
