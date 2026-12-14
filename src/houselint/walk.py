@@ -1,0 +1,313 @@
+"""The one walk the slice-1 rules share.
+
+It visits the parts of a package the rules read, and nothing more: the conditions,
+the action calls, the literal entity ids in triggers, conditions and action targets,
+and the entity ids the repo declares itself. Everything carries its file and line.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+from .loader import LDict, LList, Node
+
+ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+@dataclass
+class Ref:
+    """A literal entity id the config points at."""
+
+    entity_id: str
+    file: str
+    line: int
+    col: int
+    where: str  # trigger, condition or action
+
+
+@dataclass
+class Call:
+    """One action step that calls a service, under `action:` or `service:`."""
+
+    name: str
+    key: str  # "action" or "service"
+    file: str
+    line: int
+    col: int
+
+
+@dataclass
+class Cond:
+    """One condition mapping (or a shorthand template string)."""
+
+    node: object
+    file: str
+    line: int
+    col: int
+
+
+@dataclass
+class Model:
+    refs: list[Ref] = field(default_factory=list)
+    calls: list[Call] = field(default_factory=list)
+    conds: list[Cond] = field(default_factory=list)
+    declared: set[str] = field(default_factory=set)
+
+
+# Top-level keys whose children are named helpers: `<domain>.<key>`.
+NAMED_DOMAINS = {
+    "input_boolean",
+    "input_button",
+    "input_datetime",
+    "input_number",
+    "input_select",
+    "input_text",
+    "counter",
+    "timer",
+    "schedule",
+    "group",
+    "alert",
+    "script",
+}
+
+
+def slugify(text: str) -> str:
+    """Close to HA's slugify for plain names: lower case, runs of other characters to `_`."""
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _pos(node, fallback):
+    if isinstance(node, Node) and node.line:
+        return node.line, node.col
+    return fallback
+
+
+def _is_literal(value) -> bool:
+    return isinstance(value, str) and "{" not in value and "%" not in value
+
+
+class _Walker:
+    def __init__(self, path: str, model: Model):
+        self.path = path
+        self.m = model
+
+    # --- references -------------------------------------------------------
+
+    def ids(self, value, where, fallback):
+        """Literal entity ids in an `entity_id`-shaped value (string, comma list, or list)."""
+        for item in _as_list(value):
+            if not _is_literal(item):
+                continue
+            line, col = _pos(item, fallback)
+            for part in str(item).split(","):
+                part = part.strip()
+                if part.lower() in ("all", "none", ""):
+                    continue
+                if ENTITY_ID.match(part):
+                    self.m.refs.append(Ref(part, self.path, line, col, where))
+
+    def _target(self, node, where, fallback):
+        target = node.get("target")
+        if isinstance(target, dict) and "entity_id" in target:
+            self.ids(target["entity_id"], where, fallback)
+
+    # --- triggers ---------------------------------------------------------
+
+    def triggers(self, value):
+        for trig in _as_list(value):
+            if not isinstance(trig, dict):
+                continue
+            kind = trig.get("trigger", trig.get("platform"))
+            fb = _pos(trig, (0, 0))
+            if "entity_id" in trig:  # state, numeric_state, zone, calendar ...
+                self.ids(trig["entity_id"], "trigger", fb)
+            self._target(trig, "trigger", fb)  # purpose-specific triggers (select.selection_changed ...)
+            if kind == "zone" and "zone" in trig:
+                self.ids(trig["zone"], "trigger", fb)
+
+    # --- conditions -------------------------------------------------------
+
+    def conditions(self, value):
+        for cond in _as_list(value):
+            if isinstance(cond, str):
+                line, col = _pos(cond, (0, 0))
+                self.m.conds.append(Cond(cond, self.path, line, col))
+                continue
+            if not isinstance(cond, dict):
+                continue
+            line, col = _pos(cond, (0, 0))
+            self.m.conds.append(Cond(cond, self.path, line, col))
+            kind = cond.get("condition")
+            if kind is not None and "entity_id" in cond:
+                self.ids(cond["entity_id"], "condition", (line, col))
+            if kind is not None:
+                self._target(cond, "condition", (line, col))
+            if kind == "zone" and "zone" in cond:
+                self.ids(cond["zone"], "condition", (line, col))
+            if kind in ("and", "or", "not"):
+                self.conditions(cond.get("conditions"))
+            for short in ("and", "or", "not"):  # shorthand: `- and: [...]`
+                if kind is None and short in cond:
+                    self.conditions(cond[short])
+
+    # --- actions ----------------------------------------------------------
+
+    def actions(self, value):
+        for step in _as_list(value):
+            if not isinstance(step, dict):
+                continue
+            fb = _pos(step, (0, 0))
+            for key in ("action", "service"):
+                name = step.get(key)
+                if isinstance(name, str) and _is_literal(name):
+                    line, col = _pos(name, fb)
+                    self.m.calls.append(Call(str(name), key, self.path, line, col))
+                    break
+            if "action" in step or "service" in step:
+                self._target(step, "action", fb)
+                data = step.get("data")
+                if isinstance(data, dict) and "entity_id" in data:
+                    self.ids(data["entity_id"], "action", fb)
+                if "entity_id" in step:
+                    self.ids(step["entity_id"], "action", fb)
+            if "scene" in step:
+                self.ids(step["scene"], "action", fb)
+            if "condition" in step:
+                self.conditions([step])
+            if "wait_for_trigger" in step:
+                self.triggers(step["wait_for_trigger"])
+            if "if" in step:
+                self.conditions(step["if"])
+                self.actions(step.get("then"))
+                self.actions(step.get("else"))
+            if "choose" in step:
+                for option in _as_list(step["choose"]):
+                    if isinstance(option, dict):
+                        self.conditions(option.get("conditions"))
+                        self.actions(option.get("sequence"))
+                self.actions(step.get("default"))
+            if "repeat" in step and isinstance(step["repeat"], dict):
+                rep = step["repeat"]
+                self.conditions(rep.get("while"))
+                self.conditions(rep.get("until"))
+                self.actions(rep.get("sequence"))
+            if "parallel" in step:
+                for branch in _as_list(step["parallel"]):
+                    if isinstance(branch, dict) and "sequence" in branch and len(branch) == 1:
+                        self.actions(branch["sequence"])
+                    else:
+                        self.actions([branch])
+            if "sequence" in step:
+                self.actions(step["sequence"])
+
+    # --- the blocks that hold triggers, conditions and actions -------------
+
+    def automation(self, auto):
+        if not isinstance(auto, dict):
+            return
+        self.triggers(auto.get("triggers", auto.get("trigger")))
+        self.conditions(auto.get("conditions", auto.get("condition")))
+        self.actions(auto.get("actions", auto.get("action")))
+
+    def script(self, body):
+        if isinstance(body, dict):
+            self.actions(body.get("sequence"))
+
+    def template_block(self, block):
+        if not isinstance(block, dict):
+            return
+        self.triggers(block.get("triggers", block.get("trigger")))
+        self.conditions(block.get("conditions", block.get("condition")))
+        self.actions(block.get("actions", block.get("action")))
+        for domain, items in block.items():
+            if domain in ("trigger", "triggers", "condition", "conditions", "action", "actions", "variables", "unique_id"):
+                continue
+            for item in _as_list(items):
+                if isinstance(item, dict):
+                    self.declare_entity(domain, item)
+                    for value in item.values():  # turn_on, set_temperature ... are action lists
+                        if isinstance(value, list) and any(isinstance(x, dict) for x in value):
+                            self.actions(value)
+
+    # --- declarations -----------------------------------------------------
+
+    def declare(self, entity_id):
+        if isinstance(entity_id, str) and ENTITY_ID.match(entity_id):
+            self.m.declared.add(entity_id)
+
+    def declare_entity(self, domain, item):
+        """A template entity or a legacy platform entity: id from default_entity_id, object_id or name."""
+        explicit = item.get("default_entity_id")
+        if _is_literal(explicit):
+            self.declare(str(explicit))
+            return
+        object_id = item.get("object_id")
+        if _is_literal(object_id):
+            self.declare(f"{domain}.{object_id}")
+            return
+        name = item.get("name")
+        if _is_literal(name):
+            self.declare(f"{domain}.{slugify(str(name))}")
+
+    def package(self, data):
+        if not isinstance(data, dict):
+            return
+        for key, value in data.items():
+            if not isinstance(key, str):
+                continue
+            domain = key.split(" ", 1)[0]
+            if domain == "automation":
+                for auto in _as_list(value):
+                    self.automation(auto)
+                    if isinstance(auto, dict) and _is_literal(auto.get("alias")):
+                        self.declare(f"automation.{slugify(str(auto['alias']))}")
+            elif domain == "template":
+                for block in _as_list(value):
+                    self.template_block(block)
+            elif domain in NAMED_DOMAINS and isinstance(value, dict):
+                for name, body in value.items():
+                    self.declare(f"{domain}.{name}")
+                    if domain == "script":
+                        self.script(body)
+            elif domain == "scene":
+                for scene in _as_list(value):
+                    if isinstance(scene, dict) and _is_literal(scene.get("name")):
+                        self.declare(f"scene.{slugify(str(scene['name']))}")
+            elif domain == "zone":
+                for zone in _as_list(value):
+                    if isinstance(zone, dict) and _is_literal(zone.get("name")):
+                        self.declare(f"zone.{slugify(str(zone['name']))}")
+            elif domain == "utility_meter" and isinstance(value, dict):
+                for name in value:
+                    self.declare(f"sensor.{name}")
+            elif isinstance(value, list):
+                # Legacy platform lists (sensor:, binary_sensor:, light: ...): named entities.
+                for item in value:
+                    if isinstance(item, dict) and "platform" in item:
+                        if isinstance(item.get("sensors"), dict):
+                            for object_id in item["sensors"]:
+                                self.declare(f"{domain}.{object_id}")
+                        else:
+                            self.declare_entity(domain, item)
+
+
+def walk(files) -> Model:
+    """files: iterable of (relative path, loaded data)."""
+    model = Model()
+    for path, data in files:
+        _Walker(path, model).package(data)
+    return model
+
+
+__all__ = ["Call", "Cond", "LDict", "LList", "Model", "Ref", "slugify", "walk"]

@@ -1,0 +1,74 @@
+# houselint
+
+Guardrails for AI-built Home Assistant config.
+
+houselint is a static linter for Home Assistant YAML packages. It runs before a merge, in CI or in an agent's loop, and every finding is one line whose message is the fix. It sits between Home Assistant's `check_config`, which checks schema only, and Spook, which finds the same class of problem at runtime, after the change is live.
+
+**Status: experimental (0.1).** Three rules, package directories only. It is largely AI-built, and its first user is one AI-built house. Not affiliated with Home Assistant or the Open Home Foundation.
+
+## Install and run
+
+```bash
+pip install git+https://github.com/jackmcintyre/houselint@v0.1.0
+houselint check            # reads ./houselint.toml
+houselint check packages/ --inventory entities.txt --format github
+```
+
+Exit 0 means clean, 1 means findings, 2 means a usage or config error. Each finding is printed as `file:line:col CODE slug message`, or as a GitHub Actions annotation with `--format github`.
+
+## Rules
+
+| Code | Slug | Flags |
+|---|---|---|
+| T101 | native-first-condition | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float <op> n`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). |
+| A201 | route-via-script | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
+| R301 | unknown-entity | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. |
+
+Rule ideas and citations come from the [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT).
+
+## Config: `houselint.toml`
+
+```toml
+paths = ["packages"]          # package directories, relative to this file
+inventory = "entities.txt"    # optional; R301 runs only with one (--inventory overrides)
+
+[routes."notify.mobile_app_*"]
+via = "script.notify_everyone"
+allow = { "packages/notifications/notify_everyone.yaml" = ["notify.mobile_app_phone"] }
+```
+
+A route can also be a plain string: `"notify.mobile_app_*" = "script.notify_everyone"`. `allow` maps a file glob to the action globs that file may call directly.
+
+The inventory is one entity id per line (`#` comments allowed). One way to make it:
+
+```bash
+curl -s -H "Authorization: Bearer $HA_TOKEN" http://homeassistant.local:8123/api/states | jq -r '.[].entity_id' | sort > entities.txt
+```
+
+## Opting out
+
+Put a comment at the end of the line, or on its own line just above it:
+
+```yaml
+# houselint: ignore[T101] must fail open if the helper is missing: safety path
+- condition: template
+  value_template: "{{ not is_state('input_boolean.vacation_mode', 'on') }}"
+```
+
+The reason is required. An ignore without one is itself a finding (`H001 ignore-needs-reason`) and suppresses nothing.
+
+## What it reads
+
+The package directories named in the config. `!secret`, `!input` and `!env_var` are treated as placeholders, and `secrets.yaml` is never read. `!include` tags are not supported yet: houselint stops with exit 2 rather than guess.
+
+## Development
+
+```bash
+uv run --no-project --python 3.12 --with pyyaml --with pytest env PYTHONPATH=src pytest
+```
+
+Tests run in one process (`-p no:xdist` in `pyproject.toml`).
+
+## Licence
+
+Apache-2.0. See `LICENSE`.

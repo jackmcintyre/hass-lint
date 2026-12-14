@@ -1,0 +1,332 @@
+"""Each rule: a planted fixture that fails and a clean one that passes, through the CLI."""
+
+from __future__ import annotations
+
+import textwrap
+
+import pytest
+
+from houselint.cli import main
+
+ROUTES = """
+paths = ["packages"]
+inventory = "entities.txt"
+
+[routes."notify.mobile_app_*"]
+via = "script.notify_everyone"
+allow = { "packages/notify_everyone.yaml" = ["notify.mobile_app_phone"] }
+"""
+
+INVENTORY = """# live-inventory v1
+light.living_room
+binary_sensor.front_door
+input_boolean.vacation_mode
+sensor.lux
+select.study_mode
+"""
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "houselint.toml").write_text(ROUTES)
+    (tmp_path / "entities.txt").write_text(INVENTORY)
+    monkeypatch.chdir(tmp_path)
+
+    def write(name, body):
+        path = tmp_path / "packages" / name
+        path.write_text(textwrap.dedent(body).lstrip())
+        return path
+
+    return write
+
+
+def run(capsys, *args):
+    code = main(["check", *args])
+    out = capsys.readouterr()
+    return code, out.out.splitlines(), out.err
+
+
+# --- T101 -------------------------------------------------------------------
+
+
+def test_t101_flags_single_state_template(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers:
+              - trigger: state
+                entity_id: binary_sensor.front_door
+            conditions:
+              - condition: template
+                value_template: "{{ is_state('light.living_room', 'on') }}"
+            actions: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert len(lines) == 1
+    assert lines[0].startswith("packages/a.yaml:7:9 T101 native-first-condition ")
+    assert '`condition: state`, `entity_id: light.living_room`, `state: "on"`' in lines[0]
+
+
+def test_t101_not_is_state_names_fail_open_exception(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ not is_state('input_boolean.vacation_mode', 'on') }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert "`condition: not`" in lines[0] and "fails open" in lines[0]
+
+
+def test_t101_numeric_and_shorthand(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers: []
+            conditions:
+              - "{{ states('sensor.lux') | float(0) < 30 }}"
+            actions:
+              - if:
+                  - condition: template
+                    value_template: "{{ states('sensor.lux')|int >= 5 }}"
+                then: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert len(lines) == 2
+    assert "`condition: numeric_state`, `entity_id: sensor.lux`, `below: 30`" in lines[0]
+    assert "unavailable" in lines[0]
+    assert "`above: 5`" in lines[1] and "strict" in lines[1]
+
+
+def test_t101_leaves_real_templates_alone(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers: []
+            conditions:
+              - condition: template
+                value_template: "{{ is_state('light.living_room', 'on') and states('sensor.lux') | float(0) < 30 }}"
+              - condition: state
+                entity_id: light.living_room
+                state: "on"
+            actions: []
+        """,
+    )
+    assert run(capsys)[0] == 0
+
+
+# --- A201 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["action", "service"])
+def test_a201_flags_direct_call_under_either_key(repo, capsys, key):
+    repo(
+        "a.yaml",
+        f"""
+        script:
+          s:
+            sequence:
+              - choose:
+                  - conditions: []
+                    sequence:
+                      - {key}: notify.mobile_app_phone
+                        data:
+                          message: hi
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert lines[0].startswith("packages/a.yaml:7:")
+    assert "A201 route-via-script call `script.notify_everyone` instead of `notify.mobile_app_phone`" in lines[0]
+
+
+def test_a201_allows_the_route_file_and_other_services(repo, capsys):
+    repo("notify_everyone.yaml", "script:\n  notify_everyone:\n    sequence:\n      - action: notify.mobile_app_phone\n")
+    repo(
+        "b.yaml",
+        "script:\n  s:\n    sequence:\n      - action: script.notify_everyone\n      - action: notify.persistent_notification\n",
+    )
+    assert run(capsys)[0] == 0
+
+
+def test_a201_allowance_is_per_service(repo, capsys):
+    repo("notify_everyone.yaml", "script:\n  x:\n    sequence:\n      - action: notify.mobile_app_someone_else\n")
+    assert run(capsys)[0] == 1
+
+
+# --- R301 -------------------------------------------------------------------
+
+
+def test_r301_flags_unknown_literal_ids_with_a_suggestion(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers:
+              - trigger: state
+                entity_id: binary_sensor.front_dor
+            conditions:
+              - condition: state
+                entity_id: light.living_room
+                state: "on"
+            actions:
+              - action: light.turn_on
+                target:
+                  entity_id:
+                    - light.living_room
+                    - light.not_a_real_light
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert len(lines) == 2
+    assert lines[0].startswith("packages/a.yaml:5:")
+    assert "`binary_sensor.front_dor` in this trigger" in lines[0]
+    assert "Did you mean `binary_sensor.front_door`?" in lines[0]
+    assert lines[1].startswith("packages/a.yaml:15:") and "light.not_a_real_light" in lines[1]
+
+
+def test_r301_accepts_ids_the_repo_declares(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        input_boolean:
+          new_flag:
+            name: New flag
+        template:
+          - binary_sensor:
+              - name: Living Room Busy
+                unique_id: living_room_busy
+                state: "{{ is_state('light.living_room', 'on') }}"
+          - sensor:
+              - default_entity_id: sensor.explicit_one
+                unique_id: e1
+                state: "1"
+        script:
+          s:
+            sequence:
+              - condition: state
+                entity_id: input_boolean.new_flag
+                state: "on"
+              - action: homeassistant.update_entity
+                data:
+                  entity_id: binary_sensor.living_room_busy, sensor.explicit_one
+              - action: script.turn_on
+                target:
+                  entity_id: script.s
+              - wait_for_trigger:
+                  - trigger: state
+                    entity_id: "{{ 'light.' ~ room }}"
+              - action: light.turn_on
+                target:
+                  entity_id: all
+        """,
+    )
+    code, lines, _err = run(capsys)
+    assert (code, lines) == (0, [])
+
+
+def test_r301_purpose_specific_trigger_target(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers:
+              - trigger: select.selection_changed
+                target:
+                  entity_id: select.study_mod
+            actions: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and "select.study_mod" in lines[0]
+
+
+def test_r301_skipped_without_inventory(repo, capsys, tmp_path):
+    (tmp_path / "houselint.toml").write_text('paths = ["packages"]\n')
+    repo(
+        "a.yaml",
+        "script:\n  s:\n    sequence:\n      - action: light.turn_on\n        target:\n          entity_id: light.nope\n",
+    )
+    code, _lines, err = run(capsys)
+    assert code == 0 and "R301 unknown-entity did not run" in err
+
+
+# --- opt-outs, loader, output -------------------------------------------------
+
+PLANT = """
+script:
+  s:
+    sequence:
+      {comment}
+      - condition: template
+        value_template: "{{{{ is_state('light.living_room', 'on') }}}}"
+"""
+
+
+def test_ignore_with_reason_suppresses(repo, capsys):
+    repo("a.yaml", PLANT.format(comment="# houselint: ignore[T101] must fail open: safety path"))
+    assert run(capsys)[0] == 0
+
+
+def test_ignore_without_reason_is_a_finding_and_suppresses_nothing(repo, capsys):
+    repo("a.yaml", PLANT.format(comment="# houselint: ignore[T101]"))
+    code, lines, _ = run(capsys)
+    assert code == 1
+    assert [line.split()[1] for line in lines] == ["H001", "T101"]
+
+
+def test_ignore_for_another_code_does_not_suppress(repo, capsys):
+    repo("a.yaml", PLANT.format(comment="# houselint: ignore[A201] wrong code"))
+    assert run(capsys)[0] == 1
+
+
+def test_include_is_refused_with_exit_2(repo, capsys):
+    repo("a.yaml", "automation: !include automations.yaml\n")
+    code, _, err = run(capsys)
+    assert code == 2 and "!include is not supported yet" in err and "a.yaml:1:13" in err
+
+
+def test_secret_is_a_placeholder_and_never_read(repo, capsys, tmp_path):
+    (tmp_path / "secrets.yaml").write_text("x: [unclosed\n")  # would fail to parse if read
+    repo(
+        "a.yaml",
+        "automation:\n  - id: a\n    triggers:\n      - trigger: webhook\n        webhook_id: !secret hook\n    actions: []\n",
+    )
+    assert run(capsys)[0] == 0
+
+
+def test_github_format(repo, capsys):
+    repo("a.yaml", PLANT.format(comment=""))
+    code, lines, _ = run(capsys, "--format", "github")
+    assert code == 1
+    assert lines[0].startswith("::error file=packages/a.yaml,line=5,col=9,title=T101 native-first-condition::")
+
+
+def test_bad_config_is_exit_2(repo, capsys, tmp_path):
+    (tmp_path / "houselint.toml").write_text('paths = ["packages"]\nrules = 1\n')
+    code, _, err = run(capsys)
+    assert code == 2 and "unknown keys: rules" in err
+
+
+def test_missing_inventory_is_exit_2(repo, capsys):
+    code, _, err = run(capsys, "--inventory", "nope.txt")
+    assert code == 2 and "inventory file not found" in err
