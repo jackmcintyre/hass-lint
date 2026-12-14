@@ -494,3 +494,87 @@ def test_unknown_code_in_ignore_is_a_finding(repo, capsys):
     code, lines, _ = run(capsys)
     assert code == 1
     assert [line.split()[1] for line in lines] == ["H002"] and "X999" in lines[0]
+
+
+# --- houselint#1: A201/R301 coverage ------------------------------------------------
+
+
+def test_a201_templated_action_that_can_only_resolve_inside_the_route(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - action: "notify.mobile_app_{{ who }}"
+              - action: "notify.{{ channel }}"
+              - action: "{{ 'light.turn_on' }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("packages/a.yaml:4:")
+    assert "can only resolve to `notify.mobile_app_*`" in lines[0]
+
+
+def test_a201_alert_notifiers(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        alert:
+          door:
+            name: Door open
+            entity_id: binary_sensor.front_door
+            state: "on"
+            repeat: 30
+            notifiers:
+              - mobile_app_phone
+              - persistent_notification
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("packages/a.yaml:8:")
+    assert "alert notifier calls `notify.mobile_app_phone` directly" in lines[0]
+
+
+def test_intent_script_actions_are_walked(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        intent_script:
+          TellMe:
+            speech:
+              text: ok
+            action:
+              - action: notify.mobile_app_phone
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and " A201 " in lines[0]
+
+
+def test_legacy_template_platform_actions_and_ids(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        switch:
+          - platform: template
+            switches:
+              porch:
+                value_template: "{{ true }}"
+                turn_on:
+                  - action: notify.mobile_app_phone
+                turn_off:
+                  action: light.turn_off
+                  target:
+                    entity_id: light.not_there
+        script:
+          s:
+            sequence:
+              - action: switch.turn_on
+                target:
+                  entity_id: switch.porch
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and [line.split()[1] for line in lines] == ["A201", "R301"]
+    assert "`light.not_there`" in lines[1]  # switch.porch is declared, so not flagged

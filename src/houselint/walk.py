@@ -33,10 +33,11 @@ class Call:
     """One action step that calls a service, under `action:` or `service:`."""
 
     name: str
-    key: str  # "action" or "service"
+    key: str  # "action", "service", or "notifiers" for an alert
     file: str
     line: int
     col: int
+    templated: bool = False  # the name holds a template, such as notify.mobile_app_{{ who }}
 
 
 @dataclass
@@ -197,9 +198,9 @@ class _Walker:
             self.item("step", step)
             for key in ("action", "service"):
                 name = step.get(key)
-                if isinstance(name, str) and _is_literal(name):
+                if isinstance(name, str):
                     line, col = self._pos(name, fb)
-                    self.m.calls.append(Call(str(name), key, self.path, line, col))
+                    self.m.calls.append(Call(str(name), key, self.path, line, col, not _is_literal(name)))
                     break
             if "action" in step or "service" in step:
                 self._target(step, "action", fb)
@@ -317,6 +318,13 @@ class _Walker:
                     self.declare(f"{domain}.{name}")
                     if domain == "script":
                         self.script(body)
+                    if domain == "alert" and isinstance(body, dict):
+                        self.alert(body)
+            elif domain == "intent_script" and isinstance(value, dict):
+                for body in value.values():
+                    if isinstance(body, dict):
+                        for key in ("action", "actions"):
+                            self.actions(body.get(key))
             elif domain == "scene":
                 for scene in _as_list(value):
                     if isinstance(scene, dict) and _is_literal(scene.get("name")):
@@ -332,11 +340,37 @@ class _Walker:
                 # Legacy platform lists (sensor:, binary_sensor:, light: ...): named entities.
                 for item in value:
                     if isinstance(item, dict) and "platform" in item:
-                        if isinstance(item.get("sensors"), dict):
+                        if item.get("platform") == "template":
+                            self.legacy_template(domain, item)
+                        elif isinstance(item.get("sensors"), dict):
                             for object_id in item["sensors"]:
                                 self.declare(f"{domain}.{object_id}")
                         else:
                             self.declare_entity(domain, item)
+
+    def alert(self, body):
+        """Each alert notifier is a call to `notify.<notifier>`."""
+        for notifier in _as_list(body.get("notifiers")):
+            if isinstance(notifier, str):
+                line, col = self._pos(notifier, self._pos(body, (0, 0)))
+                self.m.calls.append(Call(f"notify.{notifier}", "notifiers", self.path, line, col, not _is_literal(notifier)))
+
+    def legacy_template(self, domain, item):
+        """`- platform: template` with `switches:`, `lights:`, `sensors:` ...: each key names an
+        entity, and its list-valued options (turn_on, set_level ...) are action lists."""
+        self._pos(item, (0, 0))
+        for value in item.values():
+            if not isinstance(value, dict):
+                continue
+            for object_id, entity in value.items():
+                if not isinstance(entity, dict):
+                    continue
+                self.declare(f"{domain}.{object_id}")
+                for option in entity.values():
+                    if isinstance(option, (list, dict)) and any(
+                        isinstance(x, dict) for x in _as_list(option)
+                    ):
+                        self.actions(option)
 
 
 def walk(files) -> Model:

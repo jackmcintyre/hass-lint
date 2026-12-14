@@ -246,3 +246,30 @@ def test_d103_template_actions_without_trigger(pkg, capsys):
 def test_deprecation_table_is_generated_from_core():
     assert dep.CORE_VERSION and dep.TRIGGER_BEHAVIOR["renames"] == {"any": "each", "last": "all"}
     assert {o["domain"] for o in dep.TEMPLATE_OPTIONS} >= {"sensor", "weather", "light"}
+
+
+def test_k202_quotes_the_docs_verbatim_and_cites_core_for_template_blocks(pkg, capsys):
+    pkg(
+        """
+        automation:
+          - id: a
+            condition: []
+            triggers: []
+            actions: []
+        template:
+          - trigger:
+              - trigger: time_pattern
+                minutes: /5
+            sensor:
+              - name: A
+                state: "{{ 1 }}"
+        """
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and codes(lines) == ["K202", "K202"]
+    assert (
+        '"The top-level `trigger:`, `condition:`, and `action:` keys of an automation are now '
+        '`triggers:`, `conditions:`, and `actions:`."' in lines[0]
+    )
+    assert "renames `trigger` to `triggers` in template blocks (homeassistant/components/template/config.py" in lines[1]
+    assert "an template" not in lines[1]

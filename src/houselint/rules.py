@@ -121,18 +121,43 @@ def _allowed(route: dict, file: str, name: str) -> bool:
     return False
 
 
+_TEMPLATE_SPAN = re.compile(r"\{[{%].*?[}%]\}")
+
+
+def _routed(name: str, pattern: str, templated: bool) -> bool:
+    """A literal name must match the route's glob. A templated name is flagged only when its
+    fixed start already reaches past the glob's fixed start (`notify.mobile_app_{{ who }}`
+    for `notify.mobile_app_*`), so it can only resolve inside the route."""
+    if not templated:
+        return fnmatch.fnmatchcase(name, pattern)
+    fixed = name.split("{", 1)[0]
+    pattern_fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+    return bool(pattern_fixed) and fixed.startswith(pattern_fixed)
+
+
 def a201(model: Model, config) -> list[Finding]:
     out = []
     for call in model.calls:
         for pattern, route in config.routes.items():
             name = call.name.lower()  # HA lowercases service names
-            if fnmatch.fnmatchcase(name, pattern.lower()) and not _allowed(route, call.file, name):
+            if call.templated:
+                name = _TEMPLATE_SPAN.sub("*", name)
+            if _routed(name, pattern.lower(), call.templated) and not _allowed(route, call.file, name):
                 via = route["via"]
-                msg = (
-                    f"call `{via}` instead of `{call.name}` (route `{pattern}` in {config.name}). "
-                    f"If this file must call it directly, add it to that route's allow list, "
-                    f"or add {_ignore_hint('A201')}. This is your repo's rule, not HA guidance"
-                )
+                if call.key == "notifiers":
+                    msg = (
+                        f"this alert notifier calls `{call.name}` directly, not through `{via}` (route `{pattern}` "
+                        f"in {config.name}). An alert can only call notify services, so trigger an automation "
+                        f"that calls `{via}` instead, add this file to the route's allow list, or add "
+                        f"{_ignore_hint('A201')}. This is your repo's rule, not HA guidance"
+                    )
+                else:
+                    what = f"`{call.name}` can only resolve to `{pattern}`, so " if call.templated else ""
+                    msg = (
+                        f"{what}call `{via}` instead of `{call.name}` (route `{pattern}` in {config.name}). "
+                        f"If this file must call it directly, add it to that route's allow list, "
+                        f"or add {_ignore_hint('A201')}. This is your repo's rule, not HA guidance"
+                    )
                 out.append(Finding(call.file, call.line, call.col, "A201", "route-via-script", msg))
                 break
     return out
@@ -183,6 +208,16 @@ _KEY_SHAPES = {
     "step": (("service", "action"),),
 }
 _RENAMED_IN = {"service": "2024.8", "platform": "2024.10", "trigger": "2024.10", "condition": "2024.10", "action": "2024.10"}
+# The docs' own sentences, verbatim (Automation YAML, "Older YAML syntax").
+_DOCS_SAYS = {
+    "step": "`service:` in an action is now `action:`.",
+    "trigger": "`platform:` in a trigger is now `trigger:`.",
+    "automation": (
+        "The top-level `trigger:`, `condition:`, and `action:` keys of an automation are now "
+        "`triggers:`, `conditions:`, and `actions:`."
+    ),
+}
+_TEMPLATE_CORE = "homeassistant/components/template/config.py, cv.renamed"
 
 
 def _key_pos(item, key):
@@ -219,13 +254,15 @@ def k202(model: Model, _config) -> list[Finding]:
             if old in item.node and new not in item.node:
                 if item.kind in ("automation", "template") and not isinstance(item.node.get(old), (list, dict)):
                     continue  # `action: notify.x` at block level is not the action list
-                where = {"step": "an action", "trigger": "a trigger"}.get(item.kind, f"an {item.kind} block")
                 line, col = _key_pos(item, old)
+                if item.kind == "template":
+                    source = f"HA {dep.CORE_VERSION} renames `{old}` to `{new}` in template blocks ({_TEMPLATE_CORE})"
+                else:
+                    source = f"{_OLDER_SYNTAX}: \"{_DOCS_SAYS[item.kind]}\" (renamed in HA {_RENAMED_IN[old]})"
                 msg = (
-                    f"use `{new}:` instead of `{old}:`. HA still accepts `{old}:` and its editor rewrites "
-                    f"it on save; {_OLDER_SYNTAX}: \"`{old}:` in {where} is now `{new}:`\" "
-                    f"(renamed in HA {_RENAMED_IN[old]}). Switch this rule off with `ignore = [\"K202\"]` "
-                    f"in houselint.toml if you keep the old keys on purpose"
+                    f"use `{new}:` instead of `{old}:`. HA still accepts `{old}:`; {source}. "
+                    f"Switch this rule off with `ignore = [\"K202\"]` in houselint.toml if you keep the old keys "
+                    f"on purpose"
                 )
                 out.append(Finding(item.file, line, col, "K202", "legacy-keys", msg))
     return out
