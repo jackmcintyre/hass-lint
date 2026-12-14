@@ -537,3 +537,242 @@ CASES += [
             "    add([])\n"),
          py("update.py", "def newest(versions):\n    return max(versions)\n")),
 ]
+
+# Templates inside the YAML (0.7.0): the same Jinja scan as macro files, over every template string in
+# the checked YAML. Each shape is planted where a real config puts it: an action's data, a step's
+# variables, a template condition, a trigger's variables, an automation's own variables and a template
+# entity, written on one line and as a multi-line block (`>-`, `|`). Values from `trigger`, `this` and
+# the automation's variables are known only at run time, so they are twins, not findings.
+P = "states('sensor.recall_power')"
+
+
+def data(value: str) -> str:
+    return f"- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    brightness: {value}\n"
+
+
+def variables(value: str) -> str:
+    return f"- variables:\n    level: {value}\n"
+
+
+def block(style: str, *lines: str) -> str:
+    return f"{style}\n" + "".join(f"        {line}\n" for line in lines)  # deeper than any key it follows
+
+
+def trigger_vars(value: str) -> str:
+    return f"- trigger: state\n  entity_id: light.recall_a\n  variables:\n    level: {value}\n"
+
+
+def auto_vars(value: str) -> str:
+    return ("variables:\n  level: " + value + "\ntriggers:\n  - trigger: state\n    entity_id: light.recall_a\n"
+            "actions:\n  - action: light.turn_on\n    target:\n      entity_id: light.recall_a\n")
+
+
+def entity(value: str) -> str:
+    return f"- sensor:\n    - name: Recall level\n      state: {value}\n"
+
+
+def multi(value_lines: list[str], key: str = "      state: ") -> str:
+    return "- sensor:\n    - name: Recall level\n" + key + ">-\n" + "".join(f"        {x}\n" for x in value_lines)
+
+
+CASES += [
+    # --- T102 in YAML templates -----------------------------------------------------------
+    Case("T102", "action", "| int of states() in action data", data(f'"{{{{ {P} | int }}}}"'),
+         data(f'"{{{{ {P} | int(0) }}}}"')),
+    Case("T102", "action", "| float of a set in a >- block, guarded twin",
+         data(block(">-", f"{{% set p = {P} %}}", "{{ p | float * 2 }}")),
+         data(block(">-", f"{{% set p = {P} %}}", "{% if is_number(p) %}{{ p | float * 2 }}{% endif %}"))),
+    Case("T102", "action", "| float in step variables, | literal block", variables(block("|", f"{{{{ {P} | float }}}}")),
+         variables(block("|", f"{{{{ {P} | float if has_value('sensor.recall_power') else 0 }}}}"))),
+    Case("T102", "action", "float() of trigger state vs states()", variables(f'"{{{{ float({P}) }}}}"'),
+         variables('"{{ float(trigger.to_state.state) }}"')),
+    Case("T102", "condition", "template condition | float", cond(f'"{{{{ {P} | float > 3 and {P} | float < 9 }}}}"'),
+         cond(f'"{{{{ {P} | float(0) > 3 and {P} | float(0) < 9 }}}}"')),
+    Case("T102", "trigger", "trigger variables | float vs trigger.to_state", trigger_vars(f'"{{{{ {P} | float }}}}"'),
+         trigger_vars('"{{ trigger.to_state.state | float }}"')),
+    Case("T102", "trigger", "template trigger | int",
+         f"- trigger: template\n  value_template: \"{{{{ {P} | int > 4 }}}}\"\n",
+         f"- trigger: template\n  value_template: \"{{{{ {P} | int(0) > 4 }}}}\"\n"),
+    Case("T102", "automation", "automation variables | float", auto_vars(f'"{{{{ {P} | float }}}}"'),
+         auto_vars('"{{ this.state | float }}"')),
+    Case("T102", "template", "template entity state | float", entity(f'"{{{{ {P} | float * 2 }}}}"'),
+         entity(f'"{{{{ {P} | float(0) * 2 }}}}"')),
+    Case("T102", "template", "template entity >- block, this.state twin",
+         multi([f"{{% set p = {P} %}}", "{{ p | float", "   + 1 }}"]),
+         multi(["{% set p = this.state %}", "{{ p | float", "   + 1 }}"])),
+    Case("T102", "template", "single-quoted with '' escapes", entity("'{{ states(''sensor.recall_power'') | int }}'"),
+         entity("'{{ states(''sensor.recall_power'') | int(0) }}'")),
+    # --- T103 states-dot-state --------------------------------------------------------------
+    Case("T103", "action", "states.x.y.state in action data", data('"{{ states.sensor.recall_power.state }}"'),
+         data(f'"{{{{ {P} }}}}"')),
+    Case("T103", "template", "states.x.y.state in a template entity >- block",
+         multi(["{{ states.sensor.recall_power.state", "   | float(0) }}"]),
+         multi(["{{ states.sensor.recall_power.attributes.unit_of_measurement }}"])),
+    Case("T103", "condition", "states.x.y.state in a template condition",
+         cond("\"{{ states.light.recall_a.state == 'on' }}\""), cond("\"{{ 'states.light.recall_a.state' == 'on' }}\"")),
+    Case("T103", "macro", "states.x.y.state in a macro", macro("{{ states.sensor.recall_power.state }}"),
+         macro(f"{{{{ {P} }}}}{{# states.sensor.recall_power.state #}}")),
+    # --- T104 template-mutation -------------------------------------------------------------
+    Case("T104", "action", ".append in step variables", variables(block(">-", "{% set l = [] %}", "{{ l.append(1) }}")),
+         variables(block(">-", "{% set l = [] + [1] %}", "{{ l }}"))),
+    Case("T104", "template", ".update on a dict in a template entity",
+         entity("\"{% set d = {} %}{{ d.update({'a': 1}) }}\""), entity("\"{% set d = dict(a=1) %}{{ d.a }}\"")),
+    Case("T104", "macro", ".pop in a macro", macro("{% set l = [1, 2] %}{{ l.pop() }}"),
+         macro("{% set l = [1, 2] %}{{ l | last }}{{ 'l.pop()' }}")),
+    # --- R301 inside YAML templates ---------------------------------------------------------
+    Case("R301", "action", "states() id in action data", data("\"{{ states('sensor.recall_typo') | int(0) }}\""),
+         data(f'"{{{{ {P} | int(0) }}}}"'), quiet=("blueprint",)),
+    Case("R301", "condition", "is_state() id in a template condition",
+         cond("\"{{ is_state('light.recall_typo', 'on') }}\""), cond("\"{{ is_state('light.recall_a', 'on') }}\""),
+         quiet=("blueprint",)),
+    Case("R301", "template", "state_attr() id in a template entity >- block",
+         multi(["{{ state_attr('light.recall_typo',", "              'brightness') | int(0) }}"]),
+         multi(["{{ state_attr('light.recall_b',", "              'brightness') | int(0) }}"])),
+]
+
+# Templates inside the YAML that the scan leaves alone (origin unknown): a script field or a
+# repeat's item. The same precision-first rule as a macro parameter.
+GAPS += [
+    Case("T102", "action", "script field or loop item (origin unknown)", variables('"{{ repeat.item | float }}"'), ""),
+]
+
+# Guard shapes added in 0.7.0 (house review): each guards in Jinja, so the bad side is the same shape
+# without the guard and the twin is the guarded form.
+R = "{% set r = states('sensor.recall_power') %}"
+CASES += [
+    Case("T102", "macro", "negated if-guard: the else branch is guarded",
+         macro(R + "{% if is_number(r) %}0{% else %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if not is_number(r) %}0{% else %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "negated elif-guard in an or: later branches are guarded",
+         macro(R + "{% if x %}1{% elif x > 2 or is_number(r) %}0{% elif x %}{{ r | int }}{% endif %}"),
+         macro(R + "{% if x %}1{% elif x > 2 or not is_number(r) %}0{% elif x %}{{ r | int }}{% endif %}")),
+    Case("T102", "macro", "inline if with no else", macro(R + "{{ r | float | round(1) if x }}"),
+         macro(R + "{{ r | float | round(1) if is_number(r) }}")),
+    Case("T102", "macro", "inline if whose value holds a call's brackets",
+         macro(R + "{{ (r | float / 2) | round(2) if x else none }}"),
+         macro(R + "{{ (r | float / 2) | round(2) if is_number(r) and x else none }}")),
+    Case("T102", "macro", "inline if as a call's keyword argument",
+         macro(R + "{{ dict(a=1, b=(r | float | round(0)) if x else none) }}"),
+         macro(R + "{{ dict(a=1, b=(r | float | round(0)) if is_number(r) else none) }}")),
+    Case("T102", "macro", "filter-form | is_number in an and chain",
+         macro(R + "{{ not r | is_number and r | float > 1 }}"), macro(R + "{{ r | is_number and r | float > 1 }}")),
+    Case("T102", "macro", "as_timestamp of a state vs of last_changed",
+         macro("{{ as_timestamp(states('sensor.recall_power')) | int }}"),
+         macro("{{ as_timestamp(states.sensor.recall_power.last_changed) | int }}")),
+    Case("T102", "action", "as_timestamp of a state in YAML vs with a default",
+         variables("\"{{ as_timestamp(states('sensor.recall_power')) | int }}\""),
+         variables("\"{{ as_timestamp(states('sensor.recall_power'), 0) | int }}\"")),
+    Case("T102", "template", "filter-form | is_number in a YAML >- block",
+         multi([R, "{{ r | float > 1 and r | is_number }}"]), multi([R, "{{ r | is_number and r | float > 1 }}"])),
+]
+
+# A guard carried through another variable: `{% set ok = is_number(r) %}...{% if ok %}{{ r | float }}`.
+# Following it needs value tracking; until then it is flagged, and an opt-out with its reason keeps it.
+
+
+# Slice 4 review round: each case is a shape the review found; the twin is the safe spelling.
+def avail_entity(avail: str, state: str, key: str = "state") -> str:
+    return (f"- sensor:\n    - name: Recall level\n      availability: \"{avail}\"\n"
+            + (f"      {key}: \"{state}\"\n" if key == "state" else f"      state: on\n      attributes:\n        x: \"{state}\"\n"))
+
+
+OTHER = "states('sensor.recall_other')"
+TRIGGERED = "- triggers:\n    - trigger: state\n      entity_id: sensor.recall_power\n "
+CASES += [
+    # H1: `A if G1 else B if G2 else C` is `A if G1 else (B if G2 else C)`; G2 guards B only.
+    Case("T102", "macro", "chained inline if: a later test does not guard the first value",
+         macro(R + "{{ r | float if is_number(" + OTHER + ") else 0 if is_number(r) else 1 }}"),
+         macro(R + "{{ r | float if is_number(r) else 0 if is_number(" + OTHER + ") else 1 }}")),
+    Case("T102", "macro", "chained inline if with no final else, in a set",
+         macro(R + "{% set v = r | float if false else 0 if is_number(r) %}{{ v }}"),
+         macro(R + "{% set v = 0 if false else r | float if is_number(r) %}{{ v }}")),
+    Case("T102", "template", "banding idiom: the conversion sits in the first test",
+         entity("\"{{ 'High' if " + P + " | float > 30 else 'Low' if is_number(" + P + ") else '?' }}\""),
+         entity("\"{{ 'High' if is_number(" + P + ") and " + P + " | float > 30 else 'Low' }}\"")),
+    # M1: a guard compared with false is a negation.
+    Case("T102", "macro", "function guard compared == false",
+         macro(R + "{% if is_number(r) == false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if is_number(r) == true %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "function guard tested is false",
+         macro(R + "{% if is_number(r) is false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if is_number(r) is true %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "filter guard tested is false",
+         macro(R + "{% if r | is_number is false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r | is_number is true %}{{ r | float }}{% endif %}")),
+    Case("T102", "template", "filter guard compared != true, inline",
+         entity("\"{{ " + P + " | float if (" + P + " | is_number) != true else 0 }}\""),
+         entity("\"{{ " + P + " | float if (" + P + " | is_number) == true else 0 }}\"")),
+    # M2: a template entity's availability renders first and blocks the rest unless True.
+    Case("T102", "template", "availability guards another entity, not this one",
+         avail_entity("{{ is_number(" + OTHER + ") }}", "{{ " + P + " | float }}"),
+         avail_entity("{{ is_number(" + P + ") }}", "{{ " + P + " | float }}")),
+    Case("T102", "template", "availability true is not a guard; has_value of this entity is",
+         avail_entity("{{ true }}", "{{ " + P + " | float }}", key="attributes"),
+         avail_entity("{{ has_value('sensor.recall_power') }}", "{{ " + P + " | float }}", key="attributes")),
+    Case("T102", "template", "trigger-based entity: availability of another entity",
+         TRIGGERED + avail_entity("{{ has_value('sensor.recall_other') }}", "{{ " + P + " | int }}")[1:],
+         TRIGGERED + avail_entity("{{ " + P + " | is_number }}", "{{ " + P + " | int }}")[1:]),
+    # L1: a local `*_state` set is a state object, not a run-time value.
+    Case("T102", "template", "a local cur_state set is read from state",
+         entity("\"{% set cur_state = states.sensor.recall_power %}{{ cur_state.state | float }}\""),
+         entity("\"{% set cur_state = states.sensor.recall_power %}{{ cur_state.state | float(0) }}\"")),
+    Case("T102", "automation", "an event trigger's new_state is a run-time value, a local set is not",
+         auto_vars("\"{% set cur_state = states.sensor.recall_power %}{{ cur_state.state | int }}\""),
+         auto_vars("\"{{ trigger.event.data.new_state.state | int }}\"")),
+    # L2: as_timestamp raises on a non-date state whatever follows it.
+    Case("T102", "template", "as_timestamp of a state then | int(0)",
+         entity("\"{{ as_timestamp(" + P + ") | int(0) }}\""),
+         entity("\"{{ as_timestamp(" + P + ", 0) | int(0) }}\"")),
+    Case("T102", "template", "as_timestamp of a state inside arithmetic",
+         entity("\"{{ (as_timestamp(" + P + ") + 5) | int }}\""),
+         entity("\"{{ (as_timestamp(" + P + ", default=0) + 5) | int }}\"")),
+    Case("T102", "macro", "filter-form as_timestamp of a state",
+         macro(R + "{{ r | as_timestamp | int }}"), macro(R + "{{ r | as_timestamp(0) | int }}")),
+    # L3: under an action's data, `description` is rendered.
+    Case("T102", "action", "description field in action data",
+         "- action: todo.add_item\n  target:\n    entity_id: todo.recall\n  data:\n    item: x\n"
+         "    description: \"{{ " + P + " | int }}\"\n",
+         "- action: todo.add_item\n  target:\n    entity_id: todo.recall\n  data:\n    item: x\n"
+         "    description: \"{{ " + P + " | int(0) }}\"\n"),
+    # L4: has_value's usual filter spelling takes the entity id.
+    Case("T102", "macro", "quoted id | has_value guard",
+         macro("{% if 'sensor.recall_other' | has_value %}{{ " + P + " | float }}{% endif %}"),
+         macro("{% if 'sensor.recall_power' | has_value %}{{ " + P + " | float }}{% endif %}")),
+    # round raises on a non-number with no default (core helpers/template/extensions/math.py:384-386).
+    Case("T102", "macro", "| round of a state with no default",
+         macro(R + "{{ r | round(1) }}"), macro(R + "{{ r | round(1, default=0) }}")),
+    Case("T102", "template", "| round of a state, positional default",
+         entity("\"{{ " + P + " | round }}\""), entity("\"{{ " + P + " | round(0, 'common', 0) }}\"")),
+    Case("T102", "macro", "else of a test for the missing states is guarded",
+         macro(R + "{% if r == 'on' or r == 'off' %}0{% else %}{{ as_timestamp(r) }}{% endif %}"),
+         macro(R + "{% if r == 'unknown' or r == 'unavailable' %}0{% else %}{{ as_timestamp(r) }}{% endif %}")),
+    Case("T102", "macro", "else of an in-test for the missing states is guarded",
+         macro(R + "{% if r in ['x'] %}0{% else %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r in ['unknown', 'unavailable'] %}0{% else %}{{ r | float }}{% endif %}")),
+    # Round 2 review.
+    Case("T102", "macro", "else of a not-in test for the missing states is where they are",
+         macro(R + "{% if r not in ['unavailable', 'unknown'] %}0{% else %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r not in ['unavailable', 'unknown'] %}{{ r | float }}{% else %}0{% endif %}")),
+    Case("T102", "macro", "an elif's own test does not guard its own and chain",
+         macro(R + "{% if x %}{% elif r | float > 0 and is_number(r) %}1{% endif %}"),
+         macro(R + "{% if x %}{% elif is_number(r) and r | float > 0 %}1{% endif %}")),
+    Case("T102", "template", "availability on the state does not guard an attribute",
+         avail_entity("{{ has_value('sensor.recall_power') }}", "{{ state_attr('sensor.recall_power', 'x') | float }}"),
+         avail_entity("{{ is_number(state_attr('sensor.recall_power', 'x')) }}",
+                      "{{ state_attr('sensor.recall_power', 'x') | float }}")),
+    Case("T102", "template", "availability on one attribute does not guard another",
+         avail_entity("{{ is_number(state_attr('sensor.recall_power', 'y')) }}",
+                      "{{ state_attr('sensor.recall_power', 'x') | float }}", key="attributes"),
+         avail_entity("{{ is_number(state_attr('sensor.recall_power', 'x')) }}",
+                      "{{ state_attr('sensor.recall_power', 'x') | float }}", key="attributes")),
+    Case("T102", "macro", "a number after an aggregate and | default",
+         macro("{{ state_attr('weather.recall', 'forecast') | default(0) | round(1) }}"),
+         macro("{{ state_attr('weather.recall', 'forecast') | sum(attribute='p') | default(0) | round(1) }}")),
+    Case("T102", "action", "a variables action with keys named availability and state is not an entity",
+         "- variables:\n    availability: \"{{ is_number(" + P + ") }}\"\n    state: \"{{ " + P + " | float }}\"\n",
+         "- variables:\n    availability: \"{{ is_number(" + P + ") }}\"\n    state: \"{{ " + P + " | float(0) }}\"\n"),
+    Case("T102", "macro", "as_timestamp of strptime is reported at strptime",
+         macro(R + "{{ as_timestamp(strptime(r, '%H:%M')) }}"),
+         macro(R + "{{ as_timestamp(strptime(r, '%H:%M', none), 0) }}")),
+]
+

@@ -74,7 +74,8 @@ class Model:
     declared: set[str] = field(default_factory=set)
     items: list[Item] = field(default_factory=list)
     blueprint_files: set[str] = field(default_factory=set)
-    conversions: list = field(default_factory=list)  # beyond.Conversion, from macro files (T102)
+    conversions: list = field(default_factory=list)  # beyond.Conversion, from macro files and YAML templates (T102)
+    usages: list = field(default_factory=list)  # (code, file, line, col, detail): T103 and T104, from every template
     integrations: list = field(default_factory=list)  # integrations.Integration (Q rules)
 
     def of(self, kind):

@@ -116,11 +116,19 @@ _STATE_FNS = r"(?:states|is_state|state_attr|is_state_attr|has_value|state_trans
 # The literal must be the whole first argument: `states('sensor.x_' ~ n)` builds an id, it does not name one.
 _FN_REF = re.compile(r"(?<![\w.])" + _STATE_FNS + r"\(\s*(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1(?=\s*[,)])", re.IGNORECASE)
 _DOT_REF = re.compile(r"(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)\b", re.IGNORECASE)
-_FILTER = re.compile(r"\|\s*(float|int)\b")
+_FILTER = re.compile(r"\|\s*(float|int|as_timestamp|round)\b")
+# Where a filter's default sits among its positional arguments: round(precision, method, default)
+# (core helpers/template/extensions/math.py:364-368); the others take the default first.
+_FILTER_DEFAULT_AT = {"round": 2}
 # A filter that always hands on a number: a conversion chained straight after it cannot fail.
-_NUMERIC_BEFORE = re.compile(r"\|\s*(?:float|int|round|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$")
+_NUMERIC_BEFORE = re.compile(
+    r"\|\s*(?:float|int|round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?"
+    r"(?:\s*\|\s*default\s*\([^()]*\))?\s*$")
 _OPEN_PAREN = re.compile(r"\s*\(")
-_FUNCTION = re.compile(r"(?<![\w.|])(float|int)\s*\(")
+_FUNCTION = re.compile(r"(?<![\w.|])(float|int|as_timestamp|strptime)\s*\(")
+# Positional arguments before a function's default: strptime(string, format, default)
+# (core helpers/template/extensions/datetime.py:225-232, a global only: :53-57).
+_FUNCTION_DEFAULT_AT = {"strptime": 2}
 
 
 def _args(masked: str, open_at: int) -> list[str] | None:
@@ -176,14 +184,15 @@ def _has_default(args: list[str], positional_before: int) -> bool:
 # `.state` / `.attributes` count only on a state object: `states.d.o`, `trigger.to_state`, `from_state`, `this`
 # (a namespace attribute called `state` is not a read).
 _STATE_READ = re.compile(
-    r"(?<![\w.])(?:states\s*\(|states\.\w+\.\w+|state_attr\s*\()|(?:\b\w*_state|(?<![\w.])this)\.(?:state|attributes)\b"
+    r"(?<![\w.])(?:states\s*\(|states\.\w+\.\w+\b(?!\s*\.\s*(?:last_changed|last_updated|last_reported)\b)|state_attr\s*\()"
+    r"|(?:\b\w*_state|(?<![\w.])this)\.(?:state|attributes)\b"
 )
 # A test that makes the conversion safe: HA's has_value() and is_number(), Jinja's `is number`, or the
 # value compared against the missing states (`not in ['unavailable', 'unknown']`).
 _COMPARE = re.compile(r"==|!=|<=|>=|<|>|\bin\b|\bis\b|\bnot\b|\band\b|\bor\b")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _NUMERIC_END = re.compile(
-    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$"
+    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?(?:\s*\|\s*default\s*\([^()]*\))?\s*$"
 )
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
@@ -283,12 +292,14 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
         return UNKNOWN, "", (), ()
     if _NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e) or _top_level(e, _COMPARE):
         return NUMERIC, "", (), ()
-    call = re.fullmatch(r"(float|int|as_timestamp)\s*\((.*)\)", e, re.DOTALL)
-    if call and _has_default(_args(e, e.index("(")) or [], 1):
-        return NUMERIC, "", (), ()
+    if re.fullmatch(r"(float|int|as_timestamp|strptime)\s*\((.*)\)", e, re.DOTALL) and _args(e, e.index("(")) is not None:
+        return NUMERIC, "", (), ()  # a number, or the call raised: without a default it is reported itself
     m = _STATE_READ.search(e)
     if m:
-        return STATE, m.group(0).rstrip("( ") + ("(...)" if m.group(0).rstrip().endswith("(") else ""), (), ()
+        # `trigger.event.data.new_state.state`: keep the path, so the reader can tell it from a local set
+        path = re.search(r"(?<![\w.])(?:\w+\.)+$", e[: m.start()]) if not m.group(0).startswith("states") else None
+        read = (path.group(0) if path else "") + m.group(0).rstrip("( ")
+        return STATE, read + ("(...)" if m.group(0).rstrip().endswith("(") else ""), (), ()
     if _NAME.fullmatch(e):
         path_at = _path(sets, at)
         memo = sets.memo if hasattr(sets, "memo") else {}
@@ -331,6 +342,10 @@ _VAR_ID = re.compile(r"(?<![\w.])(?:states|state_attr|is_state|is_state_attr|has
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
 _SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
+_GUARD_FILTER = re.compile(r"(?:(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|" + _SUBJECT + r")\s*\|\s*(?:is_number|has_value)\b",
+                           re.IGNORECASE)  # `x | is_number`, `'sensor.a' | has_value`: HA's filter forms
+# A guard compared so that the test passes when it is false: `is_number(x) == false`, `... is false`, `!= true`.
+_NEGATED_AFTER = re.compile(r"[\s)]*(?:==\s*(?:false|False|0)\b|is\s+false\b|is\s+not\s+true\b|!=\s*(?:true|True)\b)")
 _NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
@@ -371,16 +386,86 @@ def _test_guards(raw: str) -> set[str]:
     return _guard_subjects(part)
 
 
+# What an availability template tests, per entity and attribute: `av:<id>` for its state, `av:<id>:<attr>`
+# for one attribute. A test on the state does not guard an attribute, nor one attribute another.
+_AV_KEY = re.compile(
+    r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
+    r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)"
+    r"|(?:states|has_value|is_state)\s*\(\s*(['\"])(?P<si>[a-z0-9_]+\.[a-z0-9_]+)\7"
+    r"|(['\"])(?P<fi>[a-z0-9_]+\.[a-z0-9_]+)\9\s*\|\s*has_value"
+    r"|states\.(?P<oi>[a-z0-9_]+\.[a-z0-9_]+)\.state\b",
+    re.IGNORECASE,
+)
+
+
+def avail_keys(expr: str) -> set[str]:
+    out = set()
+    for m in _AV_KEY.finditer(expr):
+        if m.group("ai") or m.group("di"):
+            out.add(f"av:{(m.group('ai') or m.group('di')).lower()}:{m.group('an') or m.group('dn')}")
+        else:
+            out.add("av:" + (m.group("si") or m.group("fi") or m.group("oi")).lower())
+    return out
+
+
+def avail_guards(raw: str) -> set[str]:
+    """`avail_keys` a test guards, joined as `_test_guards` joins them: `or` keeps what every side guards."""
+    masked = _mask_strings(raw)
+    flat = _flat(masked)
+    for word in ("or", "and"):
+        cuts = [m.span() for m in re.finditer(rf"\b{word}\b", flat)]
+        if cuts:
+            bounds = [0, *[x for span in cuts for x in span], len(raw)]
+            parts = [avail_guards(raw[bounds[k] : bounds[k + 1]]) for k in range(0, len(bounds), 2)]
+            return set.intersection(*parts) if word == "or" else set().union(*parts)
+    part, m = raw.strip(), masked.strip()
+    if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
+        return avail_guards(part[1:-1])
+    entities = _test_guards(part)
+    return {k for k in avail_keys(part) if "e:" + k.split(":")[1] in entities}
+
+
+def _false_guards(raw: str) -> set[str]:
+    """Subjects guarded once a test is known to be false, which is when a later `elif`/`else` runs.
+    `not G` false means G holds; `A or B` false means both are false; `A and B` false means only that one
+    of them is, so it guards what every side guards when false."""
+    masked = _mask_strings(raw)
+    flat = _flat(masked)
+    for word in ("or", "and"):
+        cuts = [m.span() for m in re.finditer(rf"\b{word}\b", flat)]
+        if cuts:
+            bounds = [0, *[x for span in cuts for x in span], len(raw)]
+            parts = [_false_guards(raw[bounds[k] : bounds[k + 1]]) for k in range(0, len(bounds), 2)]
+            return set().union(*parts) if word == "or" else set.intersection(*parts)
+    part, m = raw.strip(), masked.strip()
+    if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
+        return _false_guards(part[1:-1])
+    lead = re.match(r"not\b", m)
+    if lead:
+        return _test_guards(part[lead.end() :])
+    # `x == 'unavailable'` false is `x != 'unavailable'`; `x in [...]` false is `x not in [...]`
+    # (a `not in` test false means x IS in the list: no guard)
+    flipped = re.sub(r"==", "!=", part, count=1) if _flat(m).count("==") == 1 else \
+        re.sub(r"(?<!not)\s+in\b", " not in", part, count=1) \
+        if len(re.findall(r"\bin\b", _flat(m))) == 1 and not re.search(r"\bnot\s+in\b", m) else None
+    return _test_guards(flipped) if flipped and flipped != part else set()
+
+
 def _guard_subjects(raw: str) -> set[str]:
     out = set()
     for m in _GUARD_CALL.finditer(raw):
         if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]):
             continue  # `not has_value(x)`: the opposite of a guard
         args = _args(raw, m.end() - 1)
-        if args:
+        close = _group_edge(raw, m.end(), 1)
+        if args and not _NEGATED_AFTER.match(raw, close + 1):
             out |= _keys(args[0])
     for m in _IS_NUMBER.finditer(raw):
         out |= _keys(m.group(1))
+    for m in _GUARD_FILTER.finditer(raw):
+        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]) or _NEGATED_AFTER.match(raw, m.end()):
+            continue
+        out |= {"e:" + m.group(2).lower()} if m.group(2) else _keys(m.group(3))
     for m in _NOT_IN.finditer(raw):
         if re.search(r"unavailable|unknown", m.group(2)):
             out |= _keys(m.group(1))
@@ -459,16 +544,43 @@ def _not_or_guard(raw: str, flat: str) -> set[str]:
     return out
 
 
+def _group_edge(masked: str, at: int, step: int) -> int:
+    """From `at`, the edge of the expression group it sits in: walking left (step -1) or right (+1)
+    until an unmatched bracket or a comma at the same depth, or the end of the block."""
+    opens, closes = ("([{", ")]}") if step < 0 else (")]}", "([{")
+    depth, k = 0, at
+    while 0 <= k < len(masked):
+        c = masked[k]
+        if c in closes:
+            depth += 1
+        elif c in opens:
+            if depth == 0:
+                return k + 1 if step < 0 else k
+            depth -= 1
+        elif c == "," and depth == 0:
+            return k + 1 if step < 0 else k
+        k += step
+    return 0 if step < 0 else len(masked)
+
+
 def _inline_guards(block: str, masked: str) -> list[tuple[int, int, set]]:
-    """`A if TEST else B`: the span of `A` (up to the `if`) and the subjects TEST guards.
-    Not in an `{% if %}` / `{% elif %}` statement, whose test is a branch, handled by the path."""
+    """`A if TEST else B`, or `A if TEST` (Jinja's else is optional): the span of `A` (from the start of
+    its group to the `if`) and the subjects TEST guards. Not in an `{% if %}` / `{% elif %}` statement,
+    whose test is a branch, handled by the path."""
     out = []
-    if not re.match(r"-?\s*(?:el)?if\b", block):
-        for m in _INLINE_IF.finditer(masked):
-            subjects = _test_guards(block[m.start("test") : m.end("test")])
-            if subjects:
-                left = max(masked.rfind("(", 0, m.start()), masked.rfind(",", 0, m.start()), 0)
-                out.append((left, m.start(), subjects))
+    if re.match(r"-?\s*(?:el)?if\b", block):
+        return out
+    for m in re.finditer(r"\bif\b", masked):
+        end = _group_edge(masked, m.end(), 1)
+        tail = masked[m.end() : end]
+        word_else = re.search(r"\belse\b", _flat(tail)) if tail else None
+        test_end = m.end() + (word_else.start() if word_else else len(tail))
+        subjects = _test_guards(block[m.end() : test_end])
+        if subjects:
+            left = _group_edge(masked, m.start() - 1, -1)
+            # `A if G1 else B if G2 else C` is `A if G1 else (B if G2 else C)`: G2 guards B only.
+            prior = [left + k.end() for k in re.finditer(r"\b(?:if|else)\b", _flat(masked[left : m.start()]))]
+            out.append((prior[-1] if prior else left, m.start(), subjects))
     return out
 
 
@@ -480,7 +592,8 @@ def _inline_subjects(spans, at) -> set[str]:
     return out
 
 
-def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
+def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[list[Ref], list[Conversion]]:
+    """`outer`: subjects guarded before the template renders at all (a template entity's availability)."""
     refs, conversions = [], []
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
 
@@ -497,7 +610,8 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
     blocks, scope, scopes = list(_blocks(text)), 0, []
     # Each block's branch path: the enclosing if/for blocks, as (offset, branch number), and whether
     # an enclosing `if` test guards it.
-    stack, paths, guarded = [], [], []  # stack: (offset, branch, kind, subjects the branch's test guards)
+    # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
+    stack, paths, guarded = [], [], []
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-").strip()
         if _MACRO_OPEN.match(inner):
@@ -505,14 +619,22 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
         word = inner.split(None, 1)[0] if inner else ""
         if word in ("endif", "endfor") and stack:
             stack.pop()
-        elif word in ("elif", "else") and stack:
-            off, branch, kind, _g = stack[-1]
-            stack[-1] = (off, branch + 1, kind, _test_guards(inner[4:].rstrip("- ")) if word == "elif" else set())
+        own = None
+        if word in ("elif", "else") and stack:
+            off, branch, kind, _g, false = stack[-1]
+            # the elif's own test runs while only the earlier tests are known false
+            own = set().union(*(g for *_x, g, _f in stack[:-1])) | set(false)
+            test = inner[4:].rstrip("- ") if word == "elif" else ""
+            # A later branch runs only when every earlier test was false: `{% if not is_number(x) %}...
+            # {% else %}{{ x | float }}` is guarded.
+            stack[-1] = (off, branch + 1, kind, _test_guards(test) | false if test else set(false),
+                         false | _false_guards(test) if test else false)
         scopes.append(scope)
-        paths.append(tuple((off, br, kind) for off, br, kind, _g in stack))
-        guarded.append(set().union(*(g for *_x, g in stack)))
+        paths.append(tuple((off, br, kind) for off, br, kind, _g, _f in stack))
+        guarded.append(own if own is not None else set().union(*(g for *_x, g, _f in stack)))
         if word in ("if", "for"):
-            stack.append((a, 0, word, _test_guards(inner[2:].rstrip("- ")) if word == "if" else set()))
+            test = inner[2:].rstrip("- ") if word == "if" else ""
+            stack.append((a, 0, word, _test_guards(test) if test else set(), _false_guards(test) if test else set()))
         if _MACRO_CLOSE.match(inner):
             scope = 0
     block_at = [a for a, _b in blocks]
@@ -551,6 +673,8 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
         kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
         if kind != STATE:
             return
+        if outer and avail_keys(" ".join([operand_raw, *raws])) & outer:
+            return  # the entity's availability template tested this very state or attribute
         keys = _keys(operand_raw).union(*(_keys(r) for r in raws), {"n:" + v for v in via})
         if not keys & guards:
             # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too.
@@ -581,7 +705,7 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             paren = _OPEN_PAREN.match(masked, m.end())  # no slicing: it must stay linear in the block
             if paren:
                 args = _args(masked, paren.end() - 1)
-                if args is None or _has_default(args, 0):
+                if args is None or _has_default(args, _FILTER_DEFAULT_AT.get(m.group(1), 0)):
                     continue
             start = _operand_before(masked, m.start())
             guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, start)
@@ -591,7 +715,7 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             if masked[max(0, m.start() - 300) : m.start()].rstrip().endswith("|"):
                 continue  # `x | float(0)`: the filter, read above
             args = _args(masked, m.end() - 1)
-            if args is None or _has_default(args, 1):
+            if args is None or _has_default(args, _FUNCTION_DEFAULT_AT.get(m.group(1), 1)):
                 continue
             guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, m.start())
             spans = _arg_spans(masked, m.end() - 1)
@@ -645,3 +769,46 @@ def dashboard_refs(data, rel: str, pos) -> list[Ref]:
 
     visit(data, (rel, 0, 0))
     return out
+
+
+# --- T103 states-dot-state, T104 template-mutation ---------------------------------------
+# Both come from HA's "Troubleshooting template errors" page and apply to every template: macro files
+# and the templates inside YAML.
+
+_DOT_STATE = re.compile(r"(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)\.state\b", re.IGNORECASE)
+# The methods Jinja's ImmutableSandboxedEnvironment refuses on a list, dict or set (jinja2/sandbox.py,
+# `_mutable_spec`), which HA's TemplateEnvironment extends (core helpers/template/__init__.py).
+MUTATORS = ("append", "extend", "insert", "remove", "pop", "popitem", "clear", "update", "setdefault", "sort",
+            "reverse", "add", "discard", "difference_update", "symmetric_difference_update")
+_MUTATE = re.compile(r"(?<=[\w)\]])\s*\.\s*(" + "|".join(sorted(MUTATORS, key=len, reverse=True)) + r")\s*\(")
+
+
+@dataclass
+class Usage:
+    """A T103 or T104 finding in a template: the offset is into the scanned text."""
+
+    code: str
+    offset: int
+    detail: str
+
+
+def scan_usages(text: str) -> list[Usage]:
+    out = []
+    for a, b in _blocks(text):
+        masked = _mask_strings(text[a:b])
+        for m in _DOT_STATE.finditer(masked):
+            out.append(Usage("T103", a + m.start(), f"{m.group(1)}.{m.group(2)}"))
+        for m in _MUTATE.finditer(masked):
+            out.append(Usage("T104", a + m.start(1), m.group(1)))
+    return out
+
+
+def line_col(text: str):
+    """offset -> (1-based line, 1-based column) in `text`."""
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+
+    def pos(offset):
+        k = bisect.bisect_right(starts, offset) - 1
+        return k + 1, offset - starts[k] + 1
+
+    return pos

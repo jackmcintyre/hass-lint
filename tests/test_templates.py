@@ -1,0 +1,218 @@
+"""Templates inside the YAML (0.7.0): each finding points at the right line and column of the file."""
+
+from __future__ import annotations
+
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from hass_lint.cli import main
+
+P = "states('sensor.power')"
+A = "packages/a.yaml"
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "hass-lint.toml").write_text('paths = ["packages"]\ninventory = "entities.txt"\n')
+    (tmp_path / "entities.txt").write_text("sensor.power\nlight.lamp\n")
+    monkeypatch.chdir(tmp_path)
+
+    def write(body, name="a.yaml"):
+        (tmp_path / "packages" / name).write_text(textwrap.dedent(body).lstrip("\n"))
+
+    return write
+
+
+def found(capsys):
+    code = main(["check"])
+    out = capsys.readouterr()
+    assert code in (0, 1), out.err
+    return sorted(" ".join(line.split()[:2]) for line in out.out.splitlines())
+
+
+def at(path, line, token, code, nth=1):
+    """`file:line:col code`, where col is where `token` starts on that line (its nth time)."""
+    text = (Path(path).read_text().split("\n"))[line - 1]
+    col = -1
+    for _ in range(nth):
+        col = text.index(token, col + 1)
+    return f"{path}:{line}:{col + 1} {code}"
+
+
+def test_each_scalar_style_points_at_the_conversion(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: plain
+                state: level {{{{ {P} | float }}}}
+              - name: double
+                state: "{{{{ \\"x\\" ~ {P} | float }}}}"
+              - name: single
+                state: '{{{{ states(''sensor.power'') | float }}}}'
+              - name: folded
+                state: >-
+                  {{% set p = {P} %}}
+
+                  {{{{ p
+                     | int }}}}
+              - name: literal
+                state: |
+                  {{{{ 1 }}}}
+                  {{{{ {P} | float }}}}
+        """)
+    assert found(capsys) == sorted([
+        at(A, 14, "int", "T102"),  # folded: the fourth written line of the block, after a blank line
+        at(A, 18, "float", "T102"),  # literal: second line of the block
+        at(A, 4, "float", "T102"),  # plain
+        at(A, 6, "float", "T102"),  # double-quoted, after two escaped quotes
+        at(A, 8, "float", "T102"),  # single-quoted, after two '' escapes
+    ])
+
+
+def test_a_plain_scalar_over_two_lines(repo, capsys):
+    repo(f"""
+        automation:
+          - triggers: []
+            actions:
+              - variables:
+                  level: one {{{{ 1 +
+                    {P} | int }}}}
+        """)
+    assert found(capsys) == [at(A, 6, "int", "T102")]
+
+
+def test_an_escape_that_cannot_be_mapped_points_at_the_string(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: x
+                state: "\\u00e9{{{{ {P} | float }}}}"
+        """)
+    assert found(capsys) == ["packages/a.yaml:4:16 T102"]
+
+
+def test_trigger_this_and_variables_are_run_time_values(repo, capsys):
+    repo("""
+        automation:
+          - variables:
+              base: 3
+            triggers:
+              - trigger: state
+                entity_id: sensor.power
+                variables:
+                  t: "{{ trigger.to_state.state | float + trigger.from_state.attributes.x | int }}"
+            actions:
+              - variables:
+                  a: "{{ base | float }}"
+                  b: "{{ this.state | int }}"
+        """)
+    assert found(capsys) == []
+
+
+def test_r301_t103_t104_in_templates(repo, capsys):
+    repo("""
+        script:
+          s:
+            sequence:
+              - variables:
+                  a: "{{ states('sensor.powr') }}"
+                  b: >
+                    {{ states.light.lamp.state }}
+                  c: >-
+                    {% set l = [] %}
+                    {{ l.append(1) or l }}
+        """)
+    assert found(capsys) == sorted([
+        at(A, 10, "append", "T104"),
+        at(A, 5, "sensor.powr", "R301"),
+        at(A, 7, "states", "T103"),
+    ])
+
+
+def test_a_finding_in_an_included_file_is_placed_there(tmp_path, monkeypatch, capsys):
+    (tmp_path / "configuration.yaml").write_text("homeassistant:\n  packages: !include_dir_named packages\n")
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "packages" / "p.yaml").write_text("template: !include ../tpl/t.yaml\n")
+    (tmp_path / "tpl").mkdir()
+    (tmp_path / "tpl" / "t.yaml").write_text(f"- sensor:\n    - name: x\n      state: >-\n        {{{{ {P} | int }}}}\n")
+    monkeypatch.chdir(tmp_path)
+    assert found(capsys) == [at("tpl/t.yaml", 4, "int", "T102")]
+
+
+def test_opt_outs_in_yaml_and_in_the_template(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: a
+                # hass-lint: ignore[T102] the sensor is never unavailable
+                state: "{{{{ {P} | float }}}}"
+              - name: b
+                state: >-
+                  {{# hass-lint: ignore[T102] guarded by the availability template #}}
+                  {{{{ {P} | float }}}}
+                  {{{{ {P} | int }}}}
+        """)
+    assert found(capsys) == [at(A, 10, "int", "T102")]  # the opt-out covers only the line after it
+
+
+def test_an_opt_out_inside_a_template_needs_a_reason(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: b
+                state: >-
+                  {{# hass-lint: ignore[T102] #}}
+                  {{{{ {P} | float }}}}
+        """)
+    assert found(capsys) == ["packages/a.yaml:5:1 H001", at(A, 6, "float", "T102")]
+
+
+def test_descriptions_are_not_templates(repo, capsys):
+    repo(f"""
+        automation:
+          - description: "Shows {{{{ {P} | float }}}} and {{{{ states.light.lamp.state }}}}"
+            triggers: []
+            actions: []
+        """)
+    assert found(capsys) == []
+
+
+def test_macro_files_get_t103_and_t104(tmp_path, monkeypatch, capsys):
+    (tmp_path / "configuration.yaml").write_text("default_config:\n")
+    (tmp_path / "custom_templates").mkdir()
+    (tmp_path / "custom_templates" / "m.jinja").write_text(
+        "{% macro m() %}\n  {{ states.light.lamp.state }}\n{% set d = {} %}{{ d.update(a=1) }}\n{% endmacro %}\n")
+    monkeypatch.chdir(tmp_path)
+    assert found(capsys) == [at("custom_templates/m.jinja", 2, "states", "T103"),
+                             at("custom_templates/m.jinja", 3, "update", "T104")]
+
+
+def test_mqtt_availability_does_not_gate_value_template(repo, capsys):
+    repo(f"""
+        mqtt:
+          sensor:
+            - name: m
+              state_topic: x
+              availability_template: "{{{{ is_number({P}) }}}}"
+              value_template: "{{{{ {P} | float }}}}"
+        sensor:
+          - platform: template
+            sensors:
+              legacy:
+                availability_template: "{{{{ is_number({P}) }}}}"
+                value_template: "{{{{ {P} | float }}}}"
+        """)
+    assert found(capsys) == [at(A, 6, "float", "T102")]
+
+
+def test_strptime_is_blamed_not_as_timestamp(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: s
+                state: "{{{{ as_timestamp(strptime({P}, '%H:%M')) | int }}}}"
+        """)
+    assert found(capsys) == [at(A, 4, "strptime", "T102")]
