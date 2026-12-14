@@ -154,7 +154,6 @@ def test_opt_outs_in_yaml_and_in_the_template(repo, capsys):
                   {{# hass-lint: ignore[T102] guarded by the availability template #}}
                   {{{{ {P} | float }}}}
                   {{{{ {P} | int }}}}
-                availability: "{{{{ has_value('sensor.power') }}}}"
         """)
     assert found(capsys) == [at(A, 10, "int", "T102")]  # the opt-out covers only the line after it
 

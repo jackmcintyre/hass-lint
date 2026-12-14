@@ -116,11 +116,14 @@ _STATE_FNS = r"(?:states|is_state|state_attr|is_state_attr|has_value|state_trans
 # The literal must be the whole first argument: `states('sensor.x_' ~ n)` builds an id, it does not name one.
 _FN_REF = re.compile(r"(?<![\w.])" + _STATE_FNS + r"\(\s*(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1(?=\s*[,)])", re.IGNORECASE)
 _DOT_REF = re.compile(r"(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)\b", re.IGNORECASE)
-_FILTER = re.compile(r"\|\s*(float|int)\b")
+_FILTER = re.compile(r"\|\s*(float|int|as_timestamp|round)\b")
+# Where a filter's default sits among its positional arguments: round(precision, method, default)
+# (core helpers/template/extensions/math.py:364-368); the others take the default first.
+_FILTER_DEFAULT_AT = {"round": 2}
 # A filter that always hands on a number: a conversion chained straight after it cannot fail.
-_NUMERIC_BEFORE = re.compile(r"\|\s*(?:float|int|round|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$")
+_NUMERIC_BEFORE = re.compile(r"\|\s*(?:float|int|round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$")
 _OPEN_PAREN = re.compile(r"\s*\(")
-_FUNCTION = re.compile(r"(?<![\w.|])(float|int)\s*\(")
+_FUNCTION = re.compile(r"(?<![\w.|])(float|int|as_timestamp)\s*\(")
 
 
 def _args(masked: str, open_at: int) -> list[str] | None:
@@ -184,10 +187,9 @@ _STATE_READ = re.compile(
 _COMPARE = re.compile(r"==|!=|<=|>=|<|>|\bin\b|\bis\b|\bnot\b|\band\b|\bor\b")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _NUMERIC_END = re.compile(
-    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$"
+    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$"
 )
 _NAME = re.compile(r"[A-Za-z_]\w*")
-_AS_TIMESTAMP = re.compile(r"[\s(]*(?P<fn>as_timestamp)\s*\(")
 _SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
 _MACRO_OPEN = re.compile(r"-?\s*macro\b")
 _MACRO_CLOSE = re.compile(r"-?\s*endmacro\b")
@@ -285,12 +287,14 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
         return UNKNOWN, "", (), ()
     if _NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e) or _top_level(e, _COMPARE):
         return NUMERIC, "", (), ()
-    call = re.fullmatch(r"(float|int|as_timestamp)\s*\((.*)\)", e, re.DOTALL)
-    if call and _has_default(_args(e, e.index("(")) or [], 1):
-        return NUMERIC, "", (), ()
+    if re.fullmatch(r"(float|int|as_timestamp)\s*\((.*)\)", e, re.DOTALL) and _args(e, e.index("(")) is not None:
+        return NUMERIC, "", (), ()  # a number, or the call raised: without a default it is reported itself
     m = _STATE_READ.search(e)
     if m:
-        return STATE, m.group(0).rstrip("( ") + ("(...)" if m.group(0).rstrip().endswith("(") else ""), (), ()
+        # `trigger.event.data.new_state.state`: keep the path, so the reader can tell it from a local set
+        path = re.search(r"(?<![\w.])(?:\w+\.)+$", e[: m.start()]) if not m.group(0).startswith("states") else None
+        read = (path.group(0) if path else "") + m.group(0).rstrip("( ")
+        return STATE, read + ("(...)" if m.group(0).rstrip().endswith("(") else ""), (), ()
     if _NAME.fullmatch(e):
         path_at = _path(sets, at)
         memo = sets.memo if hasattr(sets, "memo") else {}
@@ -333,7 +337,10 @@ _VAR_ID = re.compile(r"(?<![\w.])(?:states|state_attr|is_state|is_state_attr|has
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
 _SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
-_GUARD_FILTER = re.compile(_SUBJECT + r"\s*\|\s*(?:is_number|has_value)\b")  # `x | is_number`: HA's filter form
+_GUARD_FILTER = re.compile(r"(?:(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|" + _SUBJECT + r")\s*\|\s*(?:is_number|has_value)\b",
+                           re.IGNORECASE)  # `x | is_number`, `'sensor.a' | has_value`: HA's filter forms
+# A guard compared so that the test passes when it is false: `is_number(x) == false`, `... is false`, `!= true`.
+_NEGATED_AFTER = re.compile(r"[\s)]*(?:==\s*(?:false|False|0)\b|is\s+false\b|is\s+not\s+true\b|!=\s*(?:true|True)\b)")
 _NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
@@ -390,7 +397,12 @@ def _false_guards(raw: str) -> set[str]:
     if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
         return _false_guards(part[1:-1])
     lead = re.match(r"not\b", m)
-    return _test_guards(part[lead.end() :]) if lead else set()
+    if lead:
+        return _test_guards(part[lead.end() :])
+    # `x == 'unavailable'` false is `x != 'unavailable'`; `x in [...]` false is `x not in [...]`
+    flipped = re.sub(r"==", "!=", part, count=1) if _flat(m).count("==") == 1 else \
+        re.sub(r"(?<!not)\s+in\b", " not in", part, count=1) if len(re.findall(r"\bin\b", _flat(m))) == 1 else None
+    return _test_guards(flipped) if flipped else set()
 
 
 def _guard_subjects(raw: str) -> set[str]:
@@ -399,13 +411,15 @@ def _guard_subjects(raw: str) -> set[str]:
         if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]):
             continue  # `not has_value(x)`: the opposite of a guard
         args = _args(raw, m.end() - 1)
-        if args:
+        close = _group_edge(raw, m.end(), 1)
+        if args and not _NEGATED_AFTER.match(raw, close + 1):
             out |= _keys(args[0])
     for m in _IS_NUMBER.finditer(raw):
         out |= _keys(m.group(1))
     for m in _GUARD_FILTER.finditer(raw):
-        if not re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]):
-            out |= _keys(m.group(1))
+        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]) or _NEGATED_AFTER.match(raw, m.end()):
+            continue
+        out |= {"e:" + m.group(2).lower()} if m.group(2) else _keys(m.group(3))
     for m in _NOT_IN.finditer(raw):
         if re.search(r"unavailable|unknown", m.group(2)):
             out |= _keys(m.group(1))
@@ -517,7 +531,10 @@ def _inline_guards(block: str, masked: str) -> list[tuple[int, int, set]]:
         test_end = m.end() + (word_else.start() if word_else else len(tail))
         subjects = _test_guards(block[m.end() : test_end])
         if subjects:
-            out.append((_group_edge(masked, m.start() - 1, -1), m.start(), subjects))
+            left = _group_edge(masked, m.start() - 1, -1)
+            # `A if G1 else B if G2 else C` is `A if G1 else (B if G2 else C)`: G2 guards B only.
+            prior = [left + k.end() for k in re.finditer(r"\b(?:if|else)\b", _flat(masked[left : m.start()]))]
+            out.append((prior[-1] if prior else left, m.start(), subjects))
     return out
 
 
@@ -529,7 +546,8 @@ def _inline_subjects(spans, at) -> set[str]:
     return out
 
 
-def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
+def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[list[Ref], list[Conversion]]:
+    """`outer`: subjects guarded before the template renders at all (a template entity's availability)."""
     refs, conversions = [], []
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
 
@@ -602,20 +620,8 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             raw = text[a + m.start(2) : a + m.end(2)]
             sets.setdefault(sc, Sets()).append((m.group(1), m.group(2), a, path, raw))
 
-    def convert(name, form, operand, operand_raw, at, line_at, guards, op_at=None):
-        ts = _AS_TIMESTAMP.match(operand)
-        # only when the call is the whole operand: `as_timestamp(...)`, possibly in brackets
-        if ts and op_at is not None and not operand[_group_edge(operand, ts.end(), 1) + 1 :].strip(") \t\n"):
-            args = _args(operand, ts.end() - 1)
-            if args is None or _has_default(args, 1):
-                return  # a number, or as_timestamp's own default covers it
-            spans = _arg_spans(operand, ts.end() - 1)
-            if not spans:
-                return
-            lo, hi = spans[0]
-            # `as_timestamp(states(x)) | int`: the int gets a number or nothing; as_timestamp is what raises.
-            name, form, line_at = "as_timestamp", "function", op_at + ts.start("fn")
-            operand, operand_raw = operand[lo:hi], operand_raw[lo:hi]
+    def convert(name, form, operand, operand_raw, at, line_at, guards):
+        guards = guards | outer
         kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
         if kind != STATE:
             return
@@ -649,12 +655,12 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             paren = _OPEN_PAREN.match(masked, m.end())  # no slicing: it must stay linear in the block
             if paren:
                 args = _args(masked, paren.end() - 1)
-                if args is None or _has_default(args, 0):
+                if args is None or _has_default(args, _FILTER_DEFAULT_AT.get(m.group(1), 0)):
                     continue
             start = _operand_before(masked, m.start())
             guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, start)
             convert(m.group(1), "filter", masked[start : m.start()], block[start : m.start()], a + m.start(),
-                    a + m.start(1), guards, a + start)
+                    a + m.start(1), guards)
         for m in _FUNCTION.finditer(masked):
             if masked[max(0, m.start() - 300) : m.start()].rstrip().endswith("|"):
                 continue  # `x | float(0)`: the filter, read above
@@ -665,7 +671,7 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             spans = _arg_spans(masked, m.end() - 1)
             first = spans[0] if spans else (m.end(), m.end())
             convert(m.group(1), "function", masked[first[0] : first[1]], block[first[0] : first[1]], a + m.start(),
-                    a + m.start(1), guards, a + first[0])
+                    a + m.start(1), guards)
     return refs, conversions
 
 

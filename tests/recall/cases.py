@@ -668,3 +668,85 @@ CASES += [
 
 # A guard carried through another variable: `{% set ok = is_number(r) %}...{% if ok %}{{ r | float }}`.
 # Following it needs value tracking; until then it is flagged, and an opt-out with its reason keeps it.
+
+
+# Slice 4 review round: each case is a shape the review found; the twin is the safe spelling.
+def avail_entity(avail: str, state: str, key: str = "state") -> str:
+    return (f"- sensor:\n    - name: Recall level\n      availability: \"{avail}\"\n"
+            + (f"      {key}: \"{state}\"\n" if key == "state" else f"      state: on\n      attributes:\n        x: \"{state}\"\n"))
+
+
+OTHER = "states('sensor.recall_other')"
+TRIGGERED = "- triggers:\n    - trigger: state\n      entity_id: sensor.recall_power\n "
+CASES += [
+    # H1: `A if G1 else B if G2 else C` is `A if G1 else (B if G2 else C)`; G2 guards B only.
+    Case("T102", "macro", "chained inline if: a later test does not guard the first value",
+         macro(R + "{{ r | float if is_number(" + OTHER + ") else 0 if is_number(r) else 1 }}"),
+         macro(R + "{{ r | float if is_number(r) else 0 if is_number(" + OTHER + ") else 1 }}")),
+    Case("T102", "macro", "chained inline if with no final else, in a set",
+         macro(R + "{% set v = r | float if false else 0 if is_number(r) %}{{ v }}"),
+         macro(R + "{% set v = 0 if false else r | float if is_number(r) %}{{ v }}")),
+    Case("T102", "template", "banding idiom: the conversion sits in the first test",
+         entity("\"{{ 'High' if " + P + " | float > 30 else 'Low' if is_number(" + P + ") else '?' }}\""),
+         entity("\"{{ 'High' if is_number(" + P + ") and " + P + " | float > 30 else 'Low' }}\"")),
+    # M1: a guard compared with false is a negation.
+    Case("T102", "macro", "function guard compared == false",
+         macro(R + "{% if is_number(r) == false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if is_number(r) == true %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "function guard tested is false",
+         macro(R + "{% if is_number(r) is false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if is_number(r) is true %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "filter guard tested is false",
+         macro(R + "{% if r | is_number is false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r | is_number is true %}{{ r | float }}{% endif %}")),
+    Case("T102", "template", "filter guard compared != true, inline",
+         entity("\"{{ " + P + " | float if (" + P + " | is_number) != true else 0 }}\""),
+         entity("\"{{ " + P + " | float if (" + P + " | is_number) == true else 0 }}\"")),
+    # M2: a template entity's availability renders first and blocks the rest unless True.
+    Case("T102", "template", "availability guards another entity, not this one",
+         avail_entity("{{ is_number(" + OTHER + ") }}", "{{ " + P + " | float }}"),
+         avail_entity("{{ is_number(" + P + ") }}", "{{ " + P + " | float }}")),
+    Case("T102", "template", "availability true is not a guard; has_value of this entity is",
+         avail_entity("{{ true }}", "{{ " + P + " | float }}", key="attributes"),
+         avail_entity("{{ has_value('sensor.recall_power') }}", "{{ " + P + " | float }}", key="attributes")),
+    Case("T102", "template", "trigger-based entity: availability of another entity",
+         TRIGGERED + avail_entity("{{ has_value('sensor.recall_other') }}", "{{ " + P + " | int }}")[1:],
+         TRIGGERED + avail_entity("{{ " + P + " | is_number }}", "{{ " + P + " | int }}")[1:]),
+    # L1: a local `*_state` set is a state object, not a run-time value.
+    Case("T102", "template", "a local cur_state set is read from state",
+         entity("\"{% set cur_state = states.sensor.recall_power %}{{ cur_state.state | float }}\""),
+         entity("\"{% set cur_state = states.sensor.recall_power %}{{ cur_state.state | float(0) }}\"")),
+    Case("T102", "automation", "an event trigger's new_state is a run-time value, a local set is not",
+         auto_vars("\"{% set cur_state = states.sensor.recall_power %}{{ cur_state.state | int }}\""),
+         auto_vars("\"{{ trigger.event.data.new_state.state | int }}\"")),
+    # L2: as_timestamp raises on a non-date state whatever follows it.
+    Case("T102", "template", "as_timestamp of a state then | int(0)",
+         entity("\"{{ as_timestamp(" + P + ") | int(0) }}\""),
+         entity("\"{{ as_timestamp(" + P + ", 0) | int(0) }}\"")),
+    Case("T102", "template", "as_timestamp of a state inside arithmetic",
+         entity("\"{{ (as_timestamp(" + P + ") + 5) | int }}\""),
+         entity("\"{{ (as_timestamp(" + P + ", default=0) + 5) | int }}\"")),
+    Case("T102", "macro", "filter-form as_timestamp of a state",
+         macro(R + "{{ r | as_timestamp | int }}"), macro(R + "{{ r | as_timestamp(0) | int }}")),
+    # L3: under an action's data, `description` is rendered.
+    Case("T102", "action", "description field in action data",
+         "- action: todo.add_item\n  target:\n    entity_id: todo.recall\n  data:\n    item: x\n"
+         "    description: \"{{ " + P + " | int }}\"\n",
+         "- action: todo.add_item\n  target:\n    entity_id: todo.recall\n  data:\n    item: x\n"
+         "    description: \"{{ " + P + " | int(0) }}\"\n"),
+    # L4: has_value's usual filter spelling takes the entity id.
+    Case("T102", "macro", "quoted id | has_value guard",
+         macro("{% if 'sensor.recall_other' | has_value %}{{ " + P + " | float }}{% endif %}"),
+         macro("{% if 'sensor.recall_power' | has_value %}{{ " + P + " | float }}{% endif %}")),
+    # round raises on a non-number with no default (core helpers/template/extensions/math.py:384-386).
+    Case("T102", "macro", "| round of a state with no default",
+         macro(R + "{{ r | round(1) }}"), macro(R + "{{ r | round(1, default=0) }}")),
+    Case("T102", "template", "| round of a state, positional default",
+         entity("\"{{ " + P + " | round }}\""), entity("\"{{ " + P + " | round(0, 'common', 0) }}\"")),
+    Case("T102", "macro", "else of a test for the missing states is guarded",
+         macro(R + "{% if r == 'on' or r == 'off' %}0{% else %}{{ as_timestamp(r) }}{% endif %}"),
+         macro(R + "{% if r == 'unknown' or r == 'unavailable' %}0{% else %}{{ as_timestamp(r) }}{% endif %}")),
+    Case("T102", "macro", "else of an in-test for the missing states is guarded",
+         macro(R + "{% if r in ['x'] %}0{% else %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r in ['unknown', 'unavailable'] %}0{% else %}{{ r | float }}{% endif %}")),
+]

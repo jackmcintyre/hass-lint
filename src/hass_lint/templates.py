@@ -22,10 +22,19 @@ from dataclasses import dataclass, field
 from . import beyond
 from .loader import LStr
 
-# Keys whose strings HA shows as text and never renders.
-NOT_RENDERED = ("description",)
-# `trigger.to_state.state`, `trigger.from_state.attributes`, `this.state`: known only at run time.
-_RUN_TIME = re.compile(r"^(?:\w*_state|this)\.")
+# An automation's, script's or field's `description` is text HA shows and never renders. Under an action's
+# `data:` it is a value like any other (todo.add_item, calendar.create_event) and is rendered.
+DATA_KEYS = ("data", "data_template")
+# `trigger.to_state.state`, `trigger.event.data.new_state.state`, `this.state`: known only at run time, and
+# so is a bare `to_state`/`from_state`/`new_state`/`old_state` (in an automation, a variable taken from the
+# trigger). A local `{% set cur_state = states.sensor.a %}` read as `cur_state.state` is not one of them.
+_RUN_TIME = re.compile(r"^(?:trigger\.|this\.|(?:to|from|new|old)_state\.)")
+# A template entity's availability template renders first, and its other templates render only when it is
+# True: core helpers/event.py:878-901 (has_super_template, documented at :1227-1229), set up by
+# components/template/template_entity.py:526-552; a trigger-based entity renders them only after it passes
+# (components/template/trigger_entity.py:373). So what it guards is guarded in `state` and the attributes.
+AVAILABILITY = ("availability", "availability_template")
+GUARDED_BY_AVAILABILITY = ("state", "attributes", "value_template", "attribute_templates")
 _IGNORE = re.compile(r"\{#\s*hass-lint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*?)\s*#\}")
 
 
@@ -37,23 +46,37 @@ class Scanned:
     ignores: dict = field(default_factory=dict)  # file -> {line: (codes, reason, comment-only line?)}
 
 
-def strings(data, out=None, seen=None):
-    """Each template string under `data`, once (an included file can be reached twice)."""
+def _availability_guards(value) -> frozenset:
+    """Entity ids an availability template guards, when its whole body is one `{{ test }}`. Only entity
+    ids count: a variable name in it means nothing to the entity's other templates."""
+    if not isinstance(value, str):
+        return frozenset()
+    m = re.fullmatch(r"\s*\{\{-?(.*?)-?\}\}\s*", str(value), re.DOTALL)
+    if not m or "{{" in m.group(1):
+        return frozenset()
+    return frozenset(k for k in beyond._test_guards(m.group(1)) if k.startswith("e:"))
+
+
+def strings(data, out=None, seen=None, outer=frozenset(), in_data=False):
+    """(template string, guards from its entity's availability) for each template string under `data`,
+    once (an included file can be reached twice)."""
     out = [] if out is None else out
     seen = set() if seen is None else seen
     if isinstance(data, dict):
+        avail = next((_availability_guards(data[k]) for k in AVAILABILITY if k in data), frozenset())
         for key, value in data.items():
-            if key in NOT_RENDERED or key == "blueprint":
-                continue  # a blueprint's own metadata: its descriptions often show example templates
-            strings(value, out, seen)
+            if key == "blueprint" or (key == "description" and not in_data):
+                continue  # a blueprint's own metadata, and descriptions HA only shows
+            here = outer | avail if key in GUARDED_BY_AVAILABILITY else outer
+            strings(value, out, seen, here, in_data or key in DATA_KEYS)
     elif isinstance(data, list):
         for value in data:
-            strings(value, out, seen)
+            strings(value, out, seen, outer, in_data)
     elif isinstance(data, LStr) and ("{{" in data or "{%" in data):
         key = (data.file, data.line, data.col)
         if key not in seen:
             seen.add(key)
-            out.append(data)
+            out.append((data, outer))
     return out
 
 
@@ -135,7 +158,7 @@ def scan(loaded: list, files: dict) -> Scanned:
     for _rel, data in loaded:
         strings(data, found)
     lines_of = {}
-    for s in found:
+    for s, outer in found:
         rel = s.file
         if rel not in lines_of:
             text = files.get(rel, ("", []))[0]
@@ -148,7 +171,7 @@ def scan(loaded: list, files: dict) -> Scanned:
             file_line, cols = where[line - 1]
             return file_line, (cols[col - 1] + 1) if 0 < col <= len(cols) else s.col
 
-        refs, conversions = beyond.scan_jinja(text, rel)
+        refs, conversions = beyond.scan_jinja(text, rel, outer)
         for r in refs:
             r.line, r.col = place(r.line, r.col)
             r.where = "template"
