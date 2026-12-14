@@ -67,12 +67,19 @@ def _template_body(cond) -> str | None:
         body = cond.get("value_template")
         if isinstance(body, str):
             return body.strip()
+    if isinstance(cond, dict) and isinstance(cond.get("condition"), str) and "{{" in cond["condition"]:
+        return cond["condition"].strip()  # shorthand step: `- condition: "{{ ... }}"`
     return None
 
 
 def t101(model: Model, _config) -> list[Finding]:
     out = []
     for cond in model.conds:
+        if cond.ctx == "repeat":
+            # A loop's while/until: core's script runner ends the loop when the condition is
+            # True or None (helpers/script.py:1173, 1217 at 2026.12.2), so for a missing entity the native form ends
+            # the loop and the template does not. The forms differ there; T101 says nothing.
+            continue
         body = _template_body(cond.node)
         if body is None:
             continue
@@ -176,8 +183,8 @@ def r301(model: Model, config) -> list[Finding]:
     known = config.inventory | model.declared
     out = []
     for ref in model.refs:
-        if ref.entity_id in known:
-            continue
+        if ref.entity_id in known or ref.file in model.blueprint_files:
+            continue  # a blueprint's ids are its users' to choose (`!input`), not this repo's
         domain = ref.entity_id.split(".", 1)[0]
         same_domain = [e for e in known if e.startswith(domain + ".")]
         close = difflib.get_close_matches(ref.entity_id, same_domain, n=1, cutoff=0.8)

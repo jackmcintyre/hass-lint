@@ -48,6 +48,7 @@ class Cond:
     file: str
     line: int
     col: int
+    ctx: str = ""  # "repeat" for a loop's while/until
 
 
 @dataclass
@@ -70,6 +71,7 @@ class Model:
     conds: list[Cond] = field(default_factory=list)
     declared: set[str] = field(default_factory=set)
     items: list[Item] = field(default_factory=list)
+    blueprint_files: set[str] = field(default_factory=set)
 
     def of(self, kind):
         return [i for i in self.items if i.kind == kind]
@@ -165,16 +167,16 @@ class _Walker:
 
     # --- conditions -------------------------------------------------------
 
-    def conditions(self, value):
+    def conditions(self, value, ctx=""):
         for cond in _as_list(value):
             if isinstance(cond, str):
                 line, col = self._pos(cond, (0, 0))
-                self.m.conds.append(Cond(cond, self.path, line, col))
+                self.m.conds.append(Cond(cond, self.path, line, col, ctx))
                 continue
             if not isinstance(cond, dict):
                 continue
             line, col = self._pos(cond, (0, 0))
-            self.m.conds.append(Cond(cond, self.path, line, col))
+            self.m.conds.append(Cond(cond, self.path, line, col, ctx))
             kind = cond.get("condition")
             if kind is not None and "entity_id" in cond:
                 self.ids(cond["entity_id"], "condition", (line, col))
@@ -183,10 +185,10 @@ class _Walker:
             if kind == "zone" and "zone" in cond:
                 self.ids(cond["zone"], "condition", (line, col))
             if kind in ("and", "or", "not"):
-                self.conditions(cond.get("conditions"))
+                self.conditions(cond.get("conditions"), ctx)
             for short in ("and", "or", "not"):  # shorthand: `- and: [...]`
                 if kind is None and short in cond:
-                    self.conditions(cond[short])
+                    self.conditions(cond[short], ctx)
 
     # --- actions ----------------------------------------------------------
 
@@ -227,8 +229,8 @@ class _Walker:
                 self.actions(step.get("default"))
             if "repeat" in step and isinstance(step["repeat"], dict):
                 rep = step["repeat"]
-                self.conditions(rep.get("while"))
-                self.conditions(rep.get("until"))
+                self.conditions(rep.get("while"), "repeat")
+                self.conditions(rep.get("until"), "repeat")
                 self.actions(rep.get("sequence"))
             if "parallel" in step:
                 for branch in _as_list(step["parallel"]):
@@ -373,11 +375,18 @@ class _Walker:
                         self.actions(option)
 
 
-def walk(files) -> Model:
-    """files: iterable of (relative path, loaded data)."""
+def walk(files, blueprints=()) -> Model:
+    """files: iterable of (relative path, loaded data). blueprints: (relative path, "automation"
+    or "script", loaded data): a blueprint body is walked like one automation or one script,
+    but declares nothing, and its ids are left to `!input`."""
     model = Model()
     for path, data in files:
         _Walker(path, model).package(data)
+    for path, kind, data in blueprints:
+        model.blueprint_files.add(path)
+        if isinstance(data, dict):
+            w = _Walker(path, model)
+            w.automation(data) if kind == "automation" else w.script(data)
     return model
 
 

@@ -199,3 +199,43 @@ def test_absolute_config_path_is_the_config_folder(ha, capsys):
     ha("automations/a.yaml", T101_AUTOMATION)
     code, lines, _ = run(capsys)
     assert code == 1 and lines[0].startswith("automations/a.yaml:4:")
+
+
+BLUEPRINT = """blueprint:
+  name: Motion light
+  domain: automation
+  input:
+    light:
+      selector:
+        entity: {}
+triggers:
+  - platform: state
+    entity_id: !input motion
+conditions:
+  - condition: template
+    value_template: "{{ is_state('sun.sun', 'below_horizon') }}"
+actions:
+  - action: light.turn_on
+    target:
+      entity_id: light.not_in_any_inventory
+"""
+
+
+def test_automation_and_script_blueprints_are_checked_except_r301(ha, capsys, tmp_path):
+    # HA loads blueprints/automation and blueprints/script from the config folder.
+    (tmp_path / "entities.txt").write_text("sun.sun\n")
+    (tmp_path / "houselint.toml").write_text('paths = ["."]\ninventory = "entities.txt"\nselect = ["ALL"]\n')
+    ha("configuration.yaml", "default_config:\n")
+    ha("blueprints/automation/someone/motion.yaml", BLUEPRINT)
+    ha(
+        "blueprints/script/someone/note.yaml",
+        "blueprint:\n  name: Note\n  domain: script\nsequence:\n  - service: notify.notify\n",
+    )
+    ha("blueprints/template/someone/t.yaml", "blueprint:\n  name: T\n  domain: template\n")
+    code, lines, _ = run(capsys)
+    got = [(line.split(":")[0], line.split()[1]) for line in lines]
+    assert code == 1
+    assert ("blueprints/automation/someone/motion.yaml", "K202") in got  # platform: in a trigger
+    assert ("blueprints/automation/someone/motion.yaml", "T101") in got
+    assert ("blueprints/script/someone/note.yaml", "K202") in got
+    assert all(code != "R301" for _, code in got)  # ids in a blueprint are its users' (!input)

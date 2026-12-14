@@ -33,10 +33,11 @@ def _entry(base: Path) -> Path | None:
 
 
 def _roots(cfg, paths):
-    """(tree, [(file, data)]): what the walk visits. A config folder is read from
-    configuration.yaml through its includes and packages; any other folder is a set of
+    """(trees, [(file, data)], [(file, kind, data)]): what the walk visits. A config folder is
+    read from configuration.yaml through its includes and packages, plus the automation and
+    script blueprints HA loads from its blueprints/ folder; any other folder is a set of
     package files, each read on its own (their includes are still resolved)."""
-    trees, roots = [], []
+    trees, roots, blueprints = [], [], []
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if not base.exists():
@@ -47,6 +48,9 @@ def _roots(cfg, paths):
             data = tree.load_file(entry)
             roots.append((tree.rel(entry), data))
             roots.extend((tree.rel(entry), body) for body in loader.packages(data))
+            for kind in ("automation", "script"):
+                for f in tree._dir_files(entry.parent / "blueprints" / kind):
+                    blueprints.append((tree.rel(f), kind, tree.load_file(f)))
             trees.append(tree)
             continue
         if base.is_file():
@@ -60,7 +64,7 @@ def _roots(cfg, paths):
         for f in found:
             roots.append((tree.rel(f), tree.load_file(f)))
         trees.append(tree)
-    return trees, roots
+    return trees, roots, blueprints
 
 
 def _inside_scalar(pos, spans) -> bool:
@@ -94,7 +98,7 @@ def _suppressed(f: Finding, ignores) -> bool:
 
 def run(cfg, paths) -> list[Finding]:
     ignores, meta = {}, []
-    trees, loaded = _roots(cfg, paths)
+    trees, loaded, blueprints = _roots(cfg, paths)
     files = {}
     for tree in trees:
         files.update(tree.files)
@@ -124,7 +128,7 @@ def run(cfg, paths) -> list[Finding]:
                         "an ignore must say why: `# houselint: ignore[CODE] <reason>`; it suppresses nothing until it does",
                     )
                 )
-    model = walk(loaded)
+    model = walk(loaded, blueprints)
     findings = [f for code, _slug, _origin, rule in REGISTRY if cfg.enabled(code) for f in rule(model, cfg)]
     findings = [f for f in findings if not _suppressed(f, ignores.get(f.file, {}))] + meta
     notes = [n for tree in trees for n in tree.notes]

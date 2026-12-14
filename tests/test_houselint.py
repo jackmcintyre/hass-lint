@@ -603,3 +603,40 @@ def test_t101_default_message_names_unavailable_and_unknown(repo, capsys):
     code, lines, _ = run(capsys)
     assert code == 1 and "false, quietly, when the state is unavailable or unknown" in lines[0]
     assert "`float(0)` turns those states into a number" in lines[0]
+
+
+def test_t101_skips_repeat_while_and_until(repo, capsys):
+    # A loop ends when its condition errors, so native and template differ for a missing entity.
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - repeat:
+                  until:
+                    - "{{ is_state('light.living_room', 'on') }}"
+                  while:
+                    - condition: and
+                      conditions:
+                        - condition: template
+                          value_template: "{{ not is_state('light.living_room', 'on') }}"
+                  sequence: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 0 and lines == []
+
+
+def test_t101_flags_shorthand_condition_step(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: "{{ is_state('light.living_room', 'on') }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and " T101 " in lines[0] and lines[0].startswith("packages/a.yaml:4:")
