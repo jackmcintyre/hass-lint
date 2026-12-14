@@ -1,4 +1,4 @@
-"""houselint.toml: paths, inventory, routes, and select/ignore to switch rules on or off."""
+"""hass-lint.toml: paths, inventory, routes, and select/ignore to switch rules on or off."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class ConfigError(Exception):
 @dataclass
 class Config:
     root: Path
-    name: str = "houselint.toml"
+    name: str = "hass-lint.toml"
     paths: list[str] = field(default_factory=lambda: ["."])
     inventory: set[str] | None = None
     inventory_name: str = ""
@@ -83,7 +83,7 @@ def _codes(value, key, where) -> list[str]:
 
 def load(config_path: Path | None, inventory_override: Path | None) -> Config:
     if config_path is None:
-        default = Path("houselint.toml")
+        default = Path("hass-lint.toml")
         config_path = default if default.is_file() else None
     if config_path is None:
         cfg = Config(root=Path.cwd())

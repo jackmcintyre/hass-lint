@@ -1,8 +1,8 @@
-# houselint
+# hass-lint
 
 **Home Assistant's documented guidance, checked before merge.**
 
-houselint reads your Home Assistant YAML the way Home Assistant does and flags what HA's own docs and core say to change: a template where a native condition does the job, keys HA has renamed or will stop accepting, two names for one key, an entity that doesn't exist. Each finding is one line that names the file, the line and the fix, and quotes the HA source it rests on with the HA version.
+hass-lint reads your Home Assistant YAML the way Home Assistant does and flags what HA's own docs and core say to change: a template where a native condition does the job, keys HA has renamed or will stop accepting, two names for one key, an entity that doesn't exist. Each finding is one line that names the file, the line and the fix, and quotes the HA source it rests on with the HA version.
 
 It runs where changes are reviewed: in a pre-commit hook, in CI, or in an AI agent's edit loop, before a bad change reaches a running house. It fills the gap between HA's `check_config`, which checks the schema, and [Spook](https://github.com/frenck/spook), which reports problems at runtime, after the change is live.
 
@@ -13,28 +13,28 @@ Not affiliated with Home Assistant or the Open Home Foundation.
 ## Quick start
 
 ```bash
-pip install ha-houselint
+pip install hass-lint
 cd /path/to/your/config      # the folder with configuration.yaml
-houselint check
+hass-lint check
 ```
 
 ```text
-houselint: no inventory given, so R301 unknown-entity did not run
-houselint: 1 finding(s)
-automations.yaml:6:7 T101 native-first-condition this template only checks one entity's state; use `condition: state`, `entity_id: binary_sensor.porch_motion`, `state: "on"` instead. If binary_sensor.porch_motion is missing, the native step logs a WARNING and counts as false; the template logs nothing. If it must stay a template, add `# houselint: ignore[T101] <reason>` on the line above. HA 2026.12 docs: "Use it when no other condition can check what you need" (Template condition) and "If plain YAML can do the job, use that instead" (YAML style guide)
+hass-lint: no inventory given, so R301 unknown-entity did not run
+hass-lint: 1 finding(s)
+automations.yaml:6:7 T101 native-first-condition this template only checks one entity's state; use `condition: state`, `entity_id: binary_sensor.porch_motion`, `state: "on"` instead. If binary_sensor.porch_motion is missing, the native step logs a WARNING and counts as false; the template logs nothing. If it must stay a template, add `# hass-lint: ignore[T101] <reason>` on the line above. HA 2026.12 docs: "Use it when no other condition can check what you need" (Template condition) and "If plain YAML can do the job, use that instead" (YAML style guide)
 ```
 
-The PyPI package is `ha-houselint`; the command is `houselint`. It needs Python 3.12 or later and reads files only: it never connects to Home Assistant.
+The PyPI package and the command are both `hass-lint`. It needs Python 3.12 or later and reads files only: it never connects to Home Assistant.
 
 ### As a pre-commit hook
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
-  - repo: https://github.com/jackmcintyre/houselint
-    rev: v0.3.0
+  - repo: https://github.com/jackmcintyre/hass-lint
+    rev: v0.4.0
     hooks:
-      - id: houselint
+      - id: hass-lint
 ```
 
 The hook runs when a commit touches YAML, and checks the whole config rather than only the changed files. Includes, declarations and routes span files, so a file-by-file check would miss findings.
@@ -42,7 +42,7 @@ The hook runs when a commit touches YAML, and checks the whole config rather tha
 ### In CI
 
 ```bash
-houselint check --format github
+hass-lint check --format github
 ```
 
 `--format github` prints each finding as a GitHub Actions annotation on the changed line.
@@ -62,11 +62,11 @@ houselint check --format github
 | D103 | template-actions-need-trigger | official | by default | A `template:` block with `actions:` and no `triggers:`. | HA core repair "Template actions option requires a trigger" |
 | A201 | route-via-script | house | with `routes` | A call to a service that your repo says must go through a named script, written under `action:` or `service:`. | HA's docs advise putting steps several automations share in a script; which services need a route is your policy |
 
-The D rules come from a table generated from Home Assistant core (`src/houselint/deprecations.py`, built by `tools/gen_deprecations.py`), currently core 2026.12.2. Each HA release regenerates it, rather than a person retyping it.
+The D rules come from a table generated from Home Assistant core (`src/hass_lint/deprecations.py`, built by `tools/gen_deprecations.py`), currently core 2026.12.2. Each HA release regenerates it, rather than a person retyping it.
 
 ## Configuration
 
-houselint reads `houselint.toml` from the current folder, or the file given with `--config`. Every key is optional.
+hass-lint reads `hass-lint.toml` from the current folder, or the file given with `--config`. Every key is optional.
 
 ```toml
 paths = ["."]                 # config folders or package folders, relative to this file
@@ -94,7 +94,7 @@ allow = { "packages/notifications/notify_everyone.yaml" = ["notify.mobile_app_*"
 Put a comment at the end of the line, or on its own line just above it, with a reason:
 
 ```yaml
-# houselint: ignore[T101] must still run if the helper is missing: safety path
+# hass-lint: ignore[T101] must still run if the helper is missing: safety path
 - condition: template
   value_template: "{{ not is_state('input_boolean.vacation_mode', 'on') }}"
 ```
@@ -119,7 +119,7 @@ Secrets are never read. `!secret`, `!input` and `!env_var` stay placeholders, an
 
 ## How this was built
 
-houselint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
+hass-lint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
 
 ## Development
 

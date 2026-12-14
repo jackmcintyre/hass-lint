@@ -11,7 +11,7 @@ import textwrap
 
 import pytest
 
-from houselint.cli import main
+from hass_lint.cli import main
 
 SECRET = "hunter2-do-not-print"
 
@@ -36,7 +36,7 @@ def run(capsys, *args):
 
 @pytest.fixture
 def ha(tmp_path, monkeypatch):
-    """A Home Assistant config folder with no houselint.toml: read from configuration.yaml."""
+    """A Home Assistant config folder with no hass-lint.toml: read from configuration.yaml."""
     monkeypatch.chdir(tmp_path)
 
     def write(name, body):
@@ -93,7 +93,7 @@ def test_packages_include_dir_merge_named(ha, capsys):
 
 def test_inline_and_included_packages(ha, capsys, tmp_path):
     # Docs: a package inline in configuration.yaml, and `pack_1: !include my_package.yaml`.
-    (tmp_path / "houselint.toml").write_text(
+    (tmp_path / "hass-lint.toml").write_text(
         'paths = ["."]\n[routes."notify.mobile_app_*"]\nvia = "script.notify_everyone"\n'
     )
     ha(
@@ -140,7 +140,7 @@ def test_automation_include_dir_merge_list(ha, capsys):
 def test_opt_out_in_an_included_file(ha, capsys):
     ha("configuration.yaml", "automation: !include automations.yaml\n")
     marked = T101_AUTOMATION.replace(
-        "    - condition: template", "    # houselint: ignore[T101] fixture\n    - condition: template"
+        "    - condition: template", "    # hass-lint: ignore[T101] fixture\n    - condition: template"
     )
     ha("automations.yaml", marked)
     code, lines, _ = run(capsys)
@@ -224,7 +224,7 @@ actions:
 def test_automation_and_script_blueprints_are_checked_except_r301(ha, capsys, tmp_path):
     # HA loads blueprints/automation and blueprints/script from the config folder.
     (tmp_path / "entities.txt").write_text("sun.sun\n")
-    (tmp_path / "houselint.toml").write_text('paths = ["."]\ninventory = "entities.txt"\nselect = ["ALL"]\n')
+    (tmp_path / "hass-lint.toml").write_text('paths = ["."]\ninventory = "entities.txt"\nselect = ["ALL"]\n')
     ha("configuration.yaml", "default_config:\n")
     ha("blueprints/automation/someone/motion.yaml", BLUEPRINT)
     ha(

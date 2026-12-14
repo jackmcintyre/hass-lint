@@ -6,8 +6,8 @@ import textwrap
 
 import pytest
 
-from houselint import deprecations as dep
-from houselint.cli import main
+from hass_lint import deprecations as dep
+from hass_lint.cli import main
 
 
 def run(capsys, *args):
@@ -22,7 +22,7 @@ def pkg(tmp_path, monkeypatch):
     (tmp_path / "packages").mkdir()
 
     def write(body, toml='paths = ["packages"]\n'):
-        (tmp_path / "houselint.toml").write_text(toml)
+        (tmp_path / "hass-lint.toml").write_text(toml)
         (tmp_path / "packages" / "a.yaml").write_text(textwrap.dedent(body).lstrip())
 
     return write

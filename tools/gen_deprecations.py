@@ -1,10 +1,10 @@
-"""Generate src/houselint/deprecations.py from an extract.json.
+"""Generate src/hass_lint/deprecations.py from an extract.json.
 
 extract.json is the output of `method/extract.py`, which reads one tagged Home
 Assistant core release (and the docs) and lists what core raises, renames or
 removes. Rerun on each HA release:
 
-    python3 -I tools/gen_deprecations.py <run-dir>/extract.json > src/houselint/deprecations.py
+    python3 -I tools/gen_deprecations.py <run-dir>/extract.json > src/hass_lint/deprecations.py
 
 Nothing here is typed by hand: every option, replacement, deadline and repair
 title comes from the extract. The script stops with an error when an item it

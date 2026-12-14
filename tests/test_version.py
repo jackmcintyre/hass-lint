@@ -4,14 +4,14 @@ import re
 import subprocess
 from pathlib import Path
 
-import houselint
+import hass_lint
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_init_version_matches_pyproject():
     m = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(), re.M)
-    assert m and houselint.__version__ == m.group(1)
+    assert m and hass_lint.__version__ == m.group(1)
 
 
 def test_a_tagged_commit_carries_its_tag_as_the_version():
@@ -24,4 +24,4 @@ def test_a_tagged_commit_carries_its_tag_as_the_version():
     except (OSError, subprocess.CalledProcessError):
         return  # not a git checkout (an installed copy)
     for tag in tags:
-        assert houselint.__version__ == tag.removeprefix("v"), f"{tag} but version {houselint.__version__}"
+        assert hass_lint.__version__ == tag.removeprefix("v"), f"{tag} but version {hass_lint.__version__}"

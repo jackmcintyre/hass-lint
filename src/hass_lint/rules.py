@@ -32,7 +32,7 @@ class Finding:
 
 
 def _ignore_hint(code: str) -> str:
-    return f"`# houselint: ignore[{code}] <reason>` on the line above"
+    return f"`# hass-lint: ignore[{code}] <reason>` on the line above"
 
 
 # --- T101 native-first-condition -------------------------------------------------
@@ -282,7 +282,7 @@ def k202(model: Model, _config) -> list[Finding]:
                     source = f"{_OLDER_SYNTAX}: \"{_DOCS_SAYS[item.kind]}\" (renamed in HA {_RENAMED_IN[old]})"
                 msg = (
                     f"use `{new}:` instead of `{old}:`. HA still accepts `{old}:`; {source}. "
-                    f"K202 is off by default; drop it from `select` in houselint.toml if you keep the old keys on purpose"
+                    f"K202 is off by default; drop it from `select` in hass-lint.toml if you keep the old keys on purpose"
                 )
                 out.append(Finding(item.file, line, col, "K202", "legacy-keys", msg))
     return out
@@ -290,7 +290,7 @@ def k202(model: Model, _config) -> list[Finding]:
 
 # --- D1xx deprecated-with-deadline -----------------------------------------------------
 # Official: what HA core raises as a repair, with the version that removes it. The table
-# is generated from core (src/houselint/deprecations.py), never typed by hand.
+# is generated from core (src/hass_lint/deprecations.py), never typed by hand.
 
 
 def _deadline(breaks) -> str:
@@ -363,7 +363,7 @@ def d103(model: Model, _config) -> list[Finding]:
 
 
 # (code, slug, origin, function). "official" rules quote HA; "house" rules are each repo's
-# own and run only when configured. `select` and `ignore` in houselint.toml pick from these.
+# own and run only when configured. `select` and `ignore` in hass-lint.toml pick from these.
 REGISTRY = (
     ("T101", "native-first-condition", "official", t101),
     ("A201", "route-via-script", "house", a201),

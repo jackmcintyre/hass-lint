@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/ha-houselint
+      url: https://pypi.org/p/hass-lint
     permissions:
       id-token: write  # mandatory for trusted publishing
     steps:

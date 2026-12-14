@@ -1,4 +1,4 @@
-"""`houselint check [paths]`. Exit 0 clean, 1 findings, 2 usage or config error.
+"""`hass-lint check [paths]`. Exit 0 clean, 1 findings, 2 usage or config error.
 
 Each finding is one line, `file:line:col CODE slug message`, and the message is
 the fix. `--format github` prints GitHub Actions annotations instead.
@@ -16,7 +16,7 @@ from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import walk
 
-IGNORE = re.compile(r"#\s*houselint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*)$")
+IGNORE = re.compile(r"#\s*hass-lint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*)$")
 RULE_CODES = set(CODES)
 
 
@@ -128,7 +128,7 @@ def run(cfg, paths) -> list[Finding]:
                         1,
                         "H001",
                         "ignore-needs-reason",
-                        "an ignore must say why: `# houselint: ignore[CODE] <reason>`; it suppresses nothing until it does",
+                        "an ignore must say why: `# hass-lint: ignore[CODE] <reason>`; it suppresses nothing until it does",
                     )
                 )
     model = walk(loaded, blueprints)
@@ -143,12 +143,12 @@ def _escape(s: str) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="houselint", description="Lint Home Assistant YAML config before it is live.")
-    ap.add_argument("--version", action="version", version=f"houselint {__version__}")
+    ap = argparse.ArgumentParser(prog="hass-lint", description="Lint Home Assistant YAML config before it is live.")
+    ap.add_argument("--version", action="version", version=f"hass-lint {__version__}")
     sub = ap.add_subparsers(dest="command", required=True)
-    chk = sub.add_parser("check", help="check package directories (default: `paths` in houselint.toml)")
+    chk = sub.add_parser("check", help="check package directories (default: `paths` in hass-lint.toml)")
     chk.add_argument("paths", nargs="*")
-    chk.add_argument("--config", type=Path, help="config file (default: ./houselint.toml if present)")
+    chk.add_argument("--config", type=Path, help="config file (default: ./hass-lint.toml if present)")
     chk.add_argument("--inventory", type=Path, help="entity id list, one per line (overrides the config)")
     chk.add_argument("--format", choices=("text", "github"), default="text")
     args = ap.parse_args(argv)
@@ -157,15 +157,15 @@ def main(argv=None) -> int:
         cfg = config_mod.load(args.config, args.inventory)
         findings, notes = run(cfg, args.paths or cfg.paths)
     except (config_mod.ConfigError, loader.LoadError) as err:
-        print(f"houselint: {err}", file=sys.stderr)
+        print(f"hass-lint: {err}", file=sys.stderr)
         return 2
     except Exception as err:  # noqa: BLE001 - the exit-2 contract: never a traceback, never file content
-        print(f"houselint: internal error ({type(err).__name__}); please report it", file=sys.stderr)
+        print(f"hass-lint: internal error ({type(err).__name__}); please report it", file=sys.stderr)
         return 2
     for note in sorted(set(notes)):
-        print(f"houselint: note: {note}", file=sys.stderr)
+        print(f"hass-lint: note: {note}", file=sys.stderr)
     if cfg.inventory is None:
-        print("houselint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
+        print("hass-lint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
 
     for f in findings:
         if args.format == "github":
@@ -173,7 +173,7 @@ def main(argv=None) -> int:
         else:
             print(f"{f.file}:{f.line}:{f.col} {f.code} {f.slug} {f.message}")
     if findings:
-        print(f"houselint: {len(findings)} finding(s)", file=sys.stderr)
+        print(f"hass-lint: {len(findings)} finding(s)", file=sys.stderr)
     return 1 if findings else 0
 
 

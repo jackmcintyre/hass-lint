@@ -11,7 +11,7 @@ the `annotatedyaml` library, home-assistant-libs/annotatedyaml, `loader.py`):
 - Directory includes read only `*.yaml` (not `.yml`), skip hidden files and
   folders, and walk each folder's files in sorted order. A missing folder is empty.
 
-houselint's own promises on top of that (plan E5):
+hass-lint's own promises on top of that (plan E5):
 
 - Secrets files are never read: `secrets.yaml`, and anything named like
   `*secrets*.yaml` or `.yml`, wherever an include points.
@@ -32,7 +32,7 @@ import yaml
 
 
 class LoadError(Exception):
-    """A file houselint cannot read as HA YAML. The message never quotes file content."""
+    """A file hass-lint cannot read as HA YAML. The message never quotes file content."""
 
 
 class Node:

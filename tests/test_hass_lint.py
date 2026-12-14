@@ -6,7 +6,7 @@ import textwrap
 
 import pytest
 
-from houselint.cli import main
+from hass_lint.cli import main
 
 ROUTES = """
 paths = ["packages"]
@@ -29,7 +29,7 @@ select.study_mode
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     (tmp_path / "packages").mkdir()
-    (tmp_path / "houselint.toml").write_text(ROUTES)
+    (tmp_path / "hass-lint.toml").write_text(ROUTES)
     (tmp_path / "entities.txt").write_text(INVENTORY)
     monkeypatch.chdir(tmp_path)
 
@@ -302,7 +302,7 @@ def test_r301_purpose_specific_trigger_target(repo, capsys):
 
 
 def test_r301_skipped_without_inventory(repo, capsys, tmp_path):
-    (tmp_path / "houselint.toml").write_text('paths = ["packages"]\n')
+    (tmp_path / "hass-lint.toml").write_text('paths = ["packages"]\n')
     repo(
         "a.yaml",
         "script:\n  s:\n    sequence:\n      - action: light.turn_on\n        target:\n          entity_id: light.nope\n",
@@ -324,19 +324,19 @@ script:
 
 
 def test_ignore_with_reason_suppresses(repo, capsys):
-    repo("a.yaml", PLANT.format(comment="# houselint: ignore[T101] must fail open: safety path"))
+    repo("a.yaml", PLANT.format(comment="# hass-lint: ignore[T101] must fail open: safety path"))
     assert run(capsys)[0] == 0
 
 
 def test_ignore_without_reason_is_a_finding_and_suppresses_nothing(repo, capsys):
-    repo("a.yaml", PLANT.format(comment="# houselint: ignore[T101]"))
+    repo("a.yaml", PLANT.format(comment="# hass-lint: ignore[T101]"))
     code, lines, _ = run(capsys)
     assert code == 1
     assert [line.split()[1] for line in lines] == ["H001", "T101"]
 
 
 def test_ignore_for_another_code_does_not_suppress(repo, capsys):
-    repo("a.yaml", PLANT.format(comment="# houselint: ignore[A201] wrong code"))
+    repo("a.yaml", PLANT.format(comment="# hass-lint: ignore[A201] wrong code"))
     assert run(capsys)[0] == 1
 
 
@@ -366,7 +366,7 @@ def test_github_format(repo, capsys):
 
 
 def test_bad_config_is_exit_2(repo, capsys, tmp_path):
-    (tmp_path / "houselint.toml").write_text('paths = ["packages"]\nrules = 1\n')
+    (tmp_path / "hass-lint.toml").write_text('paths = ["packages"]\nrules = 1\n')
     code, _, err = run(capsys)
     assert code == 2 and "unknown keys: rules" in err
 
@@ -421,7 +421,7 @@ def test_path_with_no_yaml_is_exit_2(repo, capsys, tmp_path):
 
 
 def test_unexpected_error_is_exit_2_without_traceback(repo, capsys, monkeypatch):
-    from houselint import cli
+    from hass_lint import cli
 
     def boom(*_a):
         raise KeyError(SECRET)
@@ -464,7 +464,7 @@ def test_marker_inside_a_block_scalar_is_not_an_opt_out(repo, capsys):
         script:
           s:
             description: |
-              # houselint: ignore[T101] this is description text, not a comment
+              # hass-lint: ignore[T101] this is description text, not a comment
             sequence:
               - condition: template
                 value_template: "{{ is_state('light.living_room', 'on') }}"
@@ -481,7 +481,7 @@ def test_marker_inside_a_quoted_string_is_not_an_opt_out(repo, capsys):
         script:
           s:
             sequence:
-              - alias: "x # houselint: ignore[T101] in a string"
+              - alias: "x # hass-lint: ignore[T101] in a string"
                 condition: template
                 value_template: "{{ is_state('light.living_room', 'on') }}"
         """,
@@ -490,13 +490,13 @@ def test_marker_inside_a_quoted_string_is_not_an_opt_out(repo, capsys):
 
 
 def test_unknown_code_in_ignore_is_a_finding(repo, capsys):
-    repo("a.yaml", PLANT.format(comment="# houselint: ignore[T101,X999] fails open on purpose"))
+    repo("a.yaml", PLANT.format(comment="# hass-lint: ignore[T101,X999] fails open on purpose"))
     code, lines, _ = run(capsys)
     assert code == 1
     assert [line.split()[1] for line in lines] == ["H002"] and "X999" in lines[0]
 
 
-# --- houselint#1: A201/R301 coverage ------------------------------------------------
+# --- hass-lint#1: A201/R301 coverage ------------------------------------------------
 
 
 def test_a201_templated_action_that_can_only_resolve_inside_the_route(repo, capsys):
