@@ -428,10 +428,40 @@ def r301(model: Model, config) -> list[Finding]:
         msg = (
             f"{written} in this {ref.where} is not in the entity inventory ({config.inventory_name}) "
             f"and no package here declares it; correct the id or declare the entity.{hint} "
-            f"Only literal ids are checked, not ids inside templates. HA {dep.CORE_VERSION} only logs a "
-            f"warning at runtime for an unknown target"
         )
+        if ref.where == "macro file":
+            msg += ("Only ids written literally in a state function (`states('x.y')`, `is_state('x.y', ...)` "
+                    "and the like) or as `states.x.y` are checked. HA renders an unknown id as unknown or none, "
+                    "without an error")
+        elif ref.where == "dashboard":
+            msg += ("Only the keys HA's card docs define for entities are read, not custom cards' own keys. "
+                    "The card shows \"Entity not available\" instead")
+        else:
+            msg += (f"Only literal ids are checked, not ids inside templates. HA {dep.CORE_VERSION} only logs a "
+                    f"warning at runtime for an unknown target")
         out.append(Finding(ref.file, ref.line, ref.col, "R301", "unknown-entity", msg))
+    return out
+
+
+# --- T102 conversion-needs-default ---------------------------------------------------
+# Official: HA docs, Templating, "Common template errors": "float got invalid input 'unavailable'
+# when rendering template '...' but no default was specified" (the same message comes from `int`).
+# Resolution: "Give the function a default value to use instead, for example, `| float(0)`".
+# Checked in macro files (custom_templates/*.jinja), where a macro is rendered from every
+# template that imports it.
+
+
+def t102(model: Model, _config) -> list[Finding]:
+    out = []
+    for c in model.conversions:
+        written = f"`| {c.name}`" if c.form == "filter" else f"`{c.name}(...)`"
+        example = f"`| {c.name}(0)`" if c.form == "filter" else f"`{c.name}(value, 0)`"
+        msg = (f"{written} has no default: when its value is unavailable, unknown or none, the template stops "
+               f"with \"{c.name} got invalid input ... but no default was specified\". Give it a default, such "
+               f"as {example}, or check the value first (`has_value` for an entity's state). If the value can "
+               f"never be missing, add `{{# hass-lint: ignore[T102] <reason> #}}` on the line above"
+               ' (HA docs, Templating, "Common template errors")')
+        out.append(Finding(c.file, c.line, c.col, "T102", "conversion-needs-default", msg))
     return out
 
 
@@ -590,6 +620,7 @@ REGISTRY = (
     ("T101", "native-first-condition", "official", t101),
     ("A201", "route-via-script", "house", a201),
     ("R301", "unknown-entity", "official", r301),
+    ("T102", "conversion-needs-default", "official", t102),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
     ("D101", "deprecated-trigger-behavior", "official", d101),

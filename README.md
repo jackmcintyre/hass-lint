@@ -54,7 +54,8 @@ hass-lint check --format github
 | Code | Name | Origin | Runs | Flags | Source |
 |---|---|---|---|---|---|
 | T101 | native-first-condition | official | by default | A template condition whose whole body checks one entity's state: `is_state(...)` with one state or a list, or `is_state_attr(...)`; `states('<entity>')` or `states.<entity>.state` compared with `==` or `!=` (either way round), or tested `in` or `not in` a list of states; or `states(...)\|float` compared with `<` or `>`. Any of these may be negated with `not`, followed by a `{# comment #}`, or wrapped in `{% if ... %}true{% else %}false{% endif %}` (the `else` is optional). An attribute value that is a number or a boolean stays unquoted in the fix, because the attribute check compares it as written. The message gives the native form and says where the two behave differently. A negated check becomes `condition: not` around a state condition, not a state condition on the other states, because `not` also passes on unavailable and unknown as the template does. The message says what happens if the entity is missing. A state condition on a missing entity stops the run with an error, and so does a `not` around it, so a negated template, or one inside `condition: not`, passes where the native form stops: keep those with an opt-out if the step must fail open. Inside a `not` that holds other conditions, the outcome depends on them, and the message says so. `states(...)|float` with no default raises on unavailable and unknown, where `numeric_state` is quietly false; the message says what that means for the run. Left alone: `>=` and `<=`, `\|int`, `states()` comparisons with `unknown` (what `states()` returns for a missing entity), a state written like a helper id such as `input_select.mode` (the native condition would read that helper's state), and conditions inside `repeat`, where the native form would change behaviour. | [Template condition](https://www.home-assistant.io/conditions/template/): "Use it when no other condition can check what you need"; [YAML style guide](https://contributors.home-assistant.io/writing/reference/yaml/): "If plain YAML can do the job, use that instead" (a style guide for HA's documentation examples) |
-| R301 | unknown-entity | official | with an inventory | A literal entity id in a trigger, condition or action target that is neither in your entity inventory nor declared by the config. Ids inside templates are not checked. | HA core logs a warning at runtime when an action targets an unknown entity (`homeassistant/helpers/target.py`); Spook reports the same at runtime |
+| R301 | unknown-entity | official | with an inventory | A literal entity id in a trigger, condition or action target, in a macro file's state function (`states('x.y')`, `is_state('x.y', ...)`, `states.x.y`), or under a dashboard card's entity keys, that is neither in your entity inventory nor declared by the config. Ids inside other templates are not checked. | HA core logs a warning at runtime when an action targets an unknown entity (`homeassistant/helpers/target.py`); Spook reports the same at runtime |
+| T102 | conversion-needs-default | official | by default, in macro files | `float` or `int` with no default (`\| float`, `\| int(base=16)`, `float(x)`) in a macro file under `custom_templates/`. A conversion chained straight after another numeric filter (`\| float(0) \| round \| int`) is left alone. | HA docs, Templating, "Common template errors": "float got invalid input ... but no default was specified"; the fix it gives is a default, such as `\| float(0)` |
 | K201 | mixed-keys | official | by default | An old key and its new name in the same place: `trigger:` with `triggers:`, `platform:` with `trigger:` in one trigger, `service:` with `action:` in one action. HA refuses to set these up. | HA's validation error "Cannot specify both '…' and '…'"; [Automation YAML, older YAML syntax](https://www.home-assistant.io/docs/automation/yaml/) |
 | K202 | legacy-keys | official | when selected | `service:` in an action, `platform:` in a trigger, and singular top-level `trigger:`/`condition:`/`action:`. HA still accepts these and recommends the new names, so this is a style rule. On an older config it fires on nearly every automation, so it is off by default. | [Automation YAML, older YAML syntax](https://www.home-assistant.io/docs/automation/yaml/), quoted verbatim; template blocks: `homeassistant/components/template/config.py` |
 | D101 | deprecated-trigger-behavior | official | by default | Trigger `behavior: any` or `last`, renamed `each` and `all`. | HA core repair "Deprecated trigger behavior option in use", removed in HA 2027.1 |
@@ -73,6 +74,8 @@ paths = ["."]                 # config folders or package folders, relative to t
 inventory = "entities.txt"    # turns on R301 (--inventory overrides)
 select = ["ALL"]              # ruff-style codes or prefixes; replaces the default set (every rule but K202)
 ignore = ["D102"]             # codes or prefixes to switch off
+templates = ["custom_templates"]  # folders of .jinja macro files (a config folder brings its own)
+dashboards = ["dashboards"]   # YAML dashboards, or storage-mode .storage/lovelace* files
 
 [routes."notify.mobile_app_*"]
 via = "script.notify_everyone"
@@ -87,6 +90,7 @@ allow = { "packages/notifications/notify_everyone.yaml" = ["notify.mobile_app_*"
     | jq -r '.[].entity_id' | sort > entities.txt
   ```
 
+- **templates / dashboards** add files beyond the YAML config. A config folder (one with `configuration.yaml`) already brings its own: every `.jinja` file under `custom_templates/`, the storage-mode dashboards `.storage/lovelace` and `.storage/lovelace.*`, `ui-lovelace.yaml`, and each file named under `lovelace: dashboards:`. No other `.storage` file is ever read. Without those files, nothing changes. In a macro file, an opt-out is a Jinja comment: `{# hass-lint: ignore[T102] <reason> #}`.
 - **routes** map a service glob to the script that must be called instead. A route can also be a plain string: `"notify.mobile_app_*" = "script.notify_everyone"`. `allow` maps a file glob to the services that file may still call directly (usually the script itself).
 
 ### Opting out of one finding
@@ -119,6 +123,12 @@ T101 leaves these alone on purpose:
 - `iif(...)`: its two- and three-argument forms return arbitrary values, so it cannot be read as a plain condition.
 - A test of two entities joined with `or`: the native form is a different shape (an entity list with `match: any`, or `condition: or`), not a one-entity check.
 - `states(x) != 'unknown'`: it reads as an existence test, and every `states()` comparison with `unknown` is left alone.
+
+In macro files and dashboards:
+
+- Only the dashboard keys HA's card docs define for entities are read (`entity`, `entities`, `entity_id`, `camera_image`, `image_entity`, `exclude_entities`). Custom cards' own keys are not, and neither are values under a custom card's template variables (`default:`, `variables:`), which are often deliberately non-existent placeholders.
+- In a macro file, R301 reads only ids written whole in a state function or as `states.x.y`, not ids built from parts (`'sensor.' ~ name`).
+- T102 checks macro files only. Templates inside the YAML config are not checked yet.
 
 Recall is measured per rule by `tests/recall/`: run `python tests/recall/report.py`, or see the table in [docs/corpus-2026-12.md](docs/corpus-2026-12.md#recall-042).
 

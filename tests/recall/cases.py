@@ -204,6 +204,64 @@ CASES = [
          cond("\"{{ is_state('light.recall_a', 'input_boolean.recall_flag') }}\""), quiet=T101_QUIET),
 ]
 
+# Macro files (custom_templates/*.jinja) and dashboards (0.5.0). A macro case is a whole .jinja
+# file; a card case is one dashboard card. Unknown ids are `*_typo`; the inventory has the rest.
+def macro(body: str) -> str:
+    return "{% macro recall(x) %}\n" + body + "\n{% endmacro %}\n"
+
+
+CASES += [
+    Case("R301", "macro", "states('<id>') in a macro", macro("{{ states('light.recall_typo') }}"),
+         macro("{{ states('light.recall_a') }}")),
+    Case("R301", "macro", "is_state('<id>', ..) in a macro", macro("{{ is_state('light.recall_typo', 'on') }}"),
+         macro("{{ is_state(x, 'on') }}")),
+    Case("R301", "macro", "state_attr('<id>', ..) in a macro", macro("{{ state_attr('light.recall_typo', 'brightness') }}"),
+         macro("{{ state_attr('light.recall_b', 'brightness') }}")),
+    Case("R301", "macro", "states.<id> in a macro", macro("{{ states.light.recall_typo.state }}"),
+         macro("{{ states.light.recall_a.state }}")),
+    Case("R301", "macro", "id in a string, not a state call", macro("{{ states('light.recall_typo') }}"),
+         macro("{{ 'states(\"light.recall_typo\")' }}{# states('light.recall_typo') #}")),
+    Case("T102", "macro", "| float with no default", macro("{{ x | float > 3 }}"), macro("{{ x | float(0) > 3 }}")),
+    Case("T102", "macro", "| int with no default", macro("{{ x|int + 1 }}"), macro("{{ x|int(default=0) + 1 }}")),
+    Case("T102", "macro", "| float() with empty parens", macro("{{ x | float() }}"), macro("{{ x | float(none) }}")),
+    Case("T102", "macro", "| int(base=16): a keyword, not a default", macro("{{ x | int(base=16) }}"),
+         macro("{{ x | int(0, 16) }}")),
+    Case("T102", "macro", "| int after a non-numeric filter", macro("{{ x | trim | int }}"),
+         macro("{{ x | float(0) | round | int }}")),
+    Case("R301", "macro", "whole literal vs built id", macro("{{ states('sensor.recall_typo', rounded=true) }}"),
+         macro("{{ states('sensor.recall_' ~ x) }}")),
+    Case("T102", "macro", "float(x) function form", macro("{% set n = float(x) %}{{ n }}"),
+         macro("{% set n = float(x, 0) %}{{ n }}")),
+    Case("T102", "macro", "conversion in a comment or a string", macro("{{ x | int }}"),
+         macro("{# x | int #}{{ 'x | int' }}")),
+    Case("R301", "card", "entity: (tile)", "- type: tile\n  entity: light.recall_typo\n",
+         "- type: tile\n  entity: light.recall_a\n"),
+    Case("R301", "card", "entities: [<id>] (entities card)", "- type: entities\n  entities:\n    - light.recall_typo\n",
+         "- type: entities\n  entities:\n    - light.recall_a\n"),
+    Case("R301", "card", "entities: [{entity: <id>}]", "- type: entities\n  entities:\n    - entity: light.recall_typo\n      name: X\n",
+         "- type: entities\n  entities:\n    - entity: light.recall_b\n      name: X\n"),
+    Case("R301", "card", "camera_image: (picture-glance)",
+         "- type: picture-glance\n  camera_image: camera.recall_typo\n  entities: []\n",
+         "- type: picture-glance\n  camera_image: camera.recall_cam\n  entities: []\n"),
+    Case("R301", "card", "image_entity: (picture-entity)",
+         "- type: picture-entity\n  entity: light.recall_a\n  image_entity: camera.recall_typo\n",
+         "- type: picture-entity\n  entity: light.recall_a\n  image_entity: camera.recall_cam\n"),
+    Case("R301", "card", "exclude_entities: (area)",
+         "- type: area\n  area: hall\n  exclude_entities:\n    - light.recall_typo\n",
+         "- type: area\n  area: hall\n  exclude_entities:\n    - light.recall_b\n"),
+    Case("R301", "card", "tap_action target entity_id",
+         "- type: button\n  tap_action:\n    action: perform-action\n    perform_action: light.toggle\n    target:\n      entity_id: light.recall_typo\n",
+         "- type: button\n  tap_action:\n    action: perform-action\n    perform_action: light.toggle\n    target:\n      entity_id: light.recall_a\n"),
+    Case("R301", "card", "conditional card's condition entity",
+         "- type: conditional\n  conditions:\n    - condition: state\n      entity: light.recall_typo\n      state: \"on\"\n  card:\n    type: markdown\n    content: x\n",
+         "- type: conditional\n  conditions:\n    - condition: state\n      entity: light.recall_a\n      state: \"on\"\n  card:\n    type: markdown\n    content: x\n"),
+    Case("R301", "card", "template variable defaults left alone", "- type: tile\n  entity: light.recall_typo\n",
+         "- type: custom:decluttering-card\n  template: recall\n  variables:\n    - entity: light.recall_typo\n"),
+    # Custom cards' own keys are not read (README, Known limits); nor are template or variable values.
+    Case("R301", "card", "custom card key / template value left alone", "- type: tile\n  entity: light.recall_typo\n",
+         "- type: custom:recall-card\n  my_light: light.recall_typo\n  entity: \"[[entity]]\"\n  entities:\n    - \"{{ x }}\"\n"),
+]
+
 # Shapes T101 does not cover, each with the reason. Planted and expected NOT to be flagged, and counted
 # as misses in the recall report. Fixing one means moving it into CASES with a twin.
 GAPS = [
