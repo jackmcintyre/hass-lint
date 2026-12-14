@@ -1,85 +1,125 @@
 # houselint
 
-Guardrails for AI-built Home Assistant config.
+**Home Assistant's documented guidance, checked before merge.**
 
-houselint is a static linter for Home Assistant YAML packages. It runs before a merge, in CI or in an agent's loop, and every finding is one line whose message is the fix. It sits between Home Assistant's `check_config`, which checks schema only, and Spook, which finds the same class of problem at runtime, after the change is live.
+houselint reads your Home Assistant YAML the way Home Assistant does and flags what HA's own docs and core say to change: a template where a native condition does the job, keys HA has renamed or will stop accepting, two names for one key, an entity that doesn't exist. Each finding is one line that names the file, the line and the fix, and quotes the HA source it rests on with the HA version.
 
-**Status: experimental (0.2).** Rules from Home Assistant's own docs and core, plus your repo's own. It is largely AI-built, and its first user is one AI-built house. Not affiliated with Home Assistant or the Open Home Foundation.
+It runs where changes are reviewed: in a pre-commit hook, in CI, or in an AI agent's edit loop, before a bad change reaches a running house. It fills the gap between HA's `check_config`, which checks the schema, and [Spook](https://github.com/frenck/spook), which reports problems at runtime, after the change is live.
 
-## Install and run
+Status: <Jack to decide>
+
+Not affiliated with Home Assistant or the Open Home Foundation.
+
+## Quick start
 
 ```bash
-pip install git+https://github.com/jackmcintyre/houselint@v0.2.1
-houselint check            # reads ./houselint.toml, or ./configuration.yaml
-houselint check config/    # a config folder: read from its configuration.yaml
-houselint check packages/ --inventory entities.txt --format github
+pip install ha-houselint
+cd /path/to/your/config      # the folder with configuration.yaml
+houselint check
 ```
 
-Exit 0 means clean, 1 means findings, 2 means a usage, config or read error (always one line on stderr, never a traceback). Service and entity ids are case-folded, as HA does. Each finding is printed as `file:line:col CODE slug message`, or as a GitHub Actions annotation with `--format github`.
+```text
+houselint: no inventory given, so R301 unknown-entity did not run
+houselint: 1 finding(s)
+automations.yaml:6:7 T101 native-first-condition this template only checks one entity's state; use `condition: state`, `entity_id: binary_sensor.porch_motion`, `state: "on"` instead. If binary_sensor.porch_motion is missing, the native step logs a WARNING and counts as false; the template logs nothing. If it must stay a template, add `# houselint: ignore[T101] <reason>` on the line above. HA 2026.12 docs: "Use it when no other condition can check what you need" (Template condition) and "If plain YAML can do the job, use that instead" (YAML style guide)
+```
+
+The PyPI package is `ha-houselint`; the command is `houselint`. It needs Python 3.12 or later and reads files only: it never connects to Home Assistant.
+
+### As a pre-commit hook
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/jackmcintyre/houselint
+    rev: v0.3.0
+    hooks:
+      - id: houselint
+```
+
+The hook runs when a commit touches YAML, and checks the whole config rather than only the changed files. Includes, declarations and routes span files, so a file-by-file check would miss findings.
+
+### In CI
+
+```bash
+houselint check --format github
+```
+
+`--format github` prints each finding as a GitHub Actions annotation on the changed line.
 
 ## Rules
 
-Official rules quote the Home Assistant doc or core repair they rest on, and the HA version. House rules are your repo's own and run only when you configure them.
+**Official** rules rest on Home Assistant's docs or core, and each message quotes that source with the HA version. **House** rules are your repo's own policy and run only when you configure them. **Community** rules come from community guidance; there are none yet. A rule's ideas may also come from the community [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT), credited in the source.
 
-| Code | Slug | Source | Flags |
-|---|---|---|---|
-| T101 | native-first-condition | official | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). `>=` and `<=` are left alone: `numeric_state` excludes the limit, and HA's docs recommend a template for that case. |
-| A201 | route-via-script | house, runs only with `routes` | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
-| R301 | unknown-entity | official, runs only with an inventory | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. Needs an inventory. |
-| K201 | mixed-keys | official | An old key and its new name in the same place: `trigger:` and `triggers:`, `platform:` and `trigger:` in one trigger, `service:` and `action:` in one action. HA refuses to set these up. |
-| K202 | legacy-keys | official, **off by default** | `service:` in an action, `platform:` in a trigger, and singular `trigger:`/`condition:`/`action:` lists. HA still accepts them and recommends the new names. On an older config it fires on nearly every automation, so it runs only when selected. |
-| D101 | deprecated-trigger-behavior | official | Trigger `behavior: any` or `last`, renamed `each` and `all`, with the HA version that removes them. |
-| D102 | deprecated-template-option | official | Template entity options HA has replaced (`attributes:` keys with their own option, weather `*_template`, light options in mireds), with the removal version. |
-| D103 | template-actions-need-trigger | official | A `template:` block with `actions:` and no `triggers:`, which HA reports as invalid. |
+| Code | Name | Origin | Runs | Flags | Source |
+|---|---|---|---|---|---|
+| T101 | native-first-condition | official | by default | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native form and says where the two behave differently. Left alone: `>=` and `<=`, `\|int`, and conditions inside `repeat`, where the native form would change behaviour. | [Template condition](https://www.home-assistant.io/conditions/template/): "Use it when no other condition can check what you need"; [YAML style guide](https://contributors.home-assistant.io/writing/reference/yaml/): "If plain YAML can do the job, use that instead" |
+| R301 | unknown-entity | official | with an inventory | A literal entity id in a trigger, condition or action target that is neither in your entity inventory nor declared by the config. Ids inside templates are not checked. | HA core logs a warning at runtime when an action targets an unknown entity (`homeassistant/helpers/target.py`); Spook reports the same at runtime |
+| K201 | mixed-keys | official | by default | An old key and its new name in the same place: `trigger:` with `triggers:`, `platform:` with `trigger:` in one trigger, `service:` with `action:` in one action. HA refuses to set these up. | HA's validation error "Cannot specify both '…' and '…'"; [Automation YAML, older YAML syntax](https://www.home-assistant.io/docs/automation/yaml/) |
+| K202 | legacy-keys | official | when selected | `service:` in an action, `platform:` in a trigger, and singular top-level `trigger:`/`condition:`/`action:`. HA still accepts these and recommends the new names, so this is a style rule. On an older config it fires on nearly every automation, so it is off by default. | [Automation YAML, older YAML syntax](https://www.home-assistant.io/docs/automation/yaml/), quoted verbatim; template blocks: `homeassistant/components/template/config.py` |
+| D101 | deprecated-trigger-behavior | official | by default | Trigger `behavior: any` or `last`, renamed `each` and `all`. | HA core repair "Deprecated trigger behavior option in use", removed in HA 2027.1 |
+| D102 | deprecated-template-option | official | by default | Template entity options HA has replaced: `attributes:` keys that are now options of their own, weather `*_template` options, light options in mireds. | HA core repairs for each template domain, removed in HA 2027.6.0 |
+| D103 | template-actions-need-trigger | official | by default | A `template:` block with `actions:` and no `triggers:`. | HA core repair "Template actions option requires a trigger" |
+| A201 | route-via-script | house | with `routes` | A call to a service that your repo says must go through a named script, written under `action:` or `service:`. | HA's docs advise putting steps several automations share in a script; which services need a route is your policy |
 
-The D rules come from a table generated from Home Assistant core (`src/houselint/deprecations.py`, by `tools/gen_deprecations.py`), so each new HA release updates it rather than a person.
+The D rules come from a table generated from Home Assistant core (`src/houselint/deprecations.py`, built by `tools/gen_deprecations.py`), currently core 2026.12.2. Each HA release regenerates it, rather than a person retyping it.
 
-Sources, official first:
+## Configuration
 
-- T101: the [Template condition](https://www.home-assistant.io/conditions/template/) page ("Use it when no other condition can check what you need") and the contributors [YAML style guide](https://contributors.home-assistant.io/writing/reference/yaml/) ("If plain YAML can do the job, use that instead").
-- R301: Home Assistant core logs a warning at runtime when an action targets an unknown entity (`homeassistant/helpers/target.py`), and [Spook](https://github.com/frenck/spook) reports the same problem at runtime. houselint catches it before the merge.
-- A201: Home Assistant's advice to put shared steps in a script. Which services need a route is each repo's own policy.
-
-Several rule ideas also come from the community [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT).
-
-## Config: `houselint.toml`
+houselint reads `houselint.toml` from the current folder, or the file given with `--config`. Every key is optional.
 
 ```toml
-paths = ["packages"]          # package directories or a config folder, relative to this file
-inventory = "entities.txt"    # optional; R301 runs only with one (--inventory overrides)
-select = ["ALL"]              # optional, ruff-style codes or prefixes; replaces the default set (every rule but K202)
-ignore = ["T101"]             # optional; switch off codes or prefixes
+paths = ["."]                 # config folders or package folders, relative to this file
+inventory = "entities.txt"    # turns on R301 (--inventory overrides)
+select = ["ALL"]              # ruff-style codes or prefixes; replaces the default set (every rule but K202)
+ignore = ["D102"]             # codes or prefixes to switch off
 
 [routes."notify.mobile_app_*"]
 via = "script.notify_everyone"
-allow = { "packages/notifications/notify_everyone.yaml" = ["notify.mobile_app_phone"] }
+allow = { "packages/notifications/notify_everyone.yaml" = ["notify.mobile_app_*"] }
 ```
 
-A route can also be a plain string: `"notify.mobile_app_*" = "script.notify_everyone"`. `allow` maps a file glob to the action globs that file may call directly.
+- **select / ignore** work as in ruff: `select = ["K"]` runs K201 and K202 only, and `ignore` then removes codes from what is selected. A code that names no rule is an error, not a silent no-op.
+- **inventory** is one entity id per line (`#` comments allowed). One way to make it from a running HA:
 
-The inventory is one entity id per line (`#` comments allowed). One way to make it:
+  ```bash
+  curl -s -H "Authorization: Bearer $HA_TOKEN" http://homeassistant.local:8123/api/states \
+    | jq -r '.[].entity_id' | sort > entities.txt
+  ```
 
-```bash
-curl -s -H "Authorization: Bearer $HA_TOKEN" http://homeassistant.local:8123/api/states | jq -r '.[].entity_id' | sort > entities.txt
-```
+- **routes** map a service glob to the script that must be called instead. A route can also be a plain string: `"notify.mobile_app_*" = "script.notify_everyone"`. `allow` maps a file glob to the services that file may still call directly (usually the script itself).
 
-## Opting out
+### Opting out of one finding
 
-Put a comment at the end of the line, or on its own line just above it:
+Put a comment at the end of the line, or on its own line just above it, with a reason:
 
 ```yaml
-# houselint: ignore[T101] must fail open if the helper is missing: safety path
+# houselint: ignore[T101] must still run if the helper is missing: safety path
 - condition: template
   value_template: "{{ not is_state('input_boolean.vacation_mode', 'on') }}"
 ```
 
-The reason is required. An ignore without one is itself a finding (`H001 ignore-needs-reason`) and suppresses nothing, and an ignore naming no known rule is `H002 ignore-unknown-code`. Only a real YAML comment counts: the same text inside a string or a block scalar is ignored.
+The reason is required. An ignore without one is itself a finding (`H001 ignore-needs-reason`) and suppresses nothing, and an ignore naming an unknown rule is `H002 ignore-unknown-code`. Only a real YAML comment counts, not the same text inside a string.
+
+## Output and exit codes
+
+Each finding is one line on stdout, `file:line:col CODE name message`, or a GitHub Actions annotation with `--format github`. Notes and the finding count go to stderr.
+
+| Exit | Meaning |
+|---|---|
+| 0 | No findings |
+| 1 | One or more findings |
+| 2 | A usage, configuration or read error: one line on stderr, never a traceback |
 
 ## What it reads
 
-A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml`, through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked, plus the automation and script blueprints in `blueprints/automation/` and `blueprints/script/`, which HA loads too (every rule but R301 runs on them, since their entities come from `!input`; other blueprints get a note). `!include /config/...` is read as the config folder, as in HA OS and the HA container. Any other folder is read as package files.
+A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml` through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked. The automation and script blueprints in `blueprints/automation/` and `blueprints/script/` are checked too, because HA loads them. Every rule but R301 runs on them, since a blueprint's entities come from `!input`. Other blueprints get a note. `!include /config/...` is read as the config folder, as on HA OS and in the HA container. Any other folder is read as a set of package files.
 
-`!secret`, `!input` and `!env_var` are treated as placeholders. Any file named like `*secrets*.yaml` is skipped unread, wherever it sits or whatever includes it. An include that points outside the config folder, at a file that is not YAML (a JSON credentials file, say), or at a file not in the checkout is not read either: it is a note on stderr, not an error. A parse error reports the file and line but never quotes the line.
+Secrets are never read. `!secret`, `!input` and `!env_var` stay placeholders, and any file named like `*secrets*.yaml` is skipped unread wherever it is. An include that points outside the config folder, at a file that is not YAML, or at a file missing from the checkout is not read either: it gets a note on stderr, not an error. A parse error reports the file and line but never quotes the line.
+
+## How this was built
+
+houselint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
 
 ## Development
 
@@ -87,8 +127,8 @@ A folder with a `configuration.yaml` is read the way Home Assistant reads it: fr
 uv run --no-project --python 3.12 --with pyyaml --with pytest pytest
 ```
 
-Tests run in one process (`-p no:xdist` in `pyproject.toml`).
+Tests run in one process. Releases are described in [docs/release.md](docs/release.md).
 
 ## Licence
 
-Apache-2.0. See `LICENSE`.
+Apache-2.0. See [LICENSE](LICENSE).
