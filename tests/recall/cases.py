@@ -635,3 +635,36 @@ CASES += [
 GAPS += [
     Case("T102", "action", "script field or loop item (origin unknown)", variables('"{{ repeat.item | float }}"'), ""),
 ]
+
+# Guard shapes added in 0.7.0 (house review): each guards in Jinja, so the bad side is the same shape
+# without the guard and the twin is the guarded form.
+R = "{% set r = states('sensor.recall_power') %}"
+CASES += [
+    Case("T102", "macro", "negated if-guard: the else branch is guarded",
+         macro(R + "{% if is_number(r) %}0{% else %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if not is_number(r) %}0{% else %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "negated elif-guard in an or: later branches are guarded",
+         macro(R + "{% if x %}1{% elif x > 2 or is_number(r) %}0{% elif x %}{{ r | int }}{% endif %}"),
+         macro(R + "{% if x %}1{% elif x > 2 or not is_number(r) %}0{% elif x %}{{ r | int }}{% endif %}")),
+    Case("T102", "macro", "inline if with no else", macro(R + "{{ r | float | round(1) if x }}"),
+         macro(R + "{{ r | float | round(1) if is_number(r) }}")),
+    Case("T102", "macro", "inline if whose value holds a call's brackets",
+         macro(R + "{{ (r | float / 2) | round(2) if x else none }}"),
+         macro(R + "{{ (r | float / 2) | round(2) if is_number(r) and x else none }}")),
+    Case("T102", "macro", "inline if as a call's keyword argument",
+         macro(R + "{{ dict(a=1, b=(r | float | round(0)) if x else none) }}"),
+         macro(R + "{{ dict(a=1, b=(r | float | round(0)) if is_number(r) else none) }}")),
+    Case("T102", "macro", "filter-form | is_number in an and chain",
+         macro(R + "{{ not r | is_number and r | float > 1 }}"), macro(R + "{{ r | is_number and r | float > 1 }}")),
+    Case("T102", "macro", "as_timestamp of a state vs of last_changed",
+         macro("{{ as_timestamp(states('sensor.recall_power')) | int }}"),
+         macro("{{ as_timestamp(states.sensor.recall_power.last_changed) | int }}")),
+    Case("T102", "action", "as_timestamp of a state in YAML vs with a default",
+         variables("\"{{ as_timestamp(states('sensor.recall_power')) | int }}\""),
+         variables("\"{{ as_timestamp(states('sensor.recall_power'), 0) | int }}\"")),
+    Case("T102", "template", "filter-form | is_number in a YAML >- block",
+         multi([R, "{{ r | float > 1 and r | is_number }}"]), multi([R, "{{ r | is_number and r | float > 1 }}"])),
+]
+
+# A guard carried through another variable: `{% set ok = is_number(r) %}...{% if ok %}{{ r | float }}`.
+# Following it needs value tracking; until then it is flagged, and an opt-out with its reason keeps it.

@@ -3,6 +3,7 @@
 ## 0.7.0
 
 - Templates inside the YAML: every template string in the checked YAML (value templates, template conditions and triggers, action data, variables, template entities) is now scanned like a macro file. T102 conversion-needs-default runs there, and R301 unknown-entity checks the ids written in their state functions. A value from `trigger`, `this` or the automation's or script's variables is known only at run time and is not reported. Findings point at the line and column inside the YAML, inside `>-` and `|` blocks too.
+- T102 sees more guards, in macro files too: the filter forms `x | is_number` and `x | has_value`, an inline `A if G` with no `else`, an inline `if` whose value holds a call's brackets, and the later branches of an `{% if not G %}`. `as_timestamp(states(...)) | int` is reported at `as_timestamp`, whose missing default is what raises; `last_changed`, `last_updated` and `last_reported` are not state values. Each change only removes false alarms.
 - T103 states-dot-state: `states.x.y.state` in any template; use `states('x.y')` (HA docs, Troubleshooting template errors).
 - T104 template-mutation: `.append()`, `.update()`, `.pop()` and the other in-place changes HA's template sandbox refuses.
 - Opt-out inside a multi-line YAML template: a Jinja comment, `{# hass-lint: ignore[T102] <reason> #}`, on its own line above.

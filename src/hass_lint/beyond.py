@@ -176,7 +176,8 @@ def _has_default(args: list[str], positional_before: int) -> bool:
 # `.state` / `.attributes` count only on a state object: `states.d.o`, `trigger.to_state`, `from_state`, `this`
 # (a namespace attribute called `state` is not a read).
 _STATE_READ = re.compile(
-    r"(?<![\w.])(?:states\s*\(|states\.\w+\.\w+|state_attr\s*\()|(?:\b\w*_state|(?<![\w.])this)\.(?:state|attributes)\b"
+    r"(?<![\w.])(?:states\s*\(|states\.\w+\.\w+\b(?!\s*\.\s*(?:last_changed|last_updated|last_reported)\b)|state_attr\s*\()"
+    r"|(?:\b\w*_state|(?<![\w.])this)\.(?:state|attributes)\b"
 )
 # A test that makes the conversion safe: HA's has_value() and is_number(), Jinja's `is number`, or the
 # value compared against the missing states (`not in ['unavailable', 'unknown']`).
@@ -186,6 +187,7 @@ _NUMERIC_END = re.compile(
     r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$"
 )
 _NAME = re.compile(r"[A-Za-z_]\w*")
+_AS_TIMESTAMP = re.compile(r"[\s(]*(?P<fn>as_timestamp)\s*\(")
 _SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
 _MACRO_OPEN = re.compile(r"-?\s*macro\b")
 _MACRO_CLOSE = re.compile(r"-?\s*endmacro\b")
@@ -331,6 +333,7 @@ _VAR_ID = re.compile(r"(?<![\w.])(?:states|state_attr|is_state|is_state_attr|has
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
 _SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
+_GUARD_FILTER = re.compile(_SUBJECT + r"\s*\|\s*(?:is_number|has_value)\b")  # `x | is_number`: HA's filter form
 _NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
@@ -371,6 +374,25 @@ def _test_guards(raw: str) -> set[str]:
     return _guard_subjects(part)
 
 
+def _false_guards(raw: str) -> set[str]:
+    """Subjects guarded once a test is known to be false, which is when a later `elif`/`else` runs.
+    `not G` false means G holds; `A or B` false means both are false; `A and B` false means only that one
+    of them is, so it guards what every side guards when false."""
+    masked = _mask_strings(raw)
+    flat = _flat(masked)
+    for word in ("or", "and"):
+        cuts = [m.span() for m in re.finditer(rf"\b{word}\b", flat)]
+        if cuts:
+            bounds = [0, *[x for span in cuts for x in span], len(raw)]
+            parts = [_false_guards(raw[bounds[k] : bounds[k + 1]]) for k in range(0, len(bounds), 2)]
+            return set().union(*parts) if word == "or" else set.intersection(*parts)
+    part, m = raw.strip(), masked.strip()
+    if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
+        return _false_guards(part[1:-1])
+    lead = re.match(r"not\b", m)
+    return _test_guards(part[lead.end() :]) if lead else set()
+
+
 def _guard_subjects(raw: str) -> set[str]:
     out = set()
     for m in _GUARD_CALL.finditer(raw):
@@ -381,6 +403,9 @@ def _guard_subjects(raw: str) -> set[str]:
             out |= _keys(args[0])
     for m in _IS_NUMBER.finditer(raw):
         out |= _keys(m.group(1))
+    for m in _GUARD_FILTER.finditer(raw):
+        if not re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]):
+            out |= _keys(m.group(1))
     for m in _NOT_IN.finditer(raw):
         if re.search(r"unavailable|unknown", m.group(2)):
             out |= _keys(m.group(1))
@@ -459,16 +484,40 @@ def _not_or_guard(raw: str, flat: str) -> set[str]:
     return out
 
 
+def _group_edge(masked: str, at: int, step: int) -> int:
+    """From `at`, the edge of the expression group it sits in: walking left (step -1) or right (+1)
+    until an unmatched bracket or a comma at the same depth, or the end of the block."""
+    opens, closes = ("([{", ")]}") if step < 0 else (")]}", "([{")
+    depth, k = 0, at
+    while 0 <= k < len(masked):
+        c = masked[k]
+        if c in closes:
+            depth += 1
+        elif c in opens:
+            if depth == 0:
+                return k + 1 if step < 0 else k
+            depth -= 1
+        elif c == "," and depth == 0:
+            return k + 1 if step < 0 else k
+        k += step
+    return 0 if step < 0 else len(masked)
+
+
 def _inline_guards(block: str, masked: str) -> list[tuple[int, int, set]]:
-    """`A if TEST else B`: the span of `A` (up to the `if`) and the subjects TEST guards.
-    Not in an `{% if %}` / `{% elif %}` statement, whose test is a branch, handled by the path."""
+    """`A if TEST else B`, or `A if TEST` (Jinja's else is optional): the span of `A` (from the start of
+    its group to the `if`) and the subjects TEST guards. Not in an `{% if %}` / `{% elif %}` statement,
+    whose test is a branch, handled by the path."""
     out = []
-    if not re.match(r"-?\s*(?:el)?if\b", block):
-        for m in _INLINE_IF.finditer(masked):
-            subjects = _test_guards(block[m.start("test") : m.end("test")])
-            if subjects:
-                left = max(masked.rfind("(", 0, m.start()), masked.rfind(",", 0, m.start()), 0)
-                out.append((left, m.start(), subjects))
+    if re.match(r"-?\s*(?:el)?if\b", block):
+        return out
+    for m in re.finditer(r"\bif\b", masked):
+        end = _group_edge(masked, m.end(), 1)
+        tail = masked[m.end() : end]
+        word_else = re.search(r"\belse\b", _flat(tail)) if tail else None
+        test_end = m.end() + (word_else.start() if word_else else len(tail))
+        subjects = _test_guards(block[m.end() : test_end])
+        if subjects:
+            out.append((_group_edge(masked, m.start() - 1, -1), m.start(), subjects))
     return out
 
 
@@ -497,7 +546,8 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
     blocks, scope, scopes = list(_blocks(text)), 0, []
     # Each block's branch path: the enclosing if/for blocks, as (offset, branch number), and whether
     # an enclosing `if` test guards it.
-    stack, paths, guarded = [], [], []  # stack: (offset, branch, kind, subjects the branch's test guards)
+    # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
+    stack, paths, guarded = [], [], []
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-").strip()
         if _MACRO_OPEN.match(inner):
@@ -506,13 +556,18 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
         if word in ("endif", "endfor") and stack:
             stack.pop()
         elif word in ("elif", "else") and stack:
-            off, branch, kind, _g = stack[-1]
-            stack[-1] = (off, branch + 1, kind, _test_guards(inner[4:].rstrip("- ")) if word == "elif" else set())
+            off, branch, kind, _g, false = stack[-1]
+            test = inner[4:].rstrip("- ") if word == "elif" else ""
+            # A later branch runs only when every earlier test was false: `{% if not is_number(x) %}...
+            # {% else %}{{ x | float }}` is guarded.
+            stack[-1] = (off, branch + 1, kind, _test_guards(test) | false if test else set(false),
+                         false | _false_guards(test) if test else false)
         scopes.append(scope)
-        paths.append(tuple((off, br, kind) for off, br, kind, _g in stack))
-        guarded.append(set().union(*(g for *_x, g in stack)))
+        paths.append(tuple((off, br, kind) for off, br, kind, _g, _f in stack))
+        guarded.append(set().union(*(g for *_x, g, _f in stack)))
         if word in ("if", "for"):
-            stack.append((a, 0, word, _test_guards(inner[2:].rstrip("- ")) if word == "if" else set()))
+            test = inner[2:].rstrip("- ") if word == "if" else ""
+            stack.append((a, 0, word, _test_guards(test) if test else set(), _false_guards(test) if test else set()))
         if _MACRO_CLOSE.match(inner):
             scope = 0
     block_at = [a for a, _b in blocks]
@@ -547,7 +602,20 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             raw = text[a + m.start(2) : a + m.end(2)]
             sets.setdefault(sc, Sets()).append((m.group(1), m.group(2), a, path, raw))
 
-    def convert(name, form, operand, operand_raw, at, line_at, guards):
+    def convert(name, form, operand, operand_raw, at, line_at, guards, op_at=None):
+        ts = _AS_TIMESTAMP.match(operand)
+        # only when the call is the whole operand: `as_timestamp(...)`, possibly in brackets
+        if ts and op_at is not None and not operand[_group_edge(operand, ts.end(), 1) + 1 :].strip(") \t\n"):
+            args = _args(operand, ts.end() - 1)
+            if args is None or _has_default(args, 1):
+                return  # a number, or as_timestamp's own default covers it
+            spans = _arg_spans(operand, ts.end() - 1)
+            if not spans:
+                return
+            lo, hi = spans[0]
+            # `as_timestamp(states(x)) | int`: the int gets a number or nothing; as_timestamp is what raises.
+            name, form, line_at = "as_timestamp", "function", op_at + ts.start("fn")
+            operand, operand_raw = operand[lo:hi], operand_raw[lo:hi]
         kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
         if kind != STATE:
             return
@@ -586,7 +654,7 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             start = _operand_before(masked, m.start())
             guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, start)
             convert(m.group(1), "filter", masked[start : m.start()], block[start : m.start()], a + m.start(),
-                    a + m.start(1), guards)
+                    a + m.start(1), guards, a + start)
         for m in _FUNCTION.finditer(masked):
             if masked[max(0, m.start() - 300) : m.start()].rstrip().endswith("|"):
                 continue  # `x | float(0)`: the filter, read above
@@ -597,7 +665,7 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             spans = _arg_spans(masked, m.end() - 1)
             first = spans[0] if spans else (m.end(), m.end())
             convert(m.group(1), "function", masked[first[0] : first[1]], block[first[0] : first[1]], a + m.start(),
-                    a + m.start(1), guards)
+                    a + m.start(1), guards, a + first[0])
     return refs, conversions
 
 
