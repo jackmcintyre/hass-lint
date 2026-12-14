@@ -327,6 +327,7 @@ def _path(sets, at):
 # branch of an `{% if %}`/`{% elif %}` whose test it is in, the left side of an inline `A if TEST else B`,
 # or later in the same `and` chain (`and` short-circuits).
 _ID_IN = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)", re.IGNORECASE)
+_VAR_ID = re.compile(r"(?<![\w.])(?:states|state_attr|is_state|is_state_attr|has_value)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
 _SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
@@ -346,7 +347,28 @@ def _keys(expr: str) -> set[str]:
         out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
     if _NAME.fullmatch(expr.strip()):
         out.add("n:" + expr.strip())
+    for m in _VAR_ID.finditer(expr):  # `states(x)`, `state_attr(x, ...)`: the entity id is in variable x
+        out.add("n:" + m.group(1))
     return out
+
+
+def _test_guards(raw: str) -> set[str]:
+    """Subjects a test guards. Joined by `or`, only what every side guards; joined by `and`, what any
+    side guards; `not (...)` guards nothing."""
+    masked = _mask_strings(raw)
+    flat = _flat(masked)
+    for word in ("or", "and"):
+        cuts = [m.span() for m in re.finditer(rf"\b{word}\b", flat)]
+        if cuts:
+            bounds = [0, *[x for span in cuts for x in span], len(raw)]
+            parts = [_test_guards(raw[bounds[k] : bounds[k + 1]]) for k in range(0, len(bounds), 2)]
+            return set.intersection(*parts) if word == "or" else set().union(*parts)
+    part, m = raw.strip(), masked.strip()
+    if re.match(r"not\b", m):
+        return set()
+    if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
+        return _test_guards(part[1:-1])
+    return _guard_subjects(part)
 
 
 def _guard_subjects(raw: str) -> set[str]:
@@ -409,7 +431,7 @@ def _and_guard(block: str, masked: str, at: int) -> set[str]:
         for m in _AND.finditer(flat, cut):
             last_and = m.start()
         if last_and is not None:
-            out |= _guard_subjects(block[start + cut : start + last_and])
+            out |= _test_guards(block[start + cut : start + last_and])
         grouping = k >= lo and masked[k] == "(" and not _CALLEE.search(masked[max(lo, k - 40) : k])
         if not grouping:
             return out  # a call's bracket or a comma: the chain ends here
@@ -424,7 +446,7 @@ def _inline_guards(block: str, masked: str) -> list[tuple[int, int, set]]:
     out = []
     if not re.match(r"-?\s*(?:el)?if\b", block):
         for m in _INLINE_IF.finditer(masked):
-            subjects = _guard_subjects(block[m.start("test") : m.end("test")])
+            subjects = _test_guards(block[m.start("test") : m.end("test")])
             if subjects:
                 left = max(masked.rfind("(", 0, m.start()), masked.rfind(",", 0, m.start()), 0)
                 out.append((left, m.start(), subjects))
@@ -466,12 +488,12 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
             stack.pop()
         elif word in ("elif", "else") and stack:
             off, branch, kind, _g = stack[-1]
-            stack[-1] = (off, branch + 1, kind, _guard_subjects(inner[4:]) if word == "elif" else set())
+            stack[-1] = (off, branch + 1, kind, _test_guards(inner[4:].rstrip("- ")) if word == "elif" else set())
         scopes.append(scope)
         paths.append(tuple((off, br, kind) for off, br, kind, _g in stack))
         guarded.append(set().union(*(g for *_x, g in stack)))
         if word in ("if", "for"):
-            stack.append((a, 0, word, _guard_subjects(inner[2:]) if word == "if" else set()))
+            stack.append((a, 0, word, _test_guards(inner[2:].rstrip("- ")) if word == "if" else set()))
         if _MACRO_CLOSE.match(inner):
             scope = 0
     block_at = [a for a, _b in blocks]
@@ -511,6 +533,11 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
         if kind != STATE:
             return
         keys = _keys(operand_raw).union(*(_keys(r) for r in raws), {"n:" + v for v in via})
+        if not keys & guards:
+            # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too.
+            for g in [g for g in guards if g.startswith("n:")]:
+                _k, _r, _v, g_raws = _classify(g[2:], sets.get(sc, Sets()), at)
+                guards = guards | set().union(*(_keys(r) for r in g_raws))
         if keys & guards:
             return  # a guard on this entity or variable runs first
         line, col = pos(line_at)
