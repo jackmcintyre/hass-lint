@@ -54,12 +54,25 @@ _T101_SOURCE = (
 
 _Q = r"""(['"])"""
 _ID = r"([a-z0-9_]+\.[a-z0-9_]+)"
-_IS_STATE = re.compile(r"^\{\{-?\s*(not\s+)?is_state\(\s*" + _Q + _ID + r"\2\s*,\s*" + _Q + r"([^'\"]*)\4\s*\)\s*-?\}\}$")
-# `states('<entity>') == '<state>'` and `!=`; `states('<entity>') in [...]` and `not in` (#1).
-# Comparisons with 'unknown' are left alone: states() returns 'unknown' for an entity that does
-# not exist, so the template passes where the native condition would not.
-_STATES_CMP = re.compile(r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*(==|!=)\s*" + _Q + r"([^'\"]*)\4\s*-?\}\}$")
-_STATES_IN = re.compile(r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*(not\s+in|in)\s*\[([^\]]*)\]\s*-?\}\}$")
+# One entity's state, in each spelling HA templates use (#1):
+# - `is_state('<entity>', '<state>')` or with a list of states, optionally under `not`;
+# - `states('<entity>')` or `states.<domain>.<object_id>.state`, compared `==`/`!=` with a quoted
+#   state on either side, or tested `in`/`not in` a list of quoted states.
+# `states()` comparisons with 'unknown' are left alone: states() returns 'unknown' for an entity that
+# does not exist, so the template passes where the native condition would not.
+_OPEN, _CLOSE = r"^\{\{-?\s*", r"\s*-?\}\}$"
+_FN = r"states\(\s*(?P<qf>['\"])(?P<fn>[a-z0-9_]+\.[a-z0-9_]+)(?P=qf)\s*\)"
+_DOT = r"states\.(?P<dot>[a-z0-9_]+\.[a-z0-9_]+)\.state"
+_ENTITY = f"(?:{_FN}|{_DOT})"
+_STATE = r"(?P<qs>['\"])(?P<state>[^'\"]*)(?P=qs)"
+_LIST = r"\[(?P<list>[^\]]*)\]"
+_IS_STATE = re.compile(
+    _OPEN + r"(?P<not>not\s+)?is_state\(\s*(?P<qe>['\"])(?P<entity>[a-z0-9_]+\.[a-z0-9_]+)(?P=qe)\s*,\s*"
+    + f"(?:{_STATE}|{_LIST})" + r"\s*\)" + _CLOSE
+)
+_CMP = re.compile(_OPEN + _ENTITY + r"\s*(?P<op>==|!=)\s*" + _STATE + _CLOSE)
+_CMP_REVERSED = re.compile(_OPEN + _STATE + r"\s*(?P<op>==|!=)\s*" + _ENTITY + _CLOSE)
+_IN = re.compile(_OPEN + _ENTITY + r"\s*(?P<op>not\s+in|in)\s*" + _LIST + _CLOSE)
 _LIST_ITEM = re.compile(r"""\s*(['"])([^'"]*)\1\s*""")
 _NUMERIC = re.compile(
     r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float)(\([^)]*\))?\s*(<|>)(?!=)\s*(-?\d+(?:\.\d+)?)\s*-?\}\}$"
@@ -78,9 +91,14 @@ def _template_body(cond) -> str | None:
     return None
 
 
-def _missing(entity: str) -> str:
+def _missing(entity: str, dot: bool = False) -> str:
     """As a step, a condition that errors is logged and counts as False (helpers/script.py:1052-1054
-    at 2026.12.2); a template on a missing entity raises nothing, so nothing is logged."""
+    at 2026.12.2). is_state() and states() raise nothing on a missing entity, so the template logs
+    nothing; `states.<entity>` is None, and HA's template docs show "'None' has no attribute 'state'"."""
+    if dot:
+        return (f"If {entity} is missing, the native step logs a WARNING and counts as false, while "
+                f"`states.{entity}` is None and the template reads an undefined value (HA's template docs: "
+                f"\"'None' has no attribute 'state'\"). ")
     return (f"If {entity} is missing, the native step logs a WARNING and counts as false; the template "
             f"logs nothing. ")
 
@@ -100,18 +118,27 @@ def _quoted_list(text: str) -> list[str] | None:
 
 
 def _state_check(body: str):
-    """(entity, states, negated) for a template that only checks one entity's state, else None."""
+    """(entity, states, negated, dot) for a template that only checks one entity's state, else None.
+    `dot` is True for the `states.<entity>.state` spelling."""
     m = _IS_STATE.match(body)
     if m:
-        return m.group(3), [m.group(5)], bool(m.group(1))
-    m = _STATES_CMP.match(body)
-    if m and m.group(5) != "unknown":
-        return m.group(2), [m.group(5)], m.group(3) == "!="
-    m = _STATES_IN.match(body)
-    if m:
-        states = _quoted_list(m.group(4))
-        if states and "unknown" not in states:
-            return m.group(2), states, m.group(3) != "in"
+        states = [m.group("state")] if m.group("qs") else _quoted_list(m.group("list"))
+        if states:
+            return m.group("entity"), states, bool(m.group("not")), False
+        return None
+    for pattern in (_CMP, _CMP_REVERSED, _IN):
+        m = pattern.match(body)
+        if not m:
+            continue
+        dot = m.group("dot") is not None
+        entity = m.group("dot") or m.group("fn")
+        if pattern is _IN:
+            states, negated = _quoted_list(m.group("list")), m.group("op") != "in"
+        else:
+            states, negated = [m.group("state")], m.group("op") == "!="
+        if not states or (not dot and "unknown" in states):
+            return None
+        return entity, states, negated, dot
     return None
 
 
@@ -137,7 +164,7 @@ def t101(model: Model, _config) -> list[Finding]:
             continue
         check = _state_check(body)
         if check:
-            entity, states, negated = check
+            entity, states, negated, dot = check
             native = f"`condition: state`, `entity_id: {entity}`, {_state_value(states)}"
             if negated:
                 msg = (
@@ -145,7 +172,7 @@ def t101(model: Model, _config) -> list[Finding]:
                     f"Not a state condition on the other states (such as `state: \"off\"`): like the template, "
                     f"`not` also passes when {entity} is unavailable or unknown, and a state condition would not. "
                     f"The native form fails closed if {entity} is missing and the template fails open. "
-                    + _missing(entity) +
+                    + _missing(entity, dot) +
                     f"If this is a "
                     f"safety path that must still run, keep the template and add {_ignore_hint('T101')} saying so"
                     + _T101_SOURCE
@@ -153,7 +180,7 @@ def t101(model: Model, _config) -> list[Finding]:
             else:
                 msg = (
                     f"this template only checks one entity's state; use {native} instead. "
-                    + _missing(entity) +
+                    + _missing(entity, dot) +
                     f"If it must stay a template, add {_ignore_hint('T101')}" + _T101_SOURCE
                 )
             out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))

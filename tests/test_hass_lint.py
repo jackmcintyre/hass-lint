@@ -115,6 +115,30 @@ def test_t101_states_comparisons_and_lists(repo, capsys):
     assert '`condition: not` with `condition: state`, `entity_id: select.study_mode`, `state: ["quiet", "work"]`' in lines[2]
 
 
+def test_t101_other_spellings_of_one_state_check(repo, capsys):
+    # The dot form, is_state with a list, and a reversed comparison are the same check.
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ states.light.living_room.state == 'on' }}"
+              - condition: template
+                value_template: "{{ not is_state('select.study_mode', ['quiet', 'work']) }}"
+              - condition: template
+                value_template: "{{ 'on' == states('light.living_room') }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 3
+    assert '`entity_id: light.living_room`, `state: "on"` instead' in lines[0]
+    assert "`states.light.living_room` is None" in lines[0] and "'None' has no attribute 'state'" in lines[0]
+    assert '`condition: not` with `condition: state`, `entity_id: select.study_mode`, `state: ["quiet", "work"]`' in lines[1]
+    assert '`entity_id: light.living_room`, `state: "on"` instead' in lines[2] and "the template logs nothing" in lines[2]
+
+
 def test_t101_numeric_and_shorthand(repo, capsys):
     repo(
         "a.yaml",
