@@ -1,0 +1,10 @@
+- id: houselint
+  name: houselint
+  description: Check Home Assistant YAML against HA's documented guidance.
+  entry: houselint check
+  language: python
+  # houselint reads the whole config (includes, packages, every file that declares or routes),
+  # so it runs once on the config, not on the changed files; it runs when any YAML changed.
+  pass_filenames: false
+  types: [yaml]
+  require_serial: true
