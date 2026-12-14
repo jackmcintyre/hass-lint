@@ -88,6 +88,33 @@ def test_t101_not_is_state_names_fail_open_exception(repo, capsys):
     assert "`condition: not`" in lines[0] and "fails open" in lines[0]
 
 
+def test_t101_states_comparisons_and_lists(repo, capsys):
+    # #1: `states() ==`/`!=` and `in`/`not in` a list are one entity's state too.
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ states('select.study_mode') != 'quiet' }}"
+              - condition: template
+                value_template: "{{ states('select.study_mode') in ['quiet', 'work'] }}"
+              - condition: template
+                value_template: "{{ states('select.study_mode') not in ['quiet', 'work'] }}"
+              - condition: template
+                value_template: "{{ states('select.study_mode') == 'unknown' }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 3  # 'unknown' is left alone: states() returns it for a missing entity
+    assert '`condition: not` with `condition: state`, `entity_id: select.study_mode`, `state: "quiet"`' in lines[0]
+    assert 'Not a state condition on the other states (such as `state: "off"`)' in lines[0]
+    assert "passes when select.study_mode is unavailable or unknown" in lines[0]
+    assert '`state: ["quiet", "work"]` instead' in lines[1]
+    assert '`condition: not` with `condition: state`, `entity_id: select.study_mode`, `state: ["quiet", "work"]`' in lines[2]
+
+
 def test_t101_numeric_and_shorthand(repo, capsys):
     repo(
         "a.yaml",
