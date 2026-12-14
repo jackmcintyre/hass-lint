@@ -66,10 +66,21 @@ def _extras(cfg, paths, config_dirs):
         if isinstance(named, dict):
             for board in named.values():
                 name = board.get("filename") if isinstance(board, dict) else None
-                if isinstance(name, str) and (folder / name).is_file():
-                    dashboards.append(folder / name)
+                target = (folder / name).resolve() if isinstance(name, str) else None
+                if target is not None and target.is_file() and target.is_relative_to(folder.resolve()):
+                    dashboards.append(target)
     dashboards = [d for d in dashboards if not loader.is_secrets_file(d)]
+    for f in (*macros, *dashboards):
+        _storage_boundary(f.resolve())
     return list(dict.fromkeys(m.resolve() for m in macros)), list(dict.fromkeys(d.resolve() for d in dashboards))
+
+
+def _storage_boundary(path: Path):
+    """HA's .storage folder holds credentials and tokens. The only files hass-lint reads there are the
+    storage-mode dashboards (.storage/lovelace, .storage/lovelace.*), however a path reaches it: auto
+    discovery, `dashboards`/`templates` in the config, or a `lovelace: dashboards: filename:`."""
+    if ".storage" in path.parts and not beyond.is_storage_dashboard(path):
+        raise config_mod.ConfigError(f"refusing to read {path.name} in .storage: only lovelace and lovelace.* are read there")
 
 
 def _beyond(cfg, macros, dashboards, model, files, notes):
@@ -84,7 +95,8 @@ def _beyond(cfg, macros, dashboards, model, files, notes):
         try:
             text = f.read_text(encoding="utf-8")
         except UnicodeDecodeError:
-            raise loader.LoadError(f"{rel}: is not UTF-8 text") from None
+            notes.append(f"{rel}: is not UTF-8 text; macro file not checked")
+            continue
         files[rel] = (text, [])
         refs, conversions = beyond.scan_jinja(text, rel)
         model.refs += refs
@@ -96,7 +108,11 @@ def _beyond(cfg, macros, dashboards, model, files, notes):
         return fallback
 
     for f in dashboards:
-        data = tree.load_file(f)  # JSON is YAML, so storage dashboards parse here too, with lines
+        try:
+            data = tree.load_file(f)  # JSON is YAML, so storage dashboards parse here too, with lines
+        except loader.LoadError as err:
+            notes.append(f"{err}; dashboard not checked")  # one bad dashboard never costs the other findings
+            continue
         model.refs += beyond.dashboard_refs(data, tree.rel(f), pos)
     files.update(tree.files)
     notes += tree.notes
