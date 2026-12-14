@@ -28,8 +28,10 @@ Do these in order. Each step depends on the one before it.
    so the old release tags do not start release runs. If one does start, it stops at the
    environment for your approval: reject it.
 
-2. **Add the trusted publisher on pypi.org.** Sign in, open *Your account → Publishing*, and under
-   *Add a new pending publisher* choose *GitHub* and enter:
+2. **Add the trusted publisher on pypi.org.** If the `hass-lint` project already exists on PyPI (a
+   placeholder upload, say), open the project's *Manage → Publishing* page
+   ([docs](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)). Otherwise open *Your
+   account → Publishing* and use *Add a new pending publisher*. Either way, choose *GitHub* and enter:
 
    | Field | Value |
    |---|---|
@@ -40,8 +42,7 @@ Do these in order. Each step depends on the one before it.
    | Environment name | `pypi` |
 
    A pending publisher creates the project on its first upload
-   ([docs](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)). If PyPI
-   refuses the project name here, nothing has been published.
+   ([docs](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)).
 
 3. **Make the first release from a fresh tag.** The publish job is skipped while a repo is
    private, and a skipped run cannot later be re-run into a publish. The old release tags arrive

@@ -6,7 +6,7 @@ hass-lint reads your Home Assistant YAML the way Home Assistant does and flags w
 
 It runs where changes are reviewed: in a pre-commit hook, in CI, or in an AI agent's edit loop, before a bad change reaches a running house. It fills the gap between HA's `check_config`, which checks the schema, and [Spook](https://github.com/frenck/spook), which reports problems at runtime, after the change is live.
 
-Status: <Jack to decide>
+Status: experimental. Used in one production home; rules and output may change before 1.0. Issues welcome.
 
 Not affiliated with Home Assistant or the Open Home Foundation.
 
