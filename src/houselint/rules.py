@@ -44,7 +44,8 @@ def _ignore_hint(code: str) -> str:
 #
 # `>=` and `<=` are not flagged: numeric_state's above/below exclude the limit, and
 # HA's automation troubleshooting docs recommend a template with `>=` for a sensor
-# with decimals.
+# with decimals. `|int` is not flagged either: HA's int filter truncates, so `|int > 5`
+# is false at 5.5 where `above: 5` is true; the native form would change behaviour.
 
 _T101_SOURCE = (
     f". {HA_DOCS}: \"Use it when no other condition can check what you need\" (Template condition) and "
@@ -55,7 +56,7 @@ _Q = r"""(['"])"""
 _ID = r"([a-z0-9_]+\.[a-z0-9_]+)"
 _IS_STATE = re.compile(r"^\{\{-?\s*(not\s+)?is_state\(\s*" + _Q + _ID + r"\2\s*,\s*" + _Q + r"([^'\"]*)\4\s*\)\s*-?\}\}$")
 _NUMERIC = re.compile(
-    r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float|int)(\([^)]*\))?\s*(<|>)(?!=)\s*(-?[\d.]+)\s*-?\}\}$"
+    r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float)(\([^)]*\))?\s*(<|>)(?!=)\s*(-?\d+(?:\.\d+)?)\s*-?\}\}$"
 )
 
 
@@ -100,8 +101,8 @@ def t101(model: Model, _config) -> list[Finding]:
             msg = f"this template only compares one entity's number; use `condition: numeric_state`, `entity_id: {entity}`, `{side}: {limit}` instead"
             if default:
                 msg += (
-                    f". Note `{cast}{default}` turns an unavailable state into a number, while numeric_state "
-                    "treats it as not matching"
+                    f". Note numeric_state is false, quietly, when the state is unavailable or unknown, while "
+                    f"`{cast}{default}` turns those states into a number, so the template can pass"
                 )
             msg += f". If the template's behaviour is needed, add {_ignore_hint('T101')}" + _T101_SOURCE
             out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
@@ -109,8 +110,8 @@ def t101(model: Model, _config) -> list[Finding]:
 
 
 # --- A201 route-via-script --------------------------------------------------------
-# Official principle only: "shared steps in a script" (home-assistant.io docs, "which
-# tool to use"). The routes themselves are each repo's own policy, for example every phone
+# Official principle only: HA's "which tool to use" docs advise putting steps that
+# several automations share in a script. The routes themselves are each repo's own policy, for example every phone
 # notification through script.notify_everyone. Matches `action:` and `service:`.
 
 
@@ -261,8 +262,7 @@ def k202(model: Model, _config) -> list[Finding]:
                     source = f"{_OLDER_SYNTAX}: \"{_DOCS_SAYS[item.kind]}\" (renamed in HA {_RENAMED_IN[old]})"
                 msg = (
                     f"use `{new}:` instead of `{old}:`. HA still accepts `{old}:`; {source}. "
-                    f"Switch this rule off with `ignore = [\"K202\"]` in houselint.toml if you keep the old keys "
-                    f"on purpose"
+                    f"K202 is off by default; drop it from `select` in houselint.toml if you keep the old keys on purpose"
                 )
                 out.append(Finding(item.file, line, col, "K202", "legacy-keys", msg))
     return out

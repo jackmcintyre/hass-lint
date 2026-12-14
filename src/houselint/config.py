@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore"}
+# Off unless selected: K202 is a recommendation HA says it has no plans to enforce, and on
+# older configs it fires on nearly every automation (5,417 times on the Dec 2026 corpus).
+DEFAULT_OFF = {"K202"}
 
 
 class ConfigError(Exception):
@@ -21,13 +24,16 @@ class Config:
     inventory: set[str] | None = None
     inventory_name: str = ""
     routes: dict = field(default_factory=dict)
-    select: list[str] = field(default_factory=lambda: ["ALL"])
+    select: list[str] | None = None  # None: the default set
     ignore: list[str] = field(default_factory=list)
 
     def enabled(self, code: str) -> bool:
-        """Ruff-style: a code runs when a `select` entry is a prefix of it (or ALL) and no
-        `ignore` entry is."""
-        chosen = any(s == "ALL" or code.startswith(s) for s in self.select)
+        """Ruff-style: `select` replaces the default set (every rule but DEFAULT_OFF); a code
+        runs when a `select` entry is a prefix of it, or is ALL, and no `ignore` entry is."""
+        if self.select is None:
+            chosen = code not in DEFAULT_OFF
+        else:
+            chosen = any(s == "ALL" or code.startswith(s) for s in self.select)
         return chosen and not any(code.startswith(i) for i in self.ignore)
 
 

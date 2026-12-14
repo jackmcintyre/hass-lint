@@ -100,6 +100,15 @@ def test_k201_quiet_on_current_keys(pkg, capsys):
 # --- K202 ---------------------------------------------------------------------------
 
 
+ALL = 'paths = ["packages"]\nselect = ["ALL"]\n'
+
+
+def test_k202_is_off_by_default(pkg, capsys):
+    pkg("script:\n  s:\n    sequence:\n      - service: light.turn_on\n")
+    code, lines, _ = run(capsys)
+    assert code == 0 and lines == []
+
+
 def test_k202_each_old_key(pkg, capsys):
     pkg(
         """
@@ -110,7 +119,8 @@ def test_k202_each_old_key(pkg, capsys):
                 entity_id: light.a
             action:
               - service: light.turn_on
-        """
+        """,
+        ALL,
     )
     code, lines, _ = run(capsys)
     assert code == 1 and codes(lines) == ["K202"] * 4
@@ -133,14 +143,15 @@ def test_k202_not_for_platform_lists_or_singular_identifiers(pkg, capsys):
                 entity_id: light.a
                 state: "on"
               - action: light.turn_on
-        """
+        """,
+        ALL,
     )
     code, lines, _ = run(capsys)
     assert code == 0 and lines == []
 
 
 def test_ignore_switches_a_rule_off(pkg, capsys):
-    pkg("script:\n  s:\n    sequence:\n      - service: light.turn_on\n", 'paths = ["packages"]\nignore = ["K202"]\n')
+    pkg("script:\n  s:\n    sequence:\n      - service: light.turn_on\n", 'paths = ["packages"]\nselect = ["ALL"]\nignore = ["K202"]\n')
     code, lines, _ = run(capsys)
     assert code == 0 and lines == []
 
@@ -263,7 +274,8 @@ def test_k202_quotes_the_docs_verbatim_and_cites_core_for_template_blocks(pkg, c
             sensor:
               - name: A
                 state: "{{ 1 }}"
-        """
+        """,
+        ALL,
     )
     code, lines, _ = run(capsys)
     assert code == 1 and codes(lines) == ["K202", "K202"]

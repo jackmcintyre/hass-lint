@@ -24,10 +24,10 @@ Official rules quote the Home Assistant doc or core repair they rest on, and the
 | Code | Slug | Source | Flags |
 |---|---|---|---|
 | T101 | native-first-condition | official | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). `>=` and `<=` are left alone: `numeric_state` excludes the limit, and HA's docs recommend a template for that case. |
-| A201 | route-via-script | house | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
-| R301 | unknown-entity | official | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. Needs an inventory. |
+| A201 | route-via-script | house, runs only with `routes` | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
+| R301 | unknown-entity | official, runs only with an inventory | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. Needs an inventory. |
 | K201 | mixed-keys | official | An old key and its new name in the same place: `trigger:` and `triggers:`, `platform:` and `trigger:` in one trigger, `service:` and `action:` in one action. HA refuses to set these up. |
-| K202 | legacy-keys | official | `service:` in an action, `platform:` in a trigger, and singular `trigger:`/`condition:`/`action:` lists. HA still accepts them and recommends the new names; `ignore = ["K202"]` if you keep them on purpose. |
+| K202 | legacy-keys | official, **off by default** | `service:` in an action, `platform:` in a trigger, and singular `trigger:`/`condition:`/`action:` lists. HA still accepts them and recommends the new names. On an older config it fires on nearly every automation, so it runs only when selected. |
 | D101 | deprecated-trigger-behavior | official | Trigger `behavior: any` or `last`, renamed `each` and `all`, with the HA version that removes them. |
 | D102 | deprecated-template-option | official | Template entity options HA has replaced (`attributes:` keys with their own option, weather `*_template`, light options in mireds), with the removal version. |
 | D103 | template-actions-need-trigger | official | A `template:` block with `actions:` and no `triggers:`, which HA reports as invalid. |
@@ -47,7 +47,8 @@ Several rule ideas also come from the community [`home-assistant-best-practices`
 ```toml
 paths = ["packages"]          # package directories or a config folder, relative to this file
 inventory = "entities.txt"    # optional; R301 runs only with one (--inventory overrides)
-ignore = ["K202"]             # optional, ruff-style codes or prefixes; `select` picks the rules to run (default: all)
+select = ["ALL"]              # optional, ruff-style codes or prefixes; replaces the default set (every rule but K202)
+ignore = ["T101"]             # optional; switch off codes or prefixes
 
 [routes."notify.mobile_app_*"]
 via = "script.notify_everyone"

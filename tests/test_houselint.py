@@ -120,7 +120,7 @@ def test_t101_flags_strict_comparisons(repo, capsys):
           - id: a
             triggers: []
             conditions:
-              - "{{ states('sensor.lux')|int > 5 }}"
+              - "{{ states('sensor.lux')|float > 5 }}"
               - condition: template
                 value_template: "{{ states('sensor.lux') | float < 2.5 }}"
             actions: []
@@ -578,3 +578,28 @@ def test_legacy_template_platform_actions_and_ids(repo, capsys):
     code, lines, _ = run(capsys)
     assert code == 1 and [line.split()[1] for line in lines] == ["A201", "R301"]
     assert "`light.not_there`" in lines[1]  # switch.porch is declared, so not flagged
+
+
+def test_t101_leaves_int_and_malformed_limits_alone(repo, capsys):
+    # HA's int filter truncates: `|int > 5` is false at 5.5 where `above: 5` is true.
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers: []
+            conditions:
+              - "{{ states('sensor.lux')|int > 5 }}"
+              - "{{ states('sensor.lux')|float > 1.2.3 }}"
+            actions: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 0 and lines == []
+
+
+def test_t101_default_message_names_unavailable_and_unknown(repo, capsys):
+    repo("a.yaml", "automation:\n  - id: a\n    triggers: []\n    conditions:\n      - \"{{ states('sensor.lux')|float(0) > 5 }}\"\n    actions: []\n")
+    code, lines, _ = run(capsys)
+    assert code == 1 and "false, quietly, when the state is unavailable or unknown" in lines[0]
+    assert "`float(0)` turns those states into a number" in lines[0]
