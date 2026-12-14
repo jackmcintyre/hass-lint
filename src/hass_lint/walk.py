@@ -75,6 +75,7 @@ class Model:
     items: list[Item] = field(default_factory=list)
     blueprint_files: set[str] = field(default_factory=set)
     conversions: list = field(default_factory=list)  # beyond.Conversion, from macro files (T102)
+    integrations: list = field(default_factory=list)  # integrations.Integration (Q rules)
 
     def of(self, kind):
         return [i for i in self.items if i.kind == kind]

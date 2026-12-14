@@ -1,0 +1,151 @@
+"""Custom integrations (0.6.0): discovery, opt-outs, the Q103 warning, and what is never read."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from hass_lint.cli import main
+
+NO_PU = ("async def async_setup_entry(hass, entry, add):\n"
+         "    add([])\n")
+
+
+def integration(folder, **extra):
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"domain": folder.name, "name": "X", "iot_class": "calculated",
+                                                      "config_flow": True, "single_config_entry": True, **extra}))
+    (folder / "__init__.py").write_text(
+        "async def async_setup_entry(hass, entry):\n    entry.runtime_data = 1\n    return True\n\n\n"
+        "async def async_unload_entry(hass, entry):\n    return True\n")
+    (folder / "sensor.py").write_text(NO_PU)
+    return folder
+
+
+def run(capsys, argv=("check",)):
+    code = main(list(argv))
+    out = capsys.readouterr()
+    return code, out.out.splitlines(), out.err
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    (tmp_path / "configuration.yaml").write_text("default_config:\n")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def test_config_folder_brings_custom_components(config, capsys):
+    integration(config / "custom_components" / "thing")
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1
+    assert lines[0].startswith("custom_components/thing/sensor.py:1:1 Q202 parallel-updates ")
+
+
+def test_message_names_rule_tier_page_core_check_and_that_it_is_advisory(config, capsys):
+    integration(config / "custom_components" / "thing")
+    msg = run(capsys)[1][0]
+    for part in ("Quality Scale Silver rule parallel-updates",
+                 "https://contributors.home-assistant.io/core/quality-scale/parallel-updates/",
+                 "`home-assistant-missing-parallel-updates`", "a guide for custom integrations",
+                 "the rules of the scale are still a good guide", "`# hass-lint: ignore[Q202] <reason>`"):
+        assert part in msg, part
+
+
+@pytest.mark.parametrize("arg", ["custom_components", "custom_components/thing"])
+def test_integration_or_custom_components_folder_as_a_path(tmp_path, monkeypatch, capsys, arg):
+    folder = integration(tmp_path / "custom_components" / "thing")
+    (folder / "services.yaml").write_text("refresh:\n  fields: {}\n")  # not read as a package
+    monkeypatch.chdir(tmp_path)
+    code, lines, err = run(capsys, ["check", arg])
+    assert code == 1 and [x.split()[1] for x in lines] == ["Q202"], err
+
+
+def test_integrations_key(tmp_path, monkeypatch, capsys):
+    integration(tmp_path / "vendor" / "thing")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.yaml").write_text("input_boolean:\n  x:\n")
+    (tmp_path / "hass-lint.toml").write_text('paths = ["pkg"]\nintegrations = ["vendor"]\n')
+    monkeypatch.chdir(tmp_path)
+    code, lines, _ = run(capsys)
+    assert code == 1 and lines[0].startswith("vendor/thing/sensor.py:")
+
+
+@pytest.mark.parametrize("value, why", [('["nope"]', "integrations path not found: nope"),
+                                        ('["empty"]', "integrations path has no manifest.json: empty")])
+def test_integrations_key_must_name_integrations(tmp_path, monkeypatch, capsys, value, why):
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "configuration.yaml").write_text("default_config:\n")
+    (tmp_path / "hass-lint.toml").write_text(f"integrations = {value}\n")
+    monkeypatch.chdir(tmp_path)
+    code, _, err = run(capsys)
+    assert code == 2 and why in err
+
+
+def test_exempt_with_a_comment_is_an_opt_out(config, capsys):
+    folder = integration(config / "custom_components" / "thing")
+    (folder / "quality_scale.yaml").write_text(
+        "rules:\n  parallel-updates:\n    status: exempt\n    comment: Entities never poll.\n  runtime-data: done\n")
+    assert run(capsys)[0] == 0
+
+
+@pytest.mark.parametrize("entry", ["  parallel-updates: exempt\n",
+                                   "  parallel-updates:\n    status: exempt\n    comment: ''\n"])
+def test_exempt_without_a_comment_suppresses_nothing(config, capsys, entry):
+    folder = integration(config / "custom_components" / "thing")
+    (folder / "quality_scale.yaml").write_text("rules:\n" + entry)
+    code, lines, _ = run(capsys)
+    assert code == 1 and sorted(x.split()[1] for x in lines) == ["H001", "Q202"]
+    assert any(x.startswith("custom_components/thing/quality_scale.yaml:2:3 H001") for x in lines)
+
+
+def test_inline_ignore_in_python(config, capsys):
+    folder = integration(config / "custom_components" / "thing")
+    (folder / "sensor.py").write_text("# hass-lint: ignore[Q202] updates are pushed, never polled\n" + NO_PU)
+    assert run(capsys)[0] == 0
+    (folder / "sensor.py").write_text('X = "# hass-lint: ignore[Q202] in a string"\n' + NO_PU)
+    code, lines, _ = run(capsys)
+    assert code == 1 and "Q202" in lines[0]
+    (folder / "sensor.py").write_text('X = f"""\n# hass-lint: ignore[Q202] in an f-string {1}\n"""\n' + NO_PU)
+    assert run(capsys)[0] == 1
+
+
+def test_q103_is_a_warning(config, capsys):
+    folder = integration(config / "custom_components" / "thing", single_config_entry=False)
+    (folder / "sensor.py").write_text("PARALLEL_UPDATES = 0\n" + NO_PU)
+    (folder / "config_flow.py").write_text(
+        "class Flow(ConfigFlow, domain='thing'):\n    async def async_step_user(self, user_input=None):\n"
+        "        return self.async_create_entry(title='x', data={})\n")
+    code, lines, err = run(capsys)
+    assert code == 0 and len(lines) == 1 and " Q103 unique-config-entry warning: " in lines[0]
+    assert "1 finding(s), 1 of them warnings" in err
+    code, lines, _ = run(capsys, ["check", "--format", "github"])
+    assert code == 0 and lines[0].startswith("::warning file=custom_components/thing/config_flow.py,line=1,")
+
+
+def test_a_module_outside_the_folder_is_not_read(config, capsys, tmp_path_factory):
+    folder = integration(config / "custom_components" / "thing")
+    outside = tmp_path_factory.mktemp("elsewhere") / "light.py"
+    outside.write_text(NO_PU)
+    (folder / "light.py").symlink_to(outside)
+    _code, lines, err = run(capsys)
+    assert [x.split()[1] for x in lines] == ["Q202"] and "sensor.py" in lines[0]
+    assert "light.py: refusing to read light.py: it resolves outside thing; not read" in err
+
+
+def test_bad_python_or_manifest_is_a_note(config, capsys):
+    folder = integration(config / "custom_components" / "thing")
+    (folder / "broken.py").write_text("def (:\n")
+    integration(config / "custom_components" / "other")
+    (config / "custom_components" / "other" / "manifest.json").write_text("{ nope")
+    code, lines, err = run(capsys)
+    assert code == 1 and [x.split()[1] for x in lines] == ["Q202"]
+    assert "broken.py: not valid Python 3 source; module not checked" in err
+    assert "other/manifest.json: not valid JSON; integration not checked" in err
+
+
+def test_q_rules_can_be_selected_and_ignored(config, capsys):
+    integration(config / "custom_components" / "thing")
+    (config / "hass-lint.toml").write_text('ignore = ["Q2"]\n')
+    assert run(capsys)[0] == 0

@@ -386,3 +386,150 @@ GAPS = [
     Case("T102", "macro", "namespace value (origin unknown)",
          macro("{% set ns = namespace(v=0) %}{% set ns.v = x %}{{ ns.v | float }}"), ""),
 ]
+
+
+# Custom integrations (0.6.0): the Integration Quality Scale rules. An integration case is a set of
+# files laid over a clean integration (harness.BASE_INTEGRATION): `### <file>` blocks, `!delete` to
+# drop one. Planted under the config folder's custom_components/ and through `integrations` in the toml.
+def py(name: str, body: str) -> str:
+    return f"### {name}\n{body}"
+
+
+INIT_HEAD = ("from homeassistant.core import HomeAssistant\n"
+             "from .const import DOMAIN\n"
+             "from .coordinator import RecallCoordinator\n\n"
+             "PLATFORMS = [\"sensor\"]\n\n\n")
+UNLOAD = ("async def async_unload_entry(hass, entry):\n"
+          "    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)\n")
+
+
+def init(setup_body: str, extra: str = "", unload: str = UNLOAD) -> str:
+    return py("__init__.py", INIT_HEAD + "async def async_setup_entry(hass: HomeAssistant, entry) -> bool:\n"
+              + setup_body + "    return True\n\n\n" + unload + extra)
+
+
+SETUP = ("    coordinator = RecallCoordinator(hass, entry)\n"
+         "    await coordinator.async_config_entry_first_refresh()\n")
+MANIFEST_YAML_ONLY = ('{"domain": "recall_int", "name": "Recall", "version": "1.0.0", "codeowners": [], '
+                      '"documentation": "https://example.invalid", "iot_class": "local_polling"}\n')
+
+
+def manifest(**extra) -> str:
+    import json
+    base = {"domain": "recall_int", "name": "Recall", "config_flow": True, "iot_class": "local_polling",
+            "version": "1.0.0", "codeowners": [], "documentation": "https://example.invalid"}
+    return py("manifest.json", json.dumps({**base, **extra}) + "\n")
+
+
+def flow(step_body: str) -> str:
+    return py("config_flow.py", "from homeassistant.config_entries import ConfigFlow\nfrom .const import DOMAIN\n\n\n"
+              "class RecallFlow(ConfigFlow, domain=DOMAIN):\n    async def async_step_user(self, user_input=None):\n"
+              + step_body + "        return self.async_create_entry(title=\"Recall\", data=user_input)\n")
+
+
+def module(name: str, body: str) -> str:
+    return py(name, "from homeassistant.core import HomeAssistant\nfrom .const import DOMAIN\n\n\n" + body)
+
+
+def platform(body: str, pu: str = "PARALLEL_UPDATES = 0\n", name: str = "sensor.py") -> str:
+    return py(name, "from homeassistant.components.sensor import SensorEntity\nfrom .entity import RecallEntity\n\n"
+              + pu + "\n\nasync def async_setup_entry(hass, entry, async_add_entities):\n" + body
+              + "    async_add_entities([])\n")
+
+
+RUNTIME_OK = SETUP + "    entry.runtime_data = coordinator\n"
+REGISTER = "    hass.services.async_register(DOMAIN, \"refresh\", lambda call: None)\n"
+
+CASES += [
+    # --- Q101 runtime-data ----------------------------------------------------------------
+    Case("Q101", "integration", "hass.data.setdefault(DOMAIN, {}) in async_setup_entry",
+         init(SETUP + "    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator\n"),
+         init(SETUP + "    entry.runtime_data = coordinator\n    hass.data.setdefault(CALENDAR_DATA, {})\n")),
+    Case("Q101", "integration", "async_setup_entry never sets runtime_data",
+         init(SETUP + "    coordinator.entry = entry\n"),
+         init(SETUP + "    config_entry = entry\n    entry.runtime_data = coordinator\n")),
+    Case("Q101", "integration", "hass.data[DOMAIN] read in a platform",
+         init(RUNTIME_OK) + platform("    coordinator = hass.data[DOMAIN][entry.entry_id]\n"),
+         init(RUNTIME_OK) + platform("    coordinator = hass.data[CALENDAR_DATA]\n")),
+    Case("Q101", "integration", "hass.data.get(DOMAIN) in a helper module",
+         init(RUNTIME_OK) + module("helpers.py", "def lookup(hass):\n    return hass.data.get(DOMAIN)\n"),
+         init(RUNTIME_OK) + module("diagnostics.py", "async def async_get_config_entry_diagnostics(hass, entry):\n"
+                                   "    return hass.data.get(DOMAIN)\n")),
+    Case("Q101", "integration", "self.hass.data[DOMAIN] in a method",
+         init(RUNTIME_OK) + module("helpers.py", "class Thing:\n    def get(self):\n        return self.hass.data[DOMAIN]\n"),
+         init(RUNTIME_OK) + module("helpers.py", "class Thing:\n    def drop(self):\n"
+                                   "        self.hass.data[DOMAIN].pop('x')\n        del self.hass.data[DOMAIN]\n")),
+    Case("Q101", "integration", "hass.data[DOMAIN] with a config flow (a YAML-only twin)",
+         init(RUNTIME_OK) + module("helpers.py", "def lookup(hass):\n    return hass.data[DOMAIN]\n"),
+         py("manifest.json", MANIFEST_YAML_ONLY) + init(SETUP)
+         + module("helpers.py", "def lookup(hass):\n    return hass.data[DOMAIN]\n")),
+    Case("Q101", "integration", "hass.data[DOMAIN] outside async_unload_entry",
+         init(RUNTIME_OK, extra="\n\ndef cleanup(hass, entry):\n    hass.data[DOMAIN][entry.entry_id] = None\n"),
+         init(RUNTIME_OK, unload="async def async_unload_entry(hass, entry):\n"
+              "    hass.data[DOMAIN][entry.entry_id] = None\n    return True\n")),
+    # --- Q102 action-setup ------------------------------------------------------------------
+    Case("Q102", "integration", "hass.services.async_register in async_setup_entry",
+         init(RUNTIME_OK + REGISTER),
+         init(RUNTIME_OK, extra="\n\nasync def async_setup(hass, config):\n" + REGISTER + "    return True\n")),
+    Case("Q102", "integration", "registration in a local helper called from async_setup_entry",
+         init(RUNTIME_OK + "    _register(hass)\n", extra="\n\ndef _register(hass):\n" + REGISTER),
+         init(RUNTIME_OK + "    _other(hass)\n", extra="\n\ndef _other(hass):\n    pass\n\n\ndef _register(hass):\n" + REGISTER)),
+    Case("Q102", "integration", "async_setup_services in async_setup_entry",
+         init(RUNTIME_OK + "    async_setup_services(hass)\n"),
+         init(RUNTIME_OK, extra="\n\nasync def async_setup(hass, config):\n    async_setup_services(hass)\n    return True\n")),
+    Case("Q102", "integration", "admin service in a platform's async_setup_entry",
+         init(RUNTIME_OK) + platform("    async_register_admin_service(hass, DOMAIN, \"x\", None)\n"),
+         init(RUNTIME_OK) + platform("    platform = async_get_current_platform()\n"
+                                     "    platform.async_register_entity_service(\"x\", {}, \"m\")\n")),
+    # --- Q103 unique-config-entry (a warning) ---------------------------------------------------
+    Case("Q103", "integration", "no duplicate check in the flow",
+         flow(""), flow("        self._async_abort_entries_match({\"host\": user_input[\"host\"]})\n")),
+    Case("Q103", "integration", "unique id set but never checked",
+         flow("        await self.async_set_unique_id(user_input[\"serial\"])\n"),
+         flow("") + manifest(single_config_entry=True)),
+    # --- Q104 test-before-setup --------------------------------------------------------------------
+    Case("Q104", "integration", "no first refresh and nothing raised",
+         init("    coordinator = RecallCoordinator(hass, entry)\n    entry.runtime_data = coordinator\n"),
+         init("    coordinator = RecallCoordinator(hass, entry)\n    entry.runtime_data = coordinator\n")
+         + module("api.py", "from homeassistant.exceptions import ConfigEntryNotReady\n\n\ndef connect():\n"
+                  "    raise ConfigEntryNotReady(\"offline\")\n")),
+    Case("Q104", "integration", "first refresh not awaited",
+         init("    coordinator = RecallCoordinator(hass, entry)\n    coordinator.async_config_entry_first_refresh()\n"
+              "    entry.runtime_data = coordinator\n"),
+         init("    session = Session(hass, entry)\n    await session.async_ensure_token_valid()\n"
+              "    entry.runtime_data = session\n")),
+    Case("Q104", "integration", "no check (a calculated twin)",
+         init("    entry.runtime_data = RecallCoordinator(hass, entry)\n"),
+         init("    entry.runtime_data = RecallCoordinator(hass, entry)\n") + manifest(iot_class="calculated")),
+    # --- Q105 common-modules -------------------------------------------------------------------------
+    Case("Q105", "integration", "DataUpdateCoordinator subclass outside coordinator.py",
+         module("helpers.py", "class Poller(DataUpdateCoordinator[dict]):\n    pass\n"),
+         py("coordinator/__init__.py", "class Poller(DataUpdateCoordinator[dict]):\n    pass\n")),
+    Case("Q105", "integration", "a coordinator through a local base",
+         module("helpers.py", "from .coordinator import RecallCoordinator\n\n\nclass Special(RecallCoordinator):\n    pass\n"),
+         module("helpers.py", "class Special(Coordinator):\n    pass\n")),
+    Case("Q105", "integration", "base entity outside entity.py",
+         platform("", name="sensor.py") + "\n\nclass Base(CoordinatorEntity[RecallCoordinator]):\n    pass\n",
+         platform("", name="sensor.py") + "\n\nclass Leaf(CoordinatorEntity[RecallCoordinator], SensorEntity):\n    pass\n"),
+    Case("Q105", "integration", "base entity from Entity (twin: a platform class imported under an alias)",
+         module("helpers.py", "from homeassistant.helpers.entity import Entity\n\n\nclass Base(Entity):\n    pass\n"),
+         module("helpers.py", "from homeassistant.components.switch import SwitchEntity as SwitchDevice\n\n\n"
+                "class Leaf(CoordinatorEntity, SwitchDevice):\n    pass\n")),
+    # --- Q201 config-entry-unloading -----------------------------------------------------------------
+    Case("Q201", "integration", "no async_unload_entry",
+         init(RUNTIME_OK, unload=""),
+         init(RUNTIME_OK, unload="").replace("async def async_setup_entry", "async def async_setup")),
+    Case("Q201", "integration", "async_unload_entry nested, not top level",
+         init(RUNTIME_OK, unload="class Holder:\n    async def async_unload_entry(self, hass, entry):\n        return True\n"),
+         init(RUNTIME_OK)),
+    # --- Q202 parallel-updates -----------------------------------------------------------------------
+    Case("Q202", "integration", "platform module with no PARALLEL_UPDATES",
+         platform("", pu=""), platform("", pu="PARALLEL_UPDATES: int = 1\n")),
+    Case("Q202", "integration", "platform package (sensor/__init__.py)",
+         py("sensor.py", "!delete\n") + platform("", pu="", name="sensor/__init__.py"),
+         platform("", pu="", name="sensor_helpers.py")),
+    Case("Q202", "integration", "platform with async_setup_platform (twin: a platform-named helper)",
+         py("update.py", "PLATFORM_SCHEMA = None\n\n\nasync def async_setup_platform(hass, config, add, info=None):\n"
+            "    add([])\n"),
+         py("update.py", "def newest(versions):\n    return max(versions)\n")),
+]

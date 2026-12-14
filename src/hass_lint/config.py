@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore", "templates", "dashboards"}
+KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore", "templates", "dashboards", "integrations"}
 # Off unless selected: K202 is a recommendation HA says it has no plans to enforce, and on
 # older configs it fires on nearly every automation (5,417 times on the Dec 2026 corpus).
 DEFAULT_OFF = {"K202"}
@@ -25,6 +25,9 @@ class Config:
     # (one with configuration.yaml) also brings its own custom_templates/ and dashboards.
     templates: list[str] = field(default_factory=list)
     dashboards: list[str] = field(default_factory=list)
+    # Custom integration folders, or custom_components folders of them (Q rules). A config folder
+    # brings its own custom_components/.
+    integrations: list[str] = field(default_factory=list)
     inventory: set[str] | None = None
     inventory_name: str = ""
     routes: dict = field(default_factory=dict)
@@ -106,7 +109,7 @@ def load(config_path: Path | None, inventory_override: Path | None) -> Config:
             if not isinstance(raw["paths"], list) or not all(isinstance(p, str) for p in raw["paths"]):
                 raise ConfigError(f"{config_path}: `paths` is a list of directories")
             cfg.paths = raw["paths"]
-        for key in ("templates", "dashboards"):
+        for key in ("templates", "dashboards", "integrations"):
             if key in raw:
                 if not isinstance(raw[key], list) or not all(isinstance(p, str) for p in raw[key]):
                     raise ConfigError(f"{config_path}: `{key}` is a list of paths")

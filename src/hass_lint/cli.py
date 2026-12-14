@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, beyond, loader
+from . import __version__, beyond, integrations, loader
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import walk
@@ -153,12 +153,15 @@ def _roots(cfg, paths):
     read from configuration.yaml through its includes and packages, plus the automation and
     script blueprints HA loads from its blueprints/ folder; any other folder is a set of
     package files, each read on its own (their includes are still resolved)."""
-    trees, roots, blueprints, config_dirs = [], [], [], []
+    trees, roots, blueprints, config_dirs, integ_dirs = [], [], [], [], []
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if not base.exists():
             raise config_mod.ConfigError(f"path not found: {p}")
         entry = _entry(base)
+        if entry is None and base.is_dir() and ((base / "manifest.json").is_file() or base.name == "custom_components"):
+            integ_dirs += integrations.folders(base)  # a custom integration, or a folder of them
+            continue
         if entry is not None:
             tree = loader.Tree(root=cfg.root, boundary=entry.parent)
             data = tree.load_file(entry)
@@ -184,7 +187,33 @@ def _roots(cfg, paths):
         for f in found:
             roots.append((tree.rel(f), tree.load_file(f)))
         trees.append(tree)
-    return trees, roots, blueprints, config_dirs
+    return trees, roots, blueprints, config_dirs, integ_dirs
+
+
+def _integrations(cfg, config_dirs, integ_dirs, model, files, notes, meta):
+    """Each custom integration: those named in `paths` or `integrations`, and each config folder's
+    custom_components/. Read into model.integrations for the Q rules."""
+    found = list(integ_dirs)
+    for p in cfg.integrations:
+        base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
+        if not base.is_dir():
+            raise config_mod.ConfigError(f"integrations path not found: {p}")
+        here = integrations.folders(base)
+        if not here:
+            raise config_mod.ConfigError(f"integrations path has no manifest.json: {p}")
+        found += here
+    for folder, _data in config_dirs:
+        if (folder / "custom_components").is_dir():
+            found += integrations.folders(folder / "custom_components")
+    tree = loader.Tree(root=cfg.root, boundary=cfg.root)
+    seen = set()
+    for folder in found:
+        if folder.resolve() in seen:
+            continue
+        seen.add(folder.resolve())
+        integ = integrations.load(folder, tree.rel, files, notes, meta, Finding)
+        if integ is not None:
+            model.integrations.append(integ)
 
 
 def _inside_scalar(pos, spans) -> bool:
@@ -218,12 +247,13 @@ def _suppressed(f: Finding, ignores) -> bool:
 
 def run(cfg, paths) -> list[Finding]:
     ignores, meta = {}, []
-    trees, loaded, blueprints, config_dirs = _roots(cfg, paths)
+    trees, loaded, blueprints, config_dirs, integ_dirs = _roots(cfg, paths)
     files, extra_notes = {}, []
     for tree in trees:
         files.update(tree.files)
     model = walk(loaded, blueprints)
     _beyond(cfg, *_extras(cfg, paths, config_dirs, extra_notes), model, files, extra_notes)
+    _integrations(cfg, config_dirs, integ_dirs, model, files, extra_notes, meta)
     for rel, (text, spans) in sorted(files.items()):
         ignores[rel] = _ignores(text, spans)
         for n, (codes, reason, _c) in ignores[rel].items():
@@ -286,13 +316,18 @@ def main(argv=None) -> int:
         print("hass-lint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
 
     for f in findings:
+        warn = f.severity == "warning"
         if args.format == "github":
-            print(f"::error file={f.file},line={f.line},col={f.col},title={f.code} {f.slug}::{_escape(f.message)}")
+            kind = "warning" if warn else "error"
+            print(f"::{kind} file={f.file},line={f.line},col={f.col},title={f.code} {f.slug}::{_escape(f.message)}")
         else:
-            print(f"{f.file}:{f.line}:{f.col} {f.code} {f.slug} {f.message}")
+            print(f"{f.file}:{f.line}:{f.col} {f.code} {f.slug} {'warning: ' if warn else ''}{f.message}")
+    errors = [f for f in findings if f.severity != "warning"]
     if findings:
-        print(f"hass-lint: {len(findings)} finding(s)", file=sys.stderr)
-    return 1 if findings else 0
+        warnings = len(findings) - len(errors)
+        print(f"hass-lint: {len(findings)} finding(s)" + (f", {warnings} of them warnings" if warnings else ""),
+              file=sys.stderr)
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

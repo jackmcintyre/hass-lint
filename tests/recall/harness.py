@@ -127,6 +127,78 @@ def _card(place: str, card: str):
     }[place]
 
 
+def _integration(place: str, overlay: str):
+    """A clean custom integration (BASE_INTEGRATION) with the case's files laid over it. The
+    overlay is `### <file>` blocks; a block whose body is `!delete` removes that file."""
+    files = dict(BASE_INTEGRATION)
+    name = None
+    for line in overlay.splitlines(keepends=True):
+        if line.startswith("### "):
+            name = line[4:].strip()
+            files[name] = ""
+        elif name is not None:
+            files[name] += line
+    files = {k: v for k, v in files.items() if v.strip() != "!delete"}
+    folder = {"custom_components": "custom_components/recall_int", "integrations_key": "integ/recall_int"}[place]
+    out = {f"{folder}/{k}": v for k, v in files.items()}
+    if place == "integrations_key":
+        out["hass-lint.toml"] = 'integrations = ["integ"]\n' + TOML
+    return out
+
+
+def _manifest(**extra) -> str:
+    return json.dumps({"domain": "recall_int", "name": "Recall", "config_flow": True, "iot_class": "local_polling",
+                       "version": "1.0.0", "codeowners": [], "documentation": "https://example.invalid", **extra})
+
+
+# Clean on every Q rule: typed runtime_data, first refresh, unload, a coordinator in coordinator.py,
+# a base entity in entity.py, PARALLEL_UPDATES on the platform, a unique-id check in the flow.
+BASE_INTEGRATION = {
+    "manifest.json": _manifest(),
+    "const.py": 'DOMAIN = "recall_int"\n',
+    "__init__.py": (
+        "from homeassistant.config_entries import ConfigEntry\n"
+        "from homeassistant.core import HomeAssistant\n"
+        "from .coordinator import RecallCoordinator\n\n"
+        "PLATFORMS = [\"sensor\"]\n"
+        "type RecallConfigEntry = ConfigEntry[RecallCoordinator]\n\n\n"
+        "async def async_setup_entry(hass: HomeAssistant, entry: RecallConfigEntry) -> bool:\n"
+        "    coordinator = RecallCoordinator(hass, entry)\n"
+        "    await coordinator.async_config_entry_first_refresh()\n"
+        "    entry.runtime_data = coordinator\n"
+        "    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)\n"
+        "    return True\n\n\n"
+        "async def async_unload_entry(hass: HomeAssistant, entry: RecallConfigEntry) -> bool:\n"
+        "    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)\n"),
+    "coordinator.py": (
+        "from homeassistant.helpers.update_coordinator import DataUpdateCoordinator\n\n\n"
+        "class RecallCoordinator(DataUpdateCoordinator[dict]):\n"
+        "    async def _async_update_data(self):\n"
+        "        return {}\n"),
+    "entity.py": (
+        "from homeassistant.helpers.update_coordinator import CoordinatorEntity\n"
+        "from .coordinator import RecallCoordinator\n\n\n"
+        "class RecallEntity(CoordinatorEntity[RecallCoordinator]):\n"
+        "    _attr_has_entity_name = True\n"),
+    "sensor.py": (
+        "from homeassistant.components.sensor import SensorEntity\n"
+        "from .entity import RecallEntity\n\n"
+        "PARALLEL_UPDATES = 0\n\n\n"
+        "async def async_setup_entry(hass, entry, async_add_entities):\n"
+        "    async_add_entities([RecallSensor(entry.runtime_data)])\n\n\n"
+        "class RecallSensor(RecallEntity, SensorEntity):\n"
+        "    pass\n"),
+    "config_flow.py": (
+        "from homeassistant.config_entries import ConfigFlow\n"
+        "from .const import DOMAIN\n\n\n"
+        "class RecallFlow(ConfigFlow, domain=DOMAIN):\n"
+        "    async def async_step_user(self, user_input=None):\n"
+        "        await self.async_set_unique_id(user_input[\"serial\"])\n"
+        "        self._abort_if_unique_id_configured()\n"
+        "        return self.async_create_entry(title=\"Recall\", data=user_input)\n"),
+}
+
+
 LOVELACE = ("default_config:\nlovelace:\n  dashboards:\n    recall-board:\n      mode: yaml\n"
             "      filename: boards/recall.yaml\n      title: Recall\n")
 
@@ -138,10 +210,11 @@ PLACEMENTS = {
     "automation": (lambda _p, body: ("automation", body), ["automation"], []),
     "template": (lambda _p, item: ("template", item), ["template"], []),
     "macro": (_macro, ["custom_templates", "subfolder", "templates_key"], []),
+    "integration": (_integration, ["custom_components", "integrations_key"], []),
     "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
                      "dashboards_key"], []),
 }
-FILE_KINDS = {"macro", "card"}  # planted as files of their own, not inside a container
+FILE_KINDS = {"macro", "card", "integration"}  # planted as files of their own, not inside a container
 STEP_PLACES = {"condition_step", "repeat_sequence", "script"}
 CONTAINERS = ["include", "inline", "package", "blueprint"]
 

@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 
 from . import deprecations as dep
+from . import integrations as integ_mod
 from .walk import Model
 
 # The docs are not versioned; they are read at the HA release the deprecation table
@@ -29,6 +30,7 @@ class Finding:
     code: str
     slug: str
     message: str
+    severity: str = "error"  # "warning": printed, but does not fail the run (Q103)
 
 
 def _ignore_hint(code: str) -> str:
@@ -616,6 +618,21 @@ def d103(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- Q1xx/Q2xx Integration Quality Scale (Bronze/Silver) -----------------------------
+# Official: each rule page at contributors.home-assistant.io/core/quality-scale/<rule>/, checked
+# as core checks its own integrations. See integrations.py.
+WARN = {"Q103"}
+
+
+def _quality(code):
+    def rule(model: Model, _config) -> list[Finding]:
+        return [Finding(f, line, col, c, integ_mod.SLUGS[c], f"{msg}. {integ_mod.cite(c)}",
+                        "warning" if c in WARN else "error")
+                for f, line, col, c, msg in integ_mod.findings(code, model.integrations)]
+    rule.__name__ = code.lower()
+    return rule
+
+
 # (code, slug, origin, function). "official" rules quote HA; "house" rules are each repo's
 # own and run only when configured. `select` and `ignore` in hass-lint.toml pick from these.
 REGISTRY = (
@@ -628,6 +645,6 @@ REGISTRY = (
     ("D101", "deprecated-trigger-behavior", "official", d101),
     ("D102", "deprecated-template-option", "official", d102),
     ("D103", "template-actions-need-trigger", "official", d103),
-)
+) + tuple((code, integ_mod.SLUGS[code], "official", _quality(code)) for code in integ_mod.RULES)
 RULES = tuple(fn for *_, fn in REGISTRY)
 CODES = tuple(code for code, *_ in REGISTRY)
