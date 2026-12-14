@@ -50,11 +50,28 @@ class Cond:
 
 
 @dataclass
+class Item:
+    """A mapping a key-shape rule reads: an automation, script, template block,
+    trigger, action step or template entity."""
+
+    kind: str  # automation, script, template, trigger, step, entity
+    node: object
+    file: str
+    line: int
+    col: int
+    domain: str = ""  # for a template entity: sensor, weather, light ...
+
+
+@dataclass
 class Model:
     refs: list[Ref] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
     conds: list[Cond] = field(default_factory=list)
     declared: set[str] = field(default_factory=set)
+    items: list[Item] = field(default_factory=list)
+
+    def of(self, kind):
+        return [i for i in self.items if i.kind == kind]
 
 
 # Top-level keys whose children are named helpers: `<domain>.<key>`.
@@ -121,6 +138,10 @@ class _Walker:
                 if ENTITY_ID.match(part):
                     self.m.refs.append(Ref(part.lower(), self.path, line, col, where, raw=part))
 
+    def item(self, kind, node, domain=""):
+        line, col = self._pos(node, (0, 0))
+        self.m.items.append(Item(kind, node, self.path, line, col, domain))
+
     def _target(self, node, where, fallback):
         target = node.get("target")
         if isinstance(target, dict) and "entity_id" in target:
@@ -134,6 +155,7 @@ class _Walker:
                 continue
             kind = trig.get("trigger", trig.get("platform"))
             fb = self._pos(trig, (0, 0))
+            self.item("trigger", trig)
             if "entity_id" in trig:  # state, numeric_state, zone, calendar ...
                 self.ids(trig["entity_id"], "trigger", fb)
             self._target(trig, "trigger", fb)  # purpose-specific triggers (select.selection_changed ...)
@@ -172,6 +194,7 @@ class _Walker:
             if not isinstance(step, dict):
                 continue
             fb = self._pos(step, (0, 0))
+            self.item("step", step)
             for key in ("action", "service"):
                 name = step.get(key)
                 if isinstance(name, str) and _is_literal(name):
@@ -220,25 +243,35 @@ class _Walker:
     def automation(self, auto):
         if not isinstance(auto, dict):
             return
-        self.triggers(auto.get("triggers", auto.get("trigger")))
-        self.conditions(auto.get("conditions", auto.get("condition")))
-        self.actions(auto.get("actions", auto.get("action")))
+        self.item("automation", auto)
+        for key in ("triggers", "trigger"):  # HA refuses both; walk both so nothing is missed
+            self.triggers(auto.get(key))
+        for key in ("conditions", "condition"):
+            self.conditions(auto.get(key))
+        for key in ("actions", "action"):
+            self.actions(auto.get(key))
 
     def script(self, body):
         if isinstance(body, dict):
+            self.item("script", body)
             self.actions(body.get("sequence"))
 
     def template_block(self, block):
         if not isinstance(block, dict):
             return
-        self.triggers(block.get("triggers", block.get("trigger")))
-        self.conditions(block.get("conditions", block.get("condition")))
-        self.actions(block.get("actions", block.get("action")))
+        self.item("template", block)
+        for key in ("triggers", "trigger"):
+            self.triggers(block.get(key))
+        for key in ("conditions", "condition"):
+            self.conditions(block.get(key))
+        for key in ("actions", "action"):
+            self.actions(block.get(key))
         for domain, items in block.items():
             if domain in ("trigger", "triggers", "condition", "conditions", "action", "actions", "variables", "unique_id"):
                 continue
             for item in _as_list(items):
                 if isinstance(item, dict):
+                    self.item("entity", item, domain)
                     self.declare_entity(domain, item)
                     for value in item.values():  # turn_on, set_temperature ... are action lists
                         if isinstance(value, list) and any(isinstance(x, dict) for x in value):
@@ -314,4 +347,4 @@ def walk(files) -> Model:
     return model
 
 
-__all__ = ["Call", "Cond", "LDict", "LList", "Model", "Ref", "slugify", "walk"]
+__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "slugify", "walk"]

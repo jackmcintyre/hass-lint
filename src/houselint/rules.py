@@ -1,4 +1,4 @@
-"""The slice-1 rules. Each is a function over the walk that returns findings.
+"""The rules. Each is a function over the walk that returns findings.
 
 Messages are written as the fix, so an agent can act on one line with no human.
 Each rule cites the official Home Assistant source it rests on first. The
@@ -13,7 +13,12 @@ import fnmatch
 import re
 from dataclasses import dataclass
 
+from . import deprecations as dep
 from .walk import Model
+
+# The docs are not versioned; they are read at the HA release the deprecation table
+# was generated from (tools/gen_deprecations.py).
+HA_DOCS = "HA " + ".".join(dep.CORE_VERSION.split(".")[:2]) + " docs"
 
 
 @dataclass(frozen=True)
@@ -42,7 +47,7 @@ def _ignore_hint(code: str) -> str:
 # with decimals.
 
 _T101_SOURCE = (
-    ". HA's docs: \"Use it when no other condition can check what you need\" (Template condition) and "
+    f". {HA_DOCS}: \"Use it when no other condition can check what you need\" (Template condition) and "
     "\"If plain YAML can do the job, use that instead\" (YAML style guide)"
 )
 
@@ -126,7 +131,7 @@ def a201(model: Model, config) -> list[Finding]:
                 msg = (
                     f"call `{via}` instead of `{call.name}` (route `{pattern}` in {config.name}). "
                     f"If this file must call it directly, add it to that route's allow list, "
-                    f"or add {_ignore_hint('A201')}"
+                    f"or add {_ignore_hint('A201')}. This is your repo's rule, not HA guidance"
                 )
                 out.append(Finding(call.file, call.line, call.col, "A201", "route-via-script", msg))
                 break
@@ -155,10 +160,162 @@ def r301(model: Model, config) -> list[Finding]:
         msg = (
             f"{written} in this {ref.where} is not in the entity inventory ({config.inventory_name}) "
             f"and no package here declares it; correct the id or declare the entity.{hint} "
-            f"Only literal ids are checked, not ids inside templates"
+            f"Only literal ids are checked, not ids inside templates. HA {dep.CORE_VERSION} only logs a "
+            f"warning at runtime for an unknown target"
         )
         out.append(Finding(ref.file, ref.line, ref.col, "R301", "unknown-entity", msg))
     return out
 
 
-RULES = (t101, a201, r301)
+# --- K201 mixed-keys, K202 legacy-keys ----------------------------------------------
+# Official: HA docs, Automation YAML, "Older YAML syntax": "`service:` in an action is now
+# `action:`" (2024.8), "`platform:` in a trigger is now `trigger:`" and the top-level keys are
+# now plural (2024.10); "Use either the old key or the new key, not both in the same place."
+# Core: cv.renamed in automation/config.py and template/config.py, and the renamed-key
+# check in helpers/config_validation.py, which refuse both keys together.
+
+_OLDER_SYNTAX = f"{HA_DOCS}, Automation YAML, Older YAML syntax"
+_BLOCK_KEYS = (("trigger", "triggers"), ("condition", "conditions"), ("action", "actions"))
+_KEY_SHAPES = {
+    "automation": _BLOCK_KEYS,
+    "template": _BLOCK_KEYS,
+    "trigger": (("platform", "trigger"),),
+    "step": (("service", "action"),),
+}
+_RENAMED_IN = {"service": "2024.8", "platform": "2024.10", "trigger": "2024.10", "condition": "2024.10", "action": "2024.10"}
+
+
+def _key_pos(item, key):
+    lines = getattr(item.node, "key_lines", {})
+    return lines.get(key, item.line), item.col
+
+
+def k201(model: Model, _config) -> list[Finding]:
+    out = []
+    for item in model.items:
+        for old, new in _KEY_SHAPES.get(item.kind, ()):
+            if old in item.node and new in item.node:
+                if old in ("platform", "service"):
+                    fix = (
+                        f"keep the key with the value you want and remove the other; for both, "
+                        f"add a separate {'trigger' if old == 'platform' else 'action'}"
+                    )
+                else:
+                    fix = f"move the items under `{old}:` into `{new}:` and remove `{old}:`"
+                line, col = _key_pos(item, old)
+                msg = (
+                    f"`{old}:` and `{new}:` are both here, so Home Assistant will not set this up "
+                    f"(\"Cannot specify both '{old}' and '{new}'\"); {fix}. {_OLDER_SYNTAX}: "
+                    f"\"Use either the old key or the new key, not both in the same place\""
+                )
+                out.append(Finding(item.file, line, col, "K201", "mixed-keys", msg))
+    return out
+
+
+def k202(model: Model, _config) -> list[Finding]:
+    out = []
+    for item in model.items:
+        for old, new in _KEY_SHAPES.get(item.kind, ()):
+            if old in item.node and new not in item.node:
+                if item.kind in ("automation", "template") and not isinstance(item.node.get(old), (list, dict)):
+                    continue  # `action: notify.x` at block level is not the action list
+                where = {"step": "an action", "trigger": "a trigger"}.get(item.kind, f"an {item.kind} block")
+                line, col = _key_pos(item, old)
+                msg = (
+                    f"use `{new}:` instead of `{old}:`. HA still accepts `{old}:` and its editor rewrites "
+                    f"it on save; {_OLDER_SYNTAX}: \"`{old}:` in {where} is now `{new}:`\" "
+                    f"(renamed in HA {_RENAMED_IN[old]}). Switch this rule off with `ignore = [\"K202\"]` "
+                    f"in houselint.toml if you keep the old keys on purpose"
+                )
+                out.append(Finding(item.file, line, col, "K202", "legacy-keys", msg))
+    return out
+
+
+# --- D1xx deprecated-with-deadline -----------------------------------------------------
+# Official: what HA core raises as a repair, with the version that removes it. The table
+# is generated from core (src/houselint/deprecations.py), never typed by hand.
+
+
+def _deadline(breaks) -> str:
+    return f"it stops working in HA {breaks}" if breaks else "HA has set no removal version"
+
+
+def d101(model: Model, _config) -> list[Finding]:
+    tb = dep.TRIGGER_BEHAVIOR
+    out = []
+    for item in model.of("trigger"):
+        options = item.node.get("options")
+        if not isinstance(options, dict):
+            continue
+        value = options.get("behavior")
+        if isinstance(value, str) and value in tb["renames"]:
+            line = getattr(options, "key_lines", {}).get("behavior", item.line)
+            msg = (
+                f"trigger `behavior: {value}` is renamed `behavior: {tb['renames'][value]}`; change it. "
+                f"HA {dep.CORE_VERSION} raises the repair \"{tb['repair']}\" and {_deadline(tb['breaks'])} "
+                f"({tb['ref']})"
+            )
+            out.append(Finding(item.file, line, item.col, "D101", "deprecated-trigger-behavior", msg))
+    return out
+
+
+def d102(model: Model, _config) -> list[Finding]:
+    by_domain = {}
+    for opt in dep.TEMPLATE_OPTIONS:
+        by_domain.setdefault(opt["domain"], []).append(opt)
+    out = []
+    for item in model.of("entity"):
+        for opt in by_domain.get(item.domain, ()):
+            holder = item.node.get(opt["parent"]) if opt["parent"] else item.node
+            if not isinstance(holder, dict):
+                continue
+            for old, new in opt["renames"].items():
+                if old not in holder:
+                    continue
+                line = getattr(holder, "key_lines", {}).get(old, item.line)
+                if opt["parent"]:
+                    fix = f"move `{old}` out of `{opt['parent']}:` to the entity's own `{new}:` option"
+                else:
+                    fix = f"rename `{old}:` to `{new}:`"
+                    if "mireds" in opt["repair"]:
+                        fix += " and give the value in kelvin, not mireds"
+                msg = (
+                    f"{fix}. HA {dep.CORE_VERSION} raises the repair \"{opt['repair']}\" and "
+                    f"{_deadline(opt['breaks'])} ({opt['ref']})"
+                )
+                out.append(Finding(item.file, line, item.col, "D102", "deprecated-template-option", msg))
+    return out
+
+
+def d103(model: Model, _config) -> list[Finding]:
+    ta = dep.TEMPLATE_ACTIONS_WITHOUT_TRIGGER
+    out = []
+    for item in model.of("template"):
+        has_actions = any(k in item.node for k in ("actions", "action"))
+        has_trigger = any(k in item.node for k in ("triggers", "trigger"))
+        if has_actions and not has_trigger:
+            key = "actions" if "actions" in item.node else "action"
+            line, col = _key_pos(item, key)
+            msg = (
+                f"`{key}:` in a template block only runs with a trigger; add `triggers:` to this block, or move "
+                f"the actions to an automation. HA {dep.CORE_VERSION} reports it as invalid and raises the repair "
+                f"\"{ta['repair']}\"; {_deadline(ta['breaks'])} ({ta['ref']})"
+            )
+            out.append(Finding(item.file, line, col, "D103", "template-actions-need-trigger", msg))
+    return out
+
+
+# (code, slug, origin, function). "official" rules quote HA; "house" rules are each repo's
+# own and run only when configured. `select` and `ignore` in houselint.toml pick from these.
+REGISTRY = (
+    ("T101", "native-first-condition", "official", t101),
+    ("A201", "route-via-script", "house", a201),
+    ("R301", "unknown-entity", "official", r301),
+    ("K201", "mixed-keys", "official", k201),
+    ("K202", "legacy-keys", "official", k202),
+    ("D101", "deprecated-trigger-behavior", "official", d101),
+    ("D102", "deprecated-template-option", "official", d102),
+    ("D103", "template-actions-need-trigger", "official", d103),
+)
+RULES = tuple(fn for *_, fn in REGISTRY)
+CODES = tuple(code for code, *_ in REGISTRY)

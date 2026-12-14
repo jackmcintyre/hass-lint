@@ -13,11 +13,11 @@ from pathlib import Path
 
 from . import __version__, loader
 from . import config as config_mod
-from .rules import RULES, Finding
+from .rules import CODES, REGISTRY, Finding
 from .walk import walk
 
 IGNORE = re.compile(r"#\s*houselint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*)$")
-RULE_CODES = {"T101", "A201", "R301"}
+RULE_CODES = set(CODES)
 
 
 ENTRY = "configuration.yaml"
@@ -125,7 +125,7 @@ def run(cfg, paths) -> list[Finding]:
                     )
                 )
     model = walk(loaded)
-    findings = [f for rule in RULES for f in rule(model, cfg)]
+    findings = [f for code, _slug, _origin, rule in REGISTRY if cfg.enabled(code) for f in rule(model, cfg)]
     findings = [f for f in findings if not _suppressed(f, ignores.get(f.file, {}))] + meta
     notes = [n for tree in trees for n in tree.notes]
     return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code)), notes

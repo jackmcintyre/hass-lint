@@ -4,13 +4,14 @@ Guardrails for AI-built Home Assistant config.
 
 houselint is a static linter for Home Assistant YAML packages. It runs before a merge, in CI or in an agent's loop, and every finding is one line whose message is the fix. It sits between Home Assistant's `check_config`, which checks schema only, and Spook, which finds the same class of problem at runtime, after the change is live.
 
-**Status: experimental (0.1).** Three rules, package directories only. It is largely AI-built, and its first user is one AI-built house. Not affiliated with Home Assistant or the Open Home Foundation.
+**Status: experimental (0.2).** Rules from Home Assistant's own docs and core, plus your repo's own. It is largely AI-built, and its first user is one AI-built house. Not affiliated with Home Assistant or the Open Home Foundation.
 
 ## Install and run
 
 ```bash
 pip install git+https://github.com/jackmcintyre/houselint@v0.1.2
-houselint check            # reads ./houselint.toml
+houselint check            # reads ./houselint.toml, or ./configuration.yaml
+houselint check config/    # a config folder: read from its configuration.yaml
 houselint check packages/ --inventory entities.txt --format github
 ```
 
@@ -18,11 +19,20 @@ Exit 0 means clean, 1 means findings, 2 means a usage, config or read error (alw
 
 ## Rules
 
-| Code | Slug | Flags |
-|---|---|---|
-| T101 | native-first-condition | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). `>=` and `<=` are left alone: `numeric_state` excludes the limit, and HA's docs recommend a template for that case. |
-| A201 | route-via-script | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
-| R301 | unknown-entity | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. |
+Official rules quote the Home Assistant doc or core repair they rest on, and the HA version. House rules are your repo's own and run only when you configure them.
+
+| Code | Slug | Source | Flags |
+|---|---|---|---|
+| T101 | native-first-condition | official | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). `>=` and `<=` are left alone: `numeric_state` excludes the limit, and HA's docs recommend a template for that case. |
+| A201 | route-via-script | house | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
+| R301 | unknown-entity | official | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. Needs an inventory. |
+| K201 | mixed-keys | official | An old key and its new name in the same place: `trigger:` and `triggers:`, `platform:` and `trigger:` in one trigger, `service:` and `action:` in one action. HA refuses to set these up. |
+| K202 | legacy-keys | official | `service:` in an action, `platform:` in a trigger, and singular `trigger:`/`condition:`/`action:` lists. HA still accepts them and recommends the new names; `ignore = ["K202"]` if you keep them on purpose. |
+| D101 | deprecated-trigger-behavior | official | Trigger `behavior: any` or `last`, renamed `each` and `all`, with the HA version that removes them. |
+| D102 | deprecated-template-option | official | Template entity options HA has replaced (`attributes:` keys with their own option, weather `*_template`, light options in mireds), with the removal version. |
+| D103 | template-actions-need-trigger | official | A `template:` block with `actions:` and no `triggers:`, which HA reports as invalid. |
+
+The D rules come from a table generated from Home Assistant core (`src/houselint/deprecations.py`, by `tools/gen_deprecations.py`), so each new HA release updates it rather than a person.
 
 Sources, official first:
 
@@ -35,8 +45,9 @@ Several rule ideas also come from the community [`home-assistant-best-practices`
 ## Config: `houselint.toml`
 
 ```toml
-paths = ["packages"]          # package directories, relative to this file
+paths = ["packages"]          # package directories or a config folder, relative to this file
 inventory = "entities.txt"    # optional; R301 runs only with one (--inventory overrides)
+ignore = ["K202"]             # optional, ruff-style codes or prefixes; `select` picks the rules to run (default: all)
 
 [routes."notify.mobile_app_*"]
 via = "script.notify_everyone"
@@ -65,7 +76,9 @@ The reason is required. An ignore without one is itself a finding (`H001 ignore-
 
 ## What it reads
 
-The package directories named in the config. `!secret`, `!input` and `!env_var` are treated as placeholders. Any file named like `*secrets*.yaml` is skipped unread, wherever it sits, and a parse error reports the file and line but never quotes the line. `!include` tags are not supported yet: houselint stops with exit 2 rather than guess.
+A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml`, through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked. `!include /config/...` is read as the config folder, as in HA OS and the HA container. Any other folder is read as package files.
+
+`!secret`, `!input` and `!env_var` are treated as placeholders. Any file named like `*secrets*.yaml` is skipped unread, wherever it sits or whatever includes it. An include that points outside the config folder, at a file that is not YAML (a JSON credentials file, say), or at a file not in the checkout is not read either: it is a note on stderr, not an error. A parse error reports the file and line but never quotes the line.
 
 ## Development
 

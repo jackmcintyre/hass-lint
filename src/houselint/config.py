@@ -1,4 +1,4 @@
-"""houselint.toml: three keys in slice 1 (paths, inventory, routes)."""
+"""houselint.toml: paths, inventory, routes, and select/ignore to switch rules on or off."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KNOWN_KEYS = {"paths", "inventory", "routes"}
+KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore"}
 
 
 class ConfigError(Exception):
@@ -21,6 +21,14 @@ class Config:
     inventory: set[str] | None = None
     inventory_name: str = ""
     routes: dict = field(default_factory=dict)
+    select: list[str] = field(default_factory=lambda: ["ALL"])
+    ignore: list[str] = field(default_factory=list)
+
+    def enabled(self, code: str) -> bool:
+        """Ruff-style: a code runs when a `select` entry is a prefix of it (or ALL) and no
+        `ignore` entry is."""
+        chosen = any(s == "ALL" or code.startswith(s) for s in self.select)
+        return chosen and not any(code.startswith(i) for i in self.ignore)
 
 
 def read_inventory(path: Path) -> set[str]:
@@ -56,6 +64,17 @@ def _routes(raw) -> dict:
     return out
 
 
+def _codes(value, key, where) -> list[str]:
+    from .rules import CODES  # noqa: PLC0415 - rules imports nothing from here
+
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigError(f'{where}: `{key}` is a list of rule codes or prefixes, such as ["K202"] or ["D"]')
+    for v in value:
+        if v != "ALL" and not any(c.startswith(v) for c in CODES):
+            raise ConfigError(f"{where}: `{key}` names no rule: {v} (rules: {', '.join(CODES)})")
+    return value
+
+
 def load(config_path: Path | None, inventory_override: Path | None) -> Config:
     if config_path is None:
         default = Path("houselint.toml")
@@ -78,6 +97,9 @@ def load(config_path: Path | None, inventory_override: Path | None) -> Config:
                 raise ConfigError(f"{config_path}: `paths` is a list of directories")
             cfg.paths = raw["paths"]
         cfg.routes = _routes(raw.get("routes", {}))
+        for key in ("select", "ignore"):
+            if key in raw:
+                cfg.__dict__[key] = _codes(raw[key], key, config_path)
         if "inventory" in raw and inventory_override is None:
             inventory_override = cfg.root / raw["inventory"]
     if inventory_override is not None:

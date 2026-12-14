@@ -192,8 +192,9 @@ def test_a201_flags_direct_call_under_either_key(repo, capsys, key):
     )
     code, lines, _ = run(capsys)
     assert code == 1
-    assert lines[0].startswith("packages/a.yaml:7:")
-    assert "A201 route-via-script call `script.notify_everyone` instead of `notify.mobile_app_phone`" in lines[0]
+    a201 = [line for line in lines if " A201 " in line]  # `service:` also draws K202
+    assert len(a201) == 1 and a201[0].startswith("packages/a.yaml:7:")
+    assert "A201 route-via-script call `script.notify_everyone` instead of `notify.mobile_app_phone`" in a201[0]
 
 
 def test_a201_allows_the_route_file_and_other_services(repo, capsys):
@@ -434,7 +435,7 @@ def test_unexpected_error_is_exit_2_without_traceback(repo, capsys, monkeypatch)
 def test_a201_folds_case(repo, capsys):
     repo("a.yaml", "script:\n  s:\n    sequence:\n      - service: notify.MOBILE_APP_Phone\n")
     code, lines, _ = run(capsys)
-    assert code == 1 and "A201" in lines[0]
+    assert code == 1 and any(" A201 " in line for line in lines)
 
 
 def test_r301_folds_case(repo, capsys):
