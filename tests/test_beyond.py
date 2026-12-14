@@ -159,3 +159,15 @@ def test_non_utf8_macro_file_is_a_note(config, capsys):
     (config / "custom_templates" / "bad.jinja").write_bytes(b"{{ \xff }}")
     code, _lines, err = run(capsys)
     assert code == 0 and "bad.jinja: is not UTF-8 text; macro file not checked" in err
+
+
+@pytest.mark.parametrize("target", ["secrets.yaml", ".storage/auth", "../outside.json"])
+def test_a_symlinked_dashboard_is_checked_on_its_real_path(config, capsys, target):
+    # Reviewer B9: .storage/lovelace as a symlink to secrets.yaml used to be read.
+    (config / "secrets.yaml").write_text("pw: hunter2\n")
+    (config / ".storage").mkdir()
+    (config / ".storage" / "auth").write_text("{}")
+    (config.parent / "outside.json").write_text("{}")
+    (config / ".storage" / "lovelace").symlink_to(config / target)
+    code, lines, err = run(capsys)
+    assert code == 2 and lines == [] and "refusing to read" in err and "hunter2" not in err
