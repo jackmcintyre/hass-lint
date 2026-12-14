@@ -49,7 +49,7 @@ def _ignore_hint(code: str) -> str:
 
 _T101_SOURCE = (
     f". {HA_DOCS}: \"Use it when no other condition can check what you need\" (Template condition) and "
-    "\"If plain YAML can do the job, use that instead\" (YAML style guide)"
+    "\"If plain YAML can do the job, use that instead\" (YAML style guide for HA's documentation examples)"
 )
 
 _Q = r"""(['"])"""

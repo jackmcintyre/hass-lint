@@ -2,7 +2,7 @@
 
 **Home Assistant's documented guidance, checked before merge.**
 
-hass-lint reads your Home Assistant YAML the way Home Assistant does and flags what HA's own docs and core say to change: a template where a native condition does the job, keys HA has renamed or will stop accepting, two names for one key, an entity that doesn't exist. Each finding is one line that names the file, the line and the fix, and quotes the HA source it rests on with the HA version.
+hass-lint reads your Home Assistant YAML the way Home Assistant does and flags what HA's own docs and core say to change: a template where a native condition does the job, keys HA has renamed or will stop accepting, two names for one key, an entity that doesn't exist. Each finding is one line that names the file, the line and the fix. Official rules quote the Home Assistant doc or core repair they rest on, with the HA version; the unknown-entity rule cites the HA core version it reflects. House rules, such as script routes (A201), are your repo's own policy and say so, and H001/H002 are housekeeping about opt-out comments.
 
 It runs where changes are reviewed: in a pre-commit hook, in CI, or in an AI agent's edit loop, before a bad change reaches a running house. It fills the gap between HA's `check_config`, which checks the schema, and [Spook](https://github.com/frenck/spook), which reports problems at runtime, after the change is live.
 
@@ -21,7 +21,7 @@ hass-lint check
 ```text
 hass-lint: no inventory given, so R301 unknown-entity did not run
 hass-lint: 1 finding(s)
-automations.yaml:6:7 T101 native-first-condition this template only checks one entity's state; use `condition: state`, `entity_id: binary_sensor.porch_motion`, `state: "on"` instead. If binary_sensor.porch_motion is missing, the native step logs a WARNING and counts as false; the template logs nothing. If it must stay a template, add `# hass-lint: ignore[T101] <reason>` on the line above. HA 2026.12 docs: "Use it when no other condition can check what you need" (Template condition) and "If plain YAML can do the job, use that instead" (YAML style guide)
+automations.yaml:6:7 T101 native-first-condition this template only checks one entity's state; use `condition: state`, `entity_id: binary_sensor.porch_motion`, `state: "on"` instead. If binary_sensor.porch_motion is missing, the native step logs a WARNING and counts as false; the template logs nothing. If it must stay a template, add `# hass-lint: ignore[T101] <reason>` on the line above. HA 2026.12 docs: "Use it when no other condition can check what you need" (Template condition) and "If plain YAML can do the job, use that instead" (YAML style guide for HA's documentation examples)
 ```
 
 The PyPI package and the command are both `hass-lint`. It needs Python 3.12 or later and reads files only: it never connects to Home Assistant.
@@ -45,15 +45,15 @@ The hook runs when a commit touches YAML, and checks the whole config rather tha
 hass-lint check --format github
 ```
 
-`--format github` prints each finding as a GitHub Actions annotation on the changed line.
+`--format github` prints each finding as a GitHub Actions annotation on the finding's file and line.
 
 ## Rules
 
-**Official** rules rest on Home Assistant's docs or core, and each message quotes that source with the HA version. **House** rules are your repo's own policy and run only when you configure them. **Community** rules come from community guidance; there are none yet. A rule's ideas may also come from the community [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT), credited in the source.
+**Official** rules rest on Home Assistant's docs or core. Their messages quote that source with the HA version, except R301, which cites the core behaviour and its version. **House** rules are your repo's own policy and run only when you configure them. **Community** rules come from community guidance; there are none yet. A rule's ideas may also come from the community [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT), credited in the source.
 
 | Code | Name | Origin | Runs | Flags | Source |
 |---|---|---|---|---|---|
-| T101 | native-first-condition | official | by default | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native form and says where the two behave differently. Left alone: `>=` and `<=`, `\|int`, and conditions inside `repeat`, where the native form would change behaviour. | [Template condition](https://www.home-assistant.io/conditions/template/): "Use it when no other condition can check what you need"; [YAML style guide](https://contributors.home-assistant.io/writing/reference/yaml/): "If plain YAML can do the job, use that instead" |
+| T101 | native-first-condition | official | by default | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native form and says where the two behave differently. Left alone: `>=` and `<=`, `\|int`, and conditions inside `repeat`, where the native form would change behaviour. | [Template condition](https://www.home-assistant.io/conditions/template/): "Use it when no other condition can check what you need"; [YAML style guide](https://contributors.home-assistant.io/writing/reference/yaml/): "If plain YAML can do the job, use that instead" (a style guide for HA's documentation examples) |
 | R301 | unknown-entity | official | with an inventory | A literal entity id in a trigger, condition or action target that is neither in your entity inventory nor declared by the config. Ids inside templates are not checked. | HA core logs a warning at runtime when an action targets an unknown entity (`homeassistant/helpers/target.py`); Spook reports the same at runtime |
 | K201 | mixed-keys | official | by default | An old key and its new name in the same place: `trigger:` with `triggers:`, `platform:` with `trigger:` in one trigger, `service:` with `action:` in one action. HA refuses to set these up. | HA's validation error "Cannot specify both '…' and '…'"; [Automation YAML, older YAML syntax](https://www.home-assistant.io/docs/automation/yaml/) |
 | K202 | legacy-keys | official | when selected | `service:` in an action, `platform:` in a trigger, and singular top-level `trigger:`/`condition:`/`action:`. HA still accepts these and recommends the new names, so this is a style rule. On an older config it fires on nearly every automation, so it is off by default. | [Automation YAML, older YAML syntax](https://www.home-assistant.io/docs/automation/yaml/), quoted verbatim; template blocks: `homeassistant/components/template/config.py` |

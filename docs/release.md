@@ -12,12 +12,24 @@ the existing `house-lint`.)
 
 ## One-time setup (the repo owner, before the first release)
 
-0. **Rename the GitHub repo** from `houselint` to `hass-lint` (*Settings → General → Repository
-   name*; needs admin). GitHub redirects the old URL, so existing pins keep working. Do this
-   before step 1: the publisher below names the repo, and PyPI matches it on every upload.
+Do these in order. Each step depends on the one before it.
 
-1. **On pypi.org**, sign in, open *Your account → Publishing*, and under *Add a new pending
-   publisher* choose *GitHub* and enter:
+0. **Create the new repo empty, then its `pypi` environment.** hass-lint is published from a fresh
+   repo, `jackmcintyre/hass-lint`, filled from the scrubbed history. The old private repo is
+   archived, not rewritten in place: GitHub keeps old commits reachable by SHA, so a force-push
+   would not remove them. Create `jackmcintyre/hass-lint` with no README, licence or other files.
+   Then, before anything is pushed to it, add the environment: *Settings → Environments → New
+   environment*, named `pypi`, with yourself as a *Required reviewer*. If a workflow names an
+   environment that does not exist, GitHub creates it with no protection, so it has to exist first.
+
+1. **Push the scrubbed history** to the new repo, in one push of every branch and tag (the
+   `--push-to` option of the scrub script). GitHub creates no tag events when more than three tags
+   are pushed at once ([docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)),
+   so the old release tags do not start release runs. If one does start, it stops at the
+   environment for your approval: reject it.
+
+2. **Add the trusted publisher on pypi.org.** Sign in, open *Your account → Publishing*, and under
+   *Add a new pending publisher* choose *GitHub* and enter:
 
    | Field | Value |
    |---|---|
@@ -29,15 +41,13 @@ the existing `house-lint`.)
 
    A pending publisher creates the project on its first upload
    ([docs](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)). If PyPI
-   refuses the project name at this step, nothing has been published; pick another name, change
-   `name` in `pyproject.toml` and the `url` in `release.yml`, and repeat.
+   refuses the project name here, nothing has been published.
 
-2. **On GitHub**, in the repo's *Settings → Environments*, create an environment named `pypi`
-   and add yourself as a *Required reviewer*. Every upload then waits for your approval. PyPI
-   recommends the environment; the reviewer rule is what makes a release a deliberate act.
-
-3. **Make the repo public.** The publish job does not run while the repo is private, so a tag
-   pushed before launch builds and tests but uploads nothing.
+3. **Make the first release from a fresh tag.** The publish job is skipped while a repo is
+   private, and a skipped run cannot later be re-run into a publish. The old release tags arrive
+   with the history and are not a release of the public repo. So the first publish needs a new
+   version tag, pushed after the repo is public and steps 0 to 2 are done. Follow *Each release*
+   below.
 
 ## Each release
 
