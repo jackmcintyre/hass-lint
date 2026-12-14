@@ -11,12 +11,12 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, loader
+from . import __version__, beyond, loader
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import walk
 
-IGNORE = re.compile(r"#\s*hass-lint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*)$")
+IGNORE = re.compile(r"#\s*hass-lint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*?)\s*(?:#\})?\s*$")  # `{# ... #}` in a macro file
 RULE_CODES = set(CODES)
 
 
@@ -32,12 +32,82 @@ def _entry(base: Path) -> Path | None:
     return None
 
 
+def _extras(cfg, paths, config_dirs):
+    """(macro files, dashboard files): from `templates` and `dashboards` in the config, plus each
+    config folder's custom_templates/, its storage-mode dashboards (.storage/lovelace and
+    .storage/lovelace.*), ui-lovelace.yaml, and the files named under `lovelace: dashboards:`."""
+    def resolve(p):
+        return (cfg.root / p) if not Path(p).is_absolute() else Path(p)
+
+    macros, dashboards = [], []
+    for p in cfg.templates:
+        base = resolve(p)
+        if not base.exists():
+            raise config_mod.ConfigError(f"templates path not found: {p}")
+        macros += [base] if base.is_file() else beyond.macro_files(base)
+    for p in cfg.dashboards:
+        base = resolve(p)
+        if not base.exists():
+            raise config_mod.ConfigError(f"dashboards path not found: {p}")
+        if base.is_file():
+            dashboards.append(base)
+        else:
+            dashboards += sorted(x for x in base.rglob("*") if x.is_file()
+                                 and (x.suffix in (".yaml", ".yml") or beyond.is_storage_dashboard(x)))
+    for folder, data in config_dirs:
+        macros += beyond.macro_files(folder / "custom_templates")
+        storage = folder / ".storage"
+        if storage.is_dir():
+            dashboards += sorted(x for x in storage.iterdir() if x.is_file() and beyond.is_storage_dashboard(x))
+        if (folder / "ui-lovelace.yaml").is_file():
+            dashboards.append(folder / "ui-lovelace.yaml")
+        lovelace = data.get("lovelace") if isinstance(data, dict) else None
+        named = lovelace.get("dashboards") if isinstance(lovelace, dict) else None
+        if isinstance(named, dict):
+            for board in named.values():
+                name = board.get("filename") if isinstance(board, dict) else None
+                if isinstance(name, str) and (folder / name).is_file():
+                    dashboards.append(folder / name)
+    dashboards = [d for d in dashboards if not loader.is_secrets_file(d)]
+    return list(dict.fromkeys(m.resolve() for m in macros)), list(dict.fromkeys(d.resolve() for d in dashboards))
+
+
+def _beyond(cfg, macros, dashboards, model, files, notes):
+    """Read macro files and dashboards into the model: their entity ids join model.refs and
+    the conversions without a default go to model.conversions (T102)."""
+    tree = loader.Tree(root=cfg.root, boundary=cfg.root)
+    for f in macros:
+        rel = tree.rel(f)
+        if f.stat().st_size > beyond.MAX_MACRO_BYTES:
+            notes.append(f"{rel}: over 5 MiB, so HA skips it; not checked")
+            continue
+        try:
+            text = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise loader.LoadError(f"{rel}: is not UTF-8 text") from None
+        files[rel] = (text, [])
+        refs, conversions = beyond.scan_jinja(text, rel)
+        model.refs += refs
+        model.conversions += conversions
+
+    def pos(node, fallback):
+        if isinstance(node, loader.Node) and node.line:
+            return node.file or fallback[0], node.line, node.col
+        return fallback
+
+    for f in dashboards:
+        data = tree.load_file(f)  # JSON is YAML, so storage dashboards parse here too, with lines
+        model.refs += beyond.dashboard_refs(data, tree.rel(f), pos)
+    files.update(tree.files)
+    notes += tree.notes
+
+
 def _roots(cfg, paths):
     """(trees, [(file, data)], [(file, kind, data)]): what the walk visits. A config folder is
     read from configuration.yaml through its includes and packages, plus the automation and
     script blueprints HA loads from its blueprints/ folder; any other folder is a set of
     package files, each read on its own (their includes are still resolved)."""
-    trees, roots, blueprints = [], [], []
+    trees, roots, blueprints, config_dirs = [], [], [], []
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if not base.exists():
@@ -46,6 +116,7 @@ def _roots(cfg, paths):
         if entry is not None:
             tree = loader.Tree(root=cfg.root, boundary=entry.parent)
             data = tree.load_file(entry)
+            config_dirs.append((entry.parent, data))
             roots.append((tree.rel(entry), data))
             roots.extend((tree.rel(entry), body) for body in loader.packages(data))
             for kind in ("automation", "script"):
@@ -67,7 +138,7 @@ def _roots(cfg, paths):
         for f in found:
             roots.append((tree.rel(f), tree.load_file(f)))
         trees.append(tree)
-    return trees, roots, blueprints
+    return trees, roots, blueprints, config_dirs
 
 
 def _inside_scalar(pos, spans) -> bool:
@@ -82,7 +153,7 @@ def _ignores(text: str, spans):
         m = IGNORE.search(line)
         if m and not _inside_scalar((n - 1, m.start()), spans):
             codes = {c.strip() for c in m.group(1).split(",") if c.strip()}
-            found[n] = (codes, m.group(2).strip(), line.lstrip().startswith("#"))
+            found[n] = (codes, m.group(2).strip(), line.lstrip().startswith(("#", "{#")))
     return found
 
 
@@ -101,10 +172,12 @@ def _suppressed(f: Finding, ignores) -> bool:
 
 def run(cfg, paths) -> list[Finding]:
     ignores, meta = {}, []
-    trees, loaded, blueprints = _roots(cfg, paths)
-    files = {}
+    trees, loaded, blueprints, config_dirs = _roots(cfg, paths)
+    files, extra_notes = {}, []
     for tree in trees:
         files.update(tree.files)
+    model = walk(loaded, blueprints)
+    _beyond(cfg, *_extras(cfg, paths, config_dirs), model, files, extra_notes)
     for rel, (text, spans) in sorted(files.items()):
         ignores[rel] = _ignores(text, spans)
         for n, (codes, reason, _c) in ignores[rel].items():
@@ -131,10 +204,9 @@ def run(cfg, paths) -> list[Finding]:
                         "an ignore must say why: `# hass-lint: ignore[CODE] <reason>`; it suppresses nothing until it does",
                     )
                 )
-    model = walk(loaded, blueprints)
     findings = [f for code, _slug, _origin, rule in REGISTRY if cfg.enabled(code) for f in rule(model, cfg)]
     findings = [f for f in findings if not _suppressed(f, ignores.get(f.file, {}))] + meta
-    notes = [n for tree in trees for n in tree.notes]
+    notes = [n for tree in trees for n in tree.notes] + extra_notes
     return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code)), notes
 
 

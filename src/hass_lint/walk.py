@@ -74,6 +74,7 @@ class Model:
     declared: set[str] = field(default_factory=set)
     items: list[Item] = field(default_factory=list)
     blueprint_files: set[str] = field(default_factory=set)
+    conversions: list = field(default_factory=list)  # beyond.Conversion, from macro files (T102)
 
     def of(self, kind):
         return [i for i in self.items if i.kind == kind]

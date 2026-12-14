@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import tempfile
 import textwrap
 from pathlib import Path
+
+import yaml
 
 from hass_lint.cli import main
 
@@ -26,6 +29,7 @@ sensor.recall_power
 input_boolean.recall_flag
 alarm_control_panel.recall_alarm
 binary_sensor.recall_door
+camera.recall_cam
 """
 
 ACTION_OK = "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n"
@@ -90,6 +94,42 @@ def _trigger(place: str, t: str):
     }[place]
 
 
+# A macro file (kind "macro") is the whole .jinja text; a card (kind "card") is one dashboard card,
+# written as a YAML list item. Each placement returns the files to add next to configuration.yaml.
+def _macro(place: str, text: str):
+    return {
+        "custom_templates": {"custom_templates/recall.jinja": text},
+        "subfolder": {"custom_templates/sub/recall.jinja": text},
+        "templates_key": {"macros/recall.jinja": text,
+                          "hass-lint.toml": 'templates = ["macros"]\n' + TOML},
+    }[place]
+
+
+def _card(place: str, card: str):
+    cards = yaml.safe_load(card)
+
+    def storage(view):
+        return json.dumps({"version": 1, "minor_version": 1, "key": "lovelace.recall",
+                           "data": {"config": {"views": [view]}}}, indent=2)
+
+    yaml_board = "views:\n  - title: Recall\n    cards:\n" + ind(card, 6)
+    return {
+        "storage": {".storage/lovelace.recall": storage({"cards": cards})},
+        "storage_default": {".storage/lovelace": storage({"cards": cards})},
+        "storage_sections": {".storage/lovelace.recall": storage({"type": "sections",
+                                                                  "sections": [{"cards": cards}]})},
+        "yaml_dashboard": {"boards/recall.yaml": yaml_board, "configuration.yaml": LOVELACE},
+        "stack": {"boards/recall.yaml": "views:\n  - cards:\n      - type: vertical-stack\n        cards:\n"
+                  + ind(card, 10), "configuration.yaml": LOVELACE},
+        "ui_lovelace": {"ui-lovelace.yaml": yaml_board},
+        "dashboards_key": {"panels/recall.yaml": yaml_board,
+                           "hass-lint.toml": 'dashboards = ["panels"]\n' + TOML},
+    }[place]
+
+
+LOVELACE = ("default_config:\nlovelace:\n  dashboards:\n    recall-board:\n      mode: yaml\n"
+            "      filename: boards/recall.yaml\n      title: Recall\n")
+
 PLACEMENTS = {
     "condition": (_condition, ["conditions", "and", "not", "choose", "if", "condition_step", "repeat_sequence", "script"],
                   ["repeat_while", "repeat_until"]),
@@ -97,7 +137,11 @@ PLACEMENTS = {
     "trigger": (_trigger, ["triggers", "wait_for_trigger", "template_block"], []),
     "automation": (lambda _p, body: ("automation", body), ["automation"], []),
     "template": (lambda _p, item: ("template", item), ["template"], []),
+    "macro": (_macro, ["custom_templates", "subfolder", "templates_key"], []),
+    "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
+                     "dashboards_key"], []),
 }
+FILE_KINDS = {"macro", "card"}  # planted as files of their own, not inside a container
 STEP_PLACES = {"condition_step", "repeat_sequence", "script"}
 CONTAINERS = ["include", "inline", "package", "blueprint"]
 
@@ -109,6 +153,8 @@ def places(case) -> list[tuple[str, str]]:
     _, main_places, extra = PLACEMENTS[case.kind]
     if not case.step:
         main_places = [p for p in main_places if p not in STEP_PLACES]
+    if case.kind in FILE_KINDS:
+        return [(p, "file") for p in main_places]
     out = [(p, "include") for p in main_places]
     for container in CONTAINERS[1:]:
         if container == "blueprint" and case.kind == "template":
@@ -123,6 +169,8 @@ def is_quiet(case, place: str, container: str) -> bool:
 
 
 def files_for(case, item: str, place: str, container: str) -> dict[str, str]:
+    if case.kind in FILE_KINDS:
+        return {"configuration.yaml": "default_config:\n", **PLACEMENTS[case.kind][0](place, item)}
     kind, text = PLACEMENTS[case.kind][0](place, item)
     if container == "blueprint":
         domain = "script" if kind == "script" else "automation"
