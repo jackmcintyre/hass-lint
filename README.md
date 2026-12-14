@@ -9,7 +9,7 @@ houselint is a static linter for Home Assistant YAML packages. It runs before a 
 ## Install and run
 
 ```bash
-pip install git+https://github.com/jackmcintyre/houselint@v0.2.0
+pip install git+https://github.com/jackmcintyre/houselint@v0.2.1
 houselint check            # reads ./houselint.toml, or ./configuration.yaml
 houselint check config/    # a config folder: read from its configuration.yaml
 houselint check packages/ --inventory entities.txt --format github
@@ -77,7 +77,7 @@ The reason is required. An ignore without one is itself a finding (`H001 ignore-
 
 ## What it reads
 
-A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml`, through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked. `!include /config/...` is read as the config folder, as in HA OS and the HA container. Any other folder is read as package files.
+A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml`, through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked, plus the automation and script blueprints in `blueprints/automation/` and `blueprints/script/`, which HA loads too (every rule but R301 runs on them, since their entities come from `!input`; other blueprints get a note). `!include /config/...` is read as the config folder, as in HA OS and the HA container. Any other folder is read as package files.
 
 `!secret`, `!input` and `!env_var` are treated as placeholders. Any file named like `*secrets*.yaml` is skipped unread, wherever it sits or whatever includes it. An include that points outside the config folder, at a file that is not YAML (a JSON credentials file, say), or at a file not in the checkout is not read either: it is a note on stderr, not an error. A parse error reports the file and line but never quotes the line.
 
