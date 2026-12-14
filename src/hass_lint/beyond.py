@@ -141,6 +141,24 @@ def _args(masked: str, open_at: int) -> list[str] | None:
     return None
 
 
+def _arg_spans(masked: str, open_at: int) -> list[tuple[int, int]]:
+    """(start, end) of each top-level argument of the call whose `(` is at `open_at`."""
+    depth, start, out = 0, open_at + 1, []
+    for k in range(open_at, len(masked)):
+        c = masked[k]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                out.append((start, k))
+                break
+        elif c == "," and depth == 1:
+            out.append((start, k))
+            start = k + 1
+    return [(x, y) for x, y in out if masked[x:y].strip()]
+
+
 def _has_default(args: list[str], positional_before: int) -> bool:
     """A default is given by keyword, or by a positional argument after `positional_before`
     others (a filter's value is not in its own argument list; a function's is)."""
@@ -162,7 +180,6 @@ _STATE_READ = re.compile(
 )
 # A test that makes the conversion safe: HA's has_value() and is_number(), Jinja's `is number`, or the
 # value compared against the missing states (`not in ['unavailable', 'unknown']`).
-_GUARD = re.compile(r"\bhas_value\s*\(|\bis_number\s*\(|\bis\s+number\b|['\"](?:unavailable|unknown)['\"]")
 _COMPARE = re.compile(r"==|!=|<=|>=|<|>|\bin\b|\bis\b|\bnot\b|\band\b|\bor\b")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _NUMERIC_END = re.compile(
@@ -175,7 +192,7 @@ _MACRO_CLOSE = re.compile(r"-?\s*endmacro\b")
 STATE, NUMERIC, UNKNOWN = "state", "numeric", "unknown"
 
 
-def _operand_before(s: str, bar: int) -> str:
+def _operand_before(s: str, bar: int) -> int:
     """The expression a filter at `s[bar] == '|'` applies to: the primary before it with its
     calls, subscripts and earlier filters (`a + b | int` converts `b`)."""
     i = bar - 1
@@ -210,7 +227,7 @@ def _operand_before(s: str, bar: int) -> str:
         if j >= 0 and s[j] == "|":
             i = j - 1
             continue
-        return s[i + 1 : bar].strip()
+        return i + 1  # where the operand starts; it runs to `bar`
 
 
 def _top_level_arithmetic(e: str) -> bool:
@@ -258,32 +275,35 @@ def _close(e: str) -> int:
     return -1
 
 
-def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tuple]:
-    """(STATE / NUMERIC / UNKNOWN, the state read, the set names passed through)."""
+def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tuple, tuple]:
+    """(STATE / NUMERIC / UNKNOWN, the state read, the set names passed through, the original text
+    of those sets' values)."""
     e = _unwrap(e.strip())
     if depth > 10 or not e:
-        return UNKNOWN, "", ()
+        return UNKNOWN, "", (), ()
     if _NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e) or _top_level(e, _COMPARE):
-        return NUMERIC, "", ()
+        return NUMERIC, "", (), ()
     call = re.fullmatch(r"(float|int|as_timestamp)\s*\((.*)\)", e, re.DOTALL)
     if call and _has_default(_args(e, e.index("(")) or [], 1):
-        return NUMERIC, "", ()
+        return NUMERIC, "", (), ()
     m = _STATE_READ.search(e)
     if m:
-        return STATE, m.group(0).rstrip("( ") + ("(...)" if m.group(0).rstrip().endswith("(") else ""), ()
+        return STATE, m.group(0).rstrip("( ") + ("(...)" if m.group(0).rstrip().endswith("(") else ""), (), ()
     if _NAME.fullmatch(e):
         path_at = _path(sets, at)
         memo = sets.memo if hasattr(sets, "memo") else {}
-        for _name, expr, offset, path in sets.before(e, at):
+        for _name, expr, offset, path, raw in sets.before(e, at):
+            if any(kind == "for" and frame not in path_at for frame in path for kind in (frame[2],)):
+                continue  # a set inside a {% for %} does not leak out of the loop (Jinja scoping)
             if offset not in memo:  # a set's own origin never changes: classify it once
                 memo[offset] = _classify(expr, sets, offset, depth + 1)
-            kind, read, via = memo[offset]
+            kind, read, via, raws = memo[offset]
             if kind == STATE:
-                return kind, read, (e, *via)
+                return kind, read, (e, *via), (raw, *raws)
             if path == path_at[: len(path)]:
-                return kind, read, (e, *via)  # it runs whenever the use does: earlier sets are overwritten
+                return kind, read, (e, *via), (raw, *raws)  # it runs whenever the use does: earlier sets are overwritten
             # a set in a branch the use is not inside: an earlier set may still be what reaches the use
-    return UNKNOWN, "", ()
+    return UNKNOWN, "", (), ()
 
 
 def _bisect_offsets(found, at):
@@ -301,23 +321,122 @@ def _path(sets, at):
     return sets.paths_at(at) if hasattr(sets, "paths_at") else ()
 
 
+# Guards. A guard protects only what it names: an entity id, or a variable. It must be positive:
+# `has_value(x)`, `is_number(x)`, `x is number`, `x not in [... 'unavailable' / 'unknown' ...]`,
+# `x != 'unavailable'`. A guard counts where Jinja only runs the conversion after it passes: the
+# branch of an `{% if %}`/`{% elif %}` whose test it is in, the left side of an inline `A if TEST else B`,
+# or later in the same `and` chain (`and` short-circuits).
+_ID_IN = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)", re.IGNORECASE)
+_GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
+_SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
+_IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
+_NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
+_NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
+_BREAK = re.compile(r"\b(?:or|if|else)\b")
+_AND = re.compile(r"\band\b")
+# What makes `(` a call's bracket: a name (not a keyword such as `and`) or a closing bracket before it.
+_CALLEE = re.compile(r"(?:(?<![\w.])(?!(?:and|or|not|if|else|in|is)\b)[A-Za-z_][\w.]*|[)\]])\s*$")
 
 
-def _inline_guards(block: str, masked: str) -> list[tuple[int, int]]:
-    """Spans of `A if TEST else B` whose TEST is a guard: the `A` part (up to the `if`) is safe.
+def _keys(expr: str) -> set[str]:
+    """What an expression is about: `e:<entity id>` for each id in it, `n:<name>` if it is a variable."""
+    out = set()
+    for m in _ID_IN.finditer(expr):
+        out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
+    if _NAME.fullmatch(expr.strip()):
+        out.add("n:" + expr.strip())
+    return out
+
+
+def _guard_subjects(raw: str) -> set[str]:
+    out = set()
+    for m in _GUARD_CALL.finditer(raw):
+        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]):
+            continue  # `not has_value(x)`: the opposite of a guard
+        args = _args(raw, m.end() - 1)
+        if args:
+            out |= _keys(args[0])
+    for m in _IS_NUMBER.finditer(raw):
+        out |= _keys(m.group(1))
+    for m in _NOT_IN.finditer(raw):
+        if re.search(r"unavailable|unknown", m.group(2)):
+            out |= _keys(m.group(1))
+    for m in _NOT_EQ.finditer(raw):
+        out |= _keys(m.group(1))
+    return out
+
+
+def _flat(s: str) -> str:
+    """`s` with everything inside brackets blanked, so only its top level is matched."""
+    depth, out = 0, []
+    for c in s:
+        if c in "([{":
+            depth += 1
+            out.append(c if depth == 1 else " ")
+        elif c in ")]}":
+            out.append(c if depth == 1 else " ")
+            depth -= 1
+        else:
+            out.append(c if depth == 0 else " ")
+    return "".join(out)
+
+
+def _and_guard(block: str, masked: str, at: int) -> set[str]:
+    """Subjects guarded by an `and` earlier in the same chain as the conversion at `at`. A grouping
+    bracket (`a and (b | float > 3)`) does not change that, so the search continues outward through
+    one; a call's bracket or a comma ends it."""
+    out, lo, end = set(), max(0, at - 2000), at
+    while True:
+        depth, k = 0, end - 1
+        while k >= lo:  # the start of this group: an unmatched bracket, or a top-level comma
+            c = masked[k]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == "," and depth == 0:
+                break
+            k -= 1
+        start = k + 1
+        flat = _flat(masked[start:end])
+        cut = 0
+        for m in _BREAK.finditer(flat):
+            cut = m.end()
+        last_and = None
+        for m in _AND.finditer(flat, cut):
+            last_and = m.start()
+        if last_and is not None:
+            out |= _guard_subjects(block[start + cut : start + last_and])
+        grouping = k >= lo and masked[k] == "(" and not _CALLEE.search(masked[max(lo, k - 40) : k])
+        if not grouping:
+            return out  # a call's bracket or a comma: the chain ends here
+        # An `or`/`if` at this level cancels only the guards to its left at this level:
+        # `G and (A or B | float)` still runs only after G passes.
+        end = k
+
+
+def _inline_guards(block: str, masked: str) -> list[tuple[int, int, set]]:
+    """`A if TEST else B`: the span of `A` (up to the `if`) and the subjects TEST guards.
     Not in an `{% if %}` / `{% elif %}` statement, whose test is a branch, handled by the path."""
     out = []
     if not re.match(r"-?\s*(?:el)?if\b", block):
         for m in _INLINE_IF.finditer(masked):
-            if _GUARD.search(block[m.start("test") : m.end("test")]):
+            subjects = _guard_subjects(block[m.start("test") : m.end("test")])
+            if subjects:
                 left = max(masked.rfind("(", 0, m.start()), masked.rfind(",", 0, m.start()), 0)
-                out.append((left, m.start()))
+                out.append((left, m.start(), subjects))
     return out
 
 
-def _inside(spans, at):
-    return any(lo <= at < hi for lo, hi in spans)
+def _inline_subjects(spans, at) -> set[str]:
+    out = set()
+    for lo, hi, subjects in spans:
+        if lo <= at < hi:
+            out |= subjects
+    return out
 
 
 def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
@@ -337,7 +456,7 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
     blocks, scope, scopes = list(_blocks(text)), 0, []
     # Each block's branch path: the enclosing if/for blocks, as (offset, branch number), and whether
     # an enclosing `if` test guards it.
-    stack, paths, guarded = [], [], []
+    stack, paths, guarded = [], [], []  # stack: (offset, branch, kind, subjects the branch's test guards)
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-").strip()
         if _MACRO_OPEN.match(inner):
@@ -346,13 +465,13 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
         if word in ("endif", "endfor") and stack:
             stack.pop()
         elif word in ("elif", "else") and stack:
-            off, branch, _g = stack[-1]
-            stack[-1] = (off, branch + 1, word == "elif" and bool(_GUARD.search(inner)))
+            off, branch, kind, _g = stack[-1]
+            stack[-1] = (off, branch + 1, kind, _guard_subjects(inner[4:]) if word == "elif" else set())
         scopes.append(scope)
-        paths.append(tuple((off, br) for off, br, _g in stack))
-        guarded.append(any(g for *_x, g in stack))
+        paths.append(tuple((off, br, kind) for off, br, kind, _g in stack))
+        guarded.append(set().union(*(g for *_x, g in stack)))
         if word in ("if", "for"):
-            stack.append((a, 0, word == "if" and bool(_GUARD.search(inner))))
+            stack.append((a, 0, word, _guard_subjects(inner[2:]) if word == "if" else set()))
         if _MACRO_CLOSE.match(inner):
             scope = 0
     block_at = [a for a, _b in blocks]
@@ -384,15 +503,18 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
     for (a, b), sc, path in zip(blocks, scopes, paths, strict=True):
         m = _SET.fullmatch(_mask_strings(text[a:b]))
         if m:
-            sets.setdefault(sc, Sets()).append((m.group(1), m.group(2), a, path))
+            raw = text[a + m.start(2) : a + m.end(2)]
+            sets.setdefault(sc, Sets()).append((m.group(1), m.group(2), a, path, raw))
 
-    def convert(name, form, operand, at, line_at):
-        if guard:
+    def convert(name, form, operand, operand_raw, at, line_at, guards):
+        kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
+        if kind != STATE:
             return
-        kind, read, via = _classify(operand, sets.get(sc, Sets()), at)
-        if kind == STATE:
-            line, col = pos(line_at)
-            conversions.append(Conversion(name, form, rel, line, col, read, via))
+        keys = _keys(operand_raw).union(*(_keys(r) for r in raws), {"n:" + v for v in via})
+        if keys & guards:
+            return  # a guard on this entity or variable runs first
+        line, col = pos(line_at)
+        conversions.append(Conversion(name, form, rel, line, col, read, via))
 
     for (a, b), sc, guard_if in zip(blocks, scopes, guarded, strict=True):
         block = text[a:b]
@@ -415,16 +537,21 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
                 args = _args(masked, paren.end() - 1)
                 if args is None or _has_default(args, 0):
                     continue
-            guard = guard_if or _inside(inline, m.start())
-            convert(m.group(1), "filter", _operand_before(masked, m.start()), a + m.start(), a + m.start(1))
+            start = _operand_before(masked, m.start())
+            guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, start)
+            convert(m.group(1), "filter", masked[start : m.start()], block[start : m.start()], a + m.start(),
+                    a + m.start(1), guards)
         for m in _FUNCTION.finditer(masked):
             if masked[max(0, m.start() - 300) : m.start()].rstrip().endswith("|"):
                 continue  # `x | float(0)`: the filter, read above
             args = _args(masked, m.end() - 1)
             if args is None or _has_default(args, 1):
                 continue
-            guard = guard_if or _inside(inline, m.start())
-            convert(m.group(1), "function", args[0] if args else "", a + m.start(), a + m.start(1))
+            guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, m.start())
+            spans = _arg_spans(masked, m.end() - 1)
+            first = spans[0] if spans else (m.end(), m.end())
+            convert(m.group(1), "function", masked[first[0] : first[1]], block[first[0] : first[1]], a + m.start(),
+                    a + m.start(1), guards)
     return refs, conversions
 
 
@@ -439,7 +566,7 @@ def macro_files(folder: Path) -> list[Path]:
 
 def is_storage_dashboard(path: Path) -> bool:
     """`.storage/lovelace` or `.storage/lovelace.<url_path>`; never any other storage file."""
-    return path.parent.name == ".storage" and (path.name == "lovelace" or path.name.startswith("lovelace."))
+    return path.parent.name.lower() == ".storage" and (path.name == "lovelace" or path.name.startswith("lovelace."))
 
 
 def dashboard_refs(data, rel: str, pos) -> list[Ref]:

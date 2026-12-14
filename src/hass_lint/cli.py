@@ -71,16 +71,21 @@ def _extras(cfg, paths, config_dirs):
                     dashboards.append(target)
     dashboards = [d for d in dashboards if not loader.is_secrets_file(d)]
     for f in (*macros, *dashboards):
-        _storage_boundary(f.resolve())
+        _storage_boundary(f.resolve(), cfg.root.resolve())
     return list(dict.fromkeys(m.resolve() for m in macros)), list(dict.fromkeys(d.resolve() for d in dashboards))
 
 
-def _storage_boundary(path: Path):
-    """HA's .storage folder holds credentials and tokens. The only files hass-lint reads there are the
-    storage-mode dashboards (.storage/lovelace, .storage/lovelace.*), however a path reaches it: auto
-    discovery, `dashboards`/`templates` in the config, or a `lovelace: dashboards: filename:`."""
-    if ".storage" in path.parts and not beyond.is_storage_dashboard(path):
-        raise config_mod.ConfigError(f"refusing to read {path.name} in .storage: only lovelace and lovelace.* are read there")
+def _storage_boundary(real: Path, root: Path):
+    """Checked on the real path, after symlinks: HA's .storage folder holds credentials and tokens, so
+    the only files read there are the storage-mode dashboards (.storage/lovelace, .storage/lovelace.*),
+    however a path reaches it (auto discovery, `dashboards`/`templates`, a `lovelace: dashboards:
+    filename:`, a symlink). A secrets file is never read, and nothing outside the config folder is."""
+    if not real.is_relative_to(root):
+        raise config_mod.ConfigError(f"refusing to read {real.name}: it is outside the config folder")
+    if loader.is_secrets_file(real):
+        raise config_mod.ConfigError(f"refusing to read {real.name}: secrets files are never read")
+    if any(part.lower() == ".storage" for part in real.parts) and not beyond.is_storage_dashboard(real):
+        raise config_mod.ConfigError(f"refusing to read {real.name} in .storage: only lovelace and lovelace.* are read there")
 
 
 def _beyond(cfg, macros, dashboards, model, files, notes):
