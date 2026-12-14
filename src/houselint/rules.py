@@ -72,13 +72,23 @@ def _template_body(cond) -> str | None:
     return None
 
 
+def _missing(entity: str) -> str:
+    """As a step, a condition that errors is logged and counts as False (helpers/script.py:1052-1054
+    at 2026.12.2); a template on a missing entity raises nothing, so nothing is logged."""
+    return (f"If {entity} is missing, the native step logs a WARNING and counts as false; the template "
+            f"logs nothing. ")
+
+
 def t101(model: Model, _config) -> list[Finding]:
     out = []
     for cond in model.conds:
         if cond.ctx == "repeat":
-            # A loop's while/until: core's script runner ends the loop when the condition is
-            # True or None (helpers/script.py:1173, 1217 at 2026.12.2), so for a missing entity the native form ends
-            # the loop and the template does not. The forms differ there; T101 says nothing.
+            # A loop's while/until. A missing entity makes the native condition an error (None),
+            # while an is_state template is quietly False. `until` ends the loop on True or None
+            # (helpers/script.py:1217 at 2026.12.2), so there native ends the loop and the template
+            # loops on. `while` ends it on False or None (:1173), so a plain is_state `while` ends
+            # either way, but a `not is_state` or a default-number template does not. The skip
+            # covers both rather than telling the safe `while` shape apart; T101 says nothing.
             continue
         body = _template_body(cond.node)
         if body is None:
@@ -90,13 +100,16 @@ def t101(model: Model, _config) -> list[Finding]:
             if negated:
                 msg = (
                     f"this template only checks one entity's state; use `condition: not` with {native} inside it. "
-                    f"The native form fails closed if {entity} is missing and the template fails open: if this is a "
+                    f"The native form fails closed if {entity} is missing and the template fails open. "
+                    + _missing(entity) +
+                    f"If this is a "
                     f"safety path that must still run, keep the template and add {_ignore_hint('T101')} saying so"
                     + _T101_SOURCE
                 )
             else:
                 msg = (
                     f"this template only checks one entity's state; use {native} instead. "
+                    + _missing(entity) +
                     f"If it must stay a template, add {_ignore_hint('T101')}" + _T101_SOURCE
                 )
             out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
@@ -111,7 +124,7 @@ def t101(model: Model, _config) -> list[Finding]:
                     f". Note numeric_state is false, quietly, when the state is unavailable or unknown, while "
                     f"`{cast}{default}` turns those states into a number, so the template can pass"
                 )
-            msg += f". If the template's behaviour is needed, add {_ignore_hint('T101')}" + _T101_SOURCE
+            msg += ". " + _missing(entity) + f"If the template's behaviour is needed, add {_ignore_hint('T101')}" + _T101_SOURCE
             out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
     return out
 

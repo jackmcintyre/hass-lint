@@ -640,3 +640,9 @@ def test_t101_flags_shorthand_condition_step(repo, capsys):
     )
     code, lines, _ = run(capsys)
     assert code == 1 and len(lines) == 1 and " T101 " in lines[0] and lines[0].startswith("packages/a.yaml:4:")
+
+
+def test_t101_says_a_missing_entity_is_logged_only_by_the_native_step(repo, capsys):
+    repo("a.yaml", "script:\n  s:\n    sequence:\n      - condition: \"{{ is_state('light.x', 'on') }}\"\n")
+    code, lines, _ = run(capsys)
+    assert code == 1 and "If light.x is missing, the native step logs a WARNING and counts as false; the template logs nothing." in lines[0]
