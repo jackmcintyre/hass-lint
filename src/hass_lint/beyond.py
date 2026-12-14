@@ -432,12 +432,31 @@ def _and_guard(block: str, masked: str, at: int) -> set[str]:
             last_and = m.start()
         if last_and is not None:
             out |= _test_guards(block[start + cut : start + last_and])
+        out |= _not_or_guard(block[start:end], flat)
         grouping = k >= lo and masked[k] == "(" and not _CALLEE.search(masked[max(lo, k - 40) : k])
         if not grouping:
             return out  # a call's bracket or a comma: the chain ends here
         # An `or`/`if` at this level cancels only the guards to its left at this level:
         # `G and (A or B | float)` still runs only after G passes.
         end = k
+
+
+def _not_or_guard(raw: str, flat: str) -> set[str]:
+    """`not G or ... use`: the right side of an `or` runs only when the left is false, so a negated
+    guard on the left guards like `G and ...`. Each `or`-joined part before the use counts when it is
+    `not <guard>` with no `and` of its own (`not G and y or use` runs when y is false)."""
+    begin = 0
+    for m in re.finditer(r"\b(?:if|else)\b", flat):
+        begin = m.end()
+    ors = [m for m in re.finditer(r"\bor\b", flat) if m.start() >= begin]
+    out, left = set(), begin
+    for m in ors:
+        part, part_flat = raw[left : m.start()], flat[left : m.start()]
+        left = m.end()
+        lead = re.match(r"\s*not\b", part_flat)
+        if lead and not _AND.search(part_flat):
+            out |= _test_guards(part[lead.end() :])
+    return out
 
 
 def _inline_guards(block: str, masked: str) -> list[tuple[int, int, set]]:

@@ -74,15 +74,17 @@ def _extras(cfg, paths, config_dirs, notes):
                     dashboards.append((target, folder))
 
     def kept(found):
-        out = []
+        out, refused = [], []
         for f, bound in found:
             if loader.is_secrets_file(f):
                 continue
             refusal = _boundary(f.resolve(), bound.resolve())
             if refusal:
-                notes.append(f"{_shown(f)}: {refusal}; not read")
+                refused.append((f, refusal))
             else:
                 out.append(f.resolve())
+        # A file refused by one route but read by another (named in `templates`) gets no note.
+        notes.extend(f"{_shown(f)}: {why}; not read" for f, why in refused if f.resolve() not in out)
         return list(dict.fromkeys(out))
 
     return kept(macros), kept(dashboards)
@@ -102,7 +104,8 @@ def _boundary(real: Path, root: Path) -> str | None:
     filename:`, a symlink). A secrets file is never read, and nothing outside the folder the file was
     found in. Returns why a file is refused, or None; a refusal is a note, and the run goes on."""
     if not real.is_relative_to(root):
-        return f"refusing to read {real.name}: it resolves outside {root.name or root}"
+        return (f"refusing to read {real.name}: it resolves outside {root.name or root} (a shared folder "
+                f"elsewhere can be linted by naming it, e.g. templates = [\"custom_templates\"])")
     if loader.is_secrets_file(real):
         return f"refusing to read {real.name}: secrets files are never read"
     if any(part.lower() == ".storage" for part in real.parts) and not beyond.is_storage_dashboard(real):
