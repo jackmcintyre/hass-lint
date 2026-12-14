@@ -40,6 +40,8 @@ class Conversion:
     file: str
     line: int
     col: int
+    read: str = ""  # the state read the value comes from, such as `states(...)`
+    via: tuple = ()  # the `{% set %}` names it passes through, outermost first
 
 
 # --- Jinja -----------------------------------------------------------------------
@@ -137,6 +139,115 @@ def _has_default(args: list[str], positional_before: int) -> bool:
     return len(positional) > positional_before
 
 
+# T102 flags a conversion only when its value is read from state, directly or through `{% set %}`
+# (same macro, or the file outside any macro). A literal, an arithmetic result or a value already
+# converted with a default is a number and is skipped. Anything else (a macro parameter, a loop
+# variable, a namespace value, another macro's output) has an origin T102 cannot see: skipped too,
+# and listed as a known gap. Precision first.
+_STATE_READ = re.compile(r"(?<![\w.])(?:states\s*\(|states\.\w+\.\w+|state_attr\s*\()|\.(?:state|attributes)\b")
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_NUMERIC_END = re.compile(
+    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$"
+)
+_NAME = re.compile(r"[A-Za-z_]\w*")
+_SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
+_MACRO_OPEN = re.compile(r"-?\s*macro\b")
+_MACRO_CLOSE = re.compile(r"-?\s*endmacro\b")
+STATE, NUMERIC, UNKNOWN = "state", "numeric", "unknown"
+
+
+def _operand_before(s: str, bar: int) -> str:
+    """The expression a filter at `s[bar] == '|'` applies to: the primary before it with its
+    calls, subscripts and earlier filters (`a + b | int` converts `b`)."""
+    i = bar - 1
+    while True:
+        while i >= 0 and s[i].isspace():
+            i -= 1
+        while i >= 0:
+            c = s[i]
+            if c in ")]":
+                depth, opener = 0, "(" if c == ")" else "["
+                while i >= 0:
+                    if s[i] in ")]":
+                        depth += 1
+                    elif s[i] in "([":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    i -= 1
+                i -= 1
+                del opener
+                continue
+            if c in "'\"":
+                i = s.rfind(c, 0, i) - 1
+                continue
+            if c.isalnum() or c in "_.":
+                i -= 1
+                continue
+            break
+        j = i
+        while j >= 0 and s[j].isspace():
+            j -= 1
+        if j >= 0 and s[j] == "|":
+            i = j - 1
+            continue
+        return s[i + 1 : bar].strip()
+
+
+def _top_level_arithmetic(e: str) -> bool:
+    depth = 0
+    for k, c in enumerate(e):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and c in "+-*/%" and k > 0 and e[:k].strip():
+            return True
+    return False
+
+
+def _unwrap(e: str) -> str:
+    while e.startswith("(") and e.endswith(")"):
+        args = _args(e, 0)
+        if args is None or len(e) != _close(e) + 1:
+            break
+        e = e[1:-1].strip()
+    return e
+
+
+def _close(e: str) -> int:
+    depth = 0
+    for k, c in enumerate(e):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tuple]:
+    """(STATE / NUMERIC / UNKNOWN, the state read, the set names passed through)."""
+    e = _unwrap(e.strip())
+    if depth > 10 or not e:
+        return UNKNOWN, "", ()
+    if _NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e):
+        return NUMERIC, "", ()
+    call = re.fullmatch(r"(float|int|as_timestamp)\s*\((.*)\)", e, re.DOTALL)
+    if call and _has_default(_args(e, e.index("(")) or [], 1):
+        return NUMERIC, "", ()
+    m = _STATE_READ.search(e)
+    if m:
+        return STATE, m.group(0).rstrip("( ") + ("(...)" if m.group(0).rstrip().endswith("(") else ""), ()
+    if _NAME.fullmatch(e):
+        for name, expr, offset in reversed(sets):
+            if name == e and offset < at:
+                kind, read, via = _classify(expr, sets, offset, depth + 1)
+                return kind, read, (e, *via)
+    return UNKNOWN, "", ()
+
+
 def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
     refs, conversions = [], []
     starts = [0]
@@ -154,7 +265,27 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
                 hi = mid - 1
         return lo + 1, offset - starts[lo] + 1
 
-    for a, b in _blocks(text):
+    blocks, scope, scopes = list(_blocks(text)), 0, []
+    for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
+        inner = text[a:b]
+        if _MACRO_OPEN.match(inner):
+            scope = a
+        scopes.append(scope)
+        if _MACRO_CLOSE.match(inner):
+            scope = 0
+    sets: dict[int, list] = {}
+    for (a, b), sc in zip(blocks, scopes, strict=True):
+        m = _SET.fullmatch(_mask_strings(text[a:b]))
+        if m:
+            sets.setdefault(sc, []).append((m.group(1), m.group(2), a))
+
+    def convert(name, form, operand, at, line_at):
+        kind, read, via = _classify(operand, sets.get(sc, []), at)
+        if kind == STATE:
+            line, col = pos(line_at)
+            conversions.append(Conversion(name, form, rel, line, col, read, via))
+
+    for (a, b), sc in zip(blocks, scopes, strict=True):
         block = text[a:b]
         masked = _mask_strings(block)
         for m in _FN_REF.finditer(block):
@@ -175,16 +306,14 @@ def scan_jinja(text: str, rel: str) -> tuple[list[Ref], list[Conversion]]:
                 args = _args(masked, m.end() + gap)
                 if args is None or _has_default(args, 0):
                     continue
-            line, col = pos(a + m.start(1))
-            conversions.append(Conversion(m.group(1), "filter", rel, line, col))
+            convert(m.group(1), "filter", _operand_before(masked, m.start()), a + m.start(), a + m.start(1))
         for m in _FUNCTION.finditer(masked):
             if masked[: m.start()].rstrip().endswith("|"):
                 continue  # `x | float(0)`: the filter, read above
             args = _args(masked, m.end() - 1)
             if args is None or _has_default(args, 1):
                 continue
-            line, col = pos(a + m.start(1))
-            conversions.append(Conversion(m.group(1), "function", rel, line, col))
+            convert(m.group(1), "function", args[0] if args else "", a + m.start(), a + m.start(1))
     return refs, conversions
 
 
