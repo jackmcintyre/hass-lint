@@ -1,8 +1,9 @@
 """The slice-1 rules. Each is a function over the walk that returns findings.
 
 Messages are written as the fix, so an agent can act on one line with no human.
-Rule backlog and citations: the `home-assistant-best-practices` skill in
-github.com/homeassistant-ai/skills (MIT), cited per rule below.
+Each rule cites the official Home Assistant source it rests on first. The
+`home-assistant-best-practices` skill in github.com/homeassistant-ai/skills (MIT)
+is credited second, as the community collection the rule ideas came from.
 """
 
 from __future__ import annotations
@@ -30,14 +31,26 @@ def _ignore_hint(code: str) -> str:
 
 
 # --- T101 native-first-condition -------------------------------------------------
-# Skill: home-assistant-best-practices, "native conditions before templates" and its
-# anti-pattern table (`condition: template ... > 25` -> `numeric_state`).
+# Official: the Template condition page (home-assistant.io/conditions/template/):
+# "Use it when no other condition can check what you need"; and the contributors YAML
+# style page (contributors.home-assistant.io/writing/reference/yaml/): "If plain YAML
+# can do the job, use that instead." Credit: homeassistant-ai skill, "native conditions
+# before templates".
+#
+# `>=` and `<=` are not flagged: numeric_state's above/below exclude the limit, and
+# HA's automation troubleshooting docs recommend a template with `>=` for a sensor
+# with decimals.
+
+_T101_SOURCE = (
+    ". HA's docs: \"Use it when no other condition can check what you need\" (Template condition) and "
+    "\"If plain YAML can do the job, use that instead\" (YAML style guide)"
+)
 
 _Q = r"""(['"])"""
 _ID = r"([a-z0-9_]+\.[a-z0-9_]+)"
 _IS_STATE = re.compile(r"^\{\{-?\s*(not\s+)?is_state\(\s*" + _Q + _ID + r"\2\s*,\s*" + _Q + r"([^'\"]*)\4\s*\)\s*-?\}\}$")
 _NUMERIC = re.compile(
-    r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float|int)(\([^)]*\))?\s*(<=|>=|<|>)\s*(-?[\d.]+)\s*-?\}\}$"
+    r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float|int)(\([^)]*\))?\s*(<|>)(?!=)\s*(-?[\d.]+)\s*-?\}\}$"
 )
 
 
@@ -66,34 +79,34 @@ def t101(model: Model, _config) -> list[Finding]:
                     f"this template only checks one entity's state; use `condition: not` with {native} inside it. "
                     f"The native form fails closed if {entity} is missing and the template fails open: if this is a "
                     f"safety path that must still run, keep the template and add {_ignore_hint('T101')} saying so"
+                    + _T101_SOURCE
                 )
             else:
                 msg = (
                     f"this template only checks one entity's state; use {native} instead. "
-                    f"If it must stay a template, add {_ignore_hint('T101')}"
+                    f"If it must stay a template, add {_ignore_hint('T101')}" + _T101_SOURCE
                 )
             out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
             continue
         m = _NUMERIC.match(body)
         if m:
             entity, cast, default, op, limit = m.group(2), m.group(3), m.group(4), m.group(5), m.group(6)
-            side = "below" if op.startswith("<") else "above"
+            side = "below" if op == "<" else "above"
             msg = f"this template only compares one entity's number; use `condition: numeric_state`, `entity_id: {entity}`, `{side}: {limit}` instead"
-            if "=" in op:
-                msg += f" (numeric_state's {side} is strict, so move the limit for `{op}`)"
             if default:
                 msg += (
                     f". Note `{cast}{default}` turns an unavailable state into a number, while numeric_state "
                     "treats it as not matching"
                 )
-            msg += f". If the template's behaviour is needed, add {_ignore_hint('T101')}"
+            msg += f". If the template's behaviour is needed, add {_ignore_hint('T101')}" + _T101_SOURCE
             out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
     return out
 
 
 # --- A201 route-via-script --------------------------------------------------------
-# A repo rule, generalised: some services must only be reached through one script
-# (the house's phones through script.notify_everyone). Matches `action:` and `service:`.
+# Official principle only: "shared steps in a script" (home-assistant.io docs, "which
+# tool to use"). The routes themselves are each repo's own policy, for example every phone
+# notification through script.notify_everyone. Matches `action:` and `service:`.
 
 
 def _allowed(route: dict, file: str, name: str) -> bool:
@@ -121,8 +134,9 @@ def a201(model: Model, config) -> list[Finding]:
 
 
 # --- R301 unknown-entity ----------------------------------------------------------
-# Skill: home-assistant-best-practices, entity references (what Spook reports at
-# runtime, caught before merge).
+# Official: HA core logs a warning at runtime when an action targets an unknown
+# entity (home-assistant/core, homeassistant/helpers/target.py). Spook reports the same class of problem
+# at runtime. R301 catches it before merge. Credit: homeassistant-ai skill, entity references.
 
 
 def r301(model: Model, config) -> list[Finding]:

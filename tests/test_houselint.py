@@ -106,10 +106,50 @@ def test_t101_numeric_and_shorthand(repo, capsys):
     )
     code, lines, _ = run(capsys)
     assert code == 1
-    assert len(lines) == 2
+    assert len(lines) == 1
     assert "`condition: numeric_state`, `entity_id: sensor.lux`, `below: 30`" in lines[0]
     assert "unavailable" in lines[0]
-    assert "`above: 5`" in lines[1] and "strict" in lines[1]
+    assert "If plain YAML can do the job, use that instead" in lines[0]
+
+
+def test_t101_flags_strict_comparisons(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers: []
+            conditions:
+              - "{{ states('sensor.lux')|int > 5 }}"
+              - condition: template
+                value_template: "{{ states('sensor.lux') | float < 2.5 }}"
+            actions: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert "`above: 5`" in lines[0]
+    assert "`below: 2.5`" in lines[1]
+
+
+def test_t101_leaves_inclusive_comparisons_alone(repo, capsys):
+    # numeric_state's above/below exclude the limit; HA's troubleshooting docs
+    # recommend a template with >= for a sensor with decimals.
+    repo(
+        "a.yaml",
+        """
+        automation:
+          - id: a
+            triggers: []
+            conditions:
+              - "{{ states('sensor.lux')|int >= 5 }}"
+              - condition: template
+                value_template: "{{ states('sensor.lux') | float(0) <= 30.5 }}"
+            actions: []
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 0 and lines == []
 
 
 def test_t101_leaves_real_templates_alone(repo, capsys):

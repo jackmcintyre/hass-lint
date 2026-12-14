@@ -9,7 +9,7 @@ houselint is a static linter for Home Assistant YAML packages. It runs before a 
 ## Install and run
 
 ```bash
-pip install git+https://github.com/jackmcintyre/houselint@v0.1.1
+pip install git+https://github.com/jackmcintyre/houselint@v0.1.2
 houselint check            # reads ./houselint.toml
 houselint check packages/ --inventory entities.txt --format github
 ```
@@ -20,11 +20,17 @@ Exit 0 means clean, 1 means findings, 2 means a usage, config or read error (alw
 
 | Code | Slug | Flags |
 |---|---|---|
-| T101 | native-first-condition | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float <op> n`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). |
+| T101 | native-first-condition | A template condition whose whole body is one `is_state(...)`, `not is_state(...)` or `states(...)\|float` compared with `<` or `>`. The message gives the native `state`, `not` or `numeric_state` form, and says where the two behave differently (a missing or unavailable entity). `>=` and `<=` are left alone: `numeric_state` excludes the limit, and HA's docs recommend a template for that case. |
 | A201 | route-via-script | A call to a service that must go through a named script (configured in `routes`), written under either `action:` or `service:`. |
 | R301 | unknown-entity | A literal entity id in a trigger, condition or action target that is neither in the entity inventory nor declared by the packages. Ids inside templates are not checked. |
 
-Rule ideas and citations come from the [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT).
+Sources, official first:
+
+- T101: the [Template condition](https://www.home-assistant.io/conditions/template/) page ("Use it when no other condition can check what you need") and the contributors [YAML style guide](https://contributors.home-assistant.io/writing/reference/yaml/) ("If plain YAML can do the job, use that instead").
+- R301: Home Assistant core logs a warning at runtime when an action targets an unknown entity (`homeassistant/helpers/target.py`), and [Spook](https://github.com/frenck/spook) reports the same problem at runtime. houselint catches it before the merge.
+- A201: Home Assistant's advice to put shared steps in a script. Which services need a route is each repo's own policy.
+
+Several rule ideas also come from the community [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT).
 
 ## Config: `houselint.toml`
 
