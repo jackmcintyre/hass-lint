@@ -20,7 +20,7 @@ Kinds and where they are planted:
 `quiet` names places where the rule must stay silent by design, even on `bad`: T101 skips a
 repeat's while/until, and R301 skips blueprints (their ids come from `!input`).
 
-GAPS are shapes a rule is meant to cover but does not yet. They are planted and expected NOT to
+GAPS are shapes a rule is meant to cover but does not yet (none since #3). They are planted and expected NOT to
 be flagged, so the recall figure counts them as misses instead of hiding them; fixing one means
 moving it into CASES.
 
@@ -155,14 +155,24 @@ CASES = [
     Case("H002", "condition", "ignore naming an unknown rule",
          "# hass-lint: ignore[T999] a reason\n" + cond("\"{{ is_state('light.recall_a', 'on') }}\""),
          "# hass-lint: ignore[T101] a reason\n" + cond("\"{{ is_state('light.recall_a', 'on') }}\"")),
+    # The same check in HA's other spellings (closed in #3; they were documented gaps).
+    Case("T101", "condition", "states.<entity>.state ==", cond("\"{{ states.light.recall_a.state == 'on' }}\""),
+         cond("\"{{ states.light.recall_a.attributes.brightness == 255 }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "states.<entity>.state !=", cond("\"{{ states.light.recall_a.state != 'on' }}\""),
+         cond("\"{{ states.light.recall_a.state != states.light.recall_b.state }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "is_state with a list",
+         cond("\"{{ is_state('alarm_control_panel.recall_alarm', ['armed_home', 'armed_away']) }}\""),
+         cond("\"{{ is_state('alarm_control_panel.recall_alarm', allowed_states) }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "not is_state with a list",
+         cond("\"{{ not is_state('alarm_control_panel.recall_alarm', ['armed_home', 'armed_away']) }}\""),
+         cond("\"{{ not is_state('alarm_control_panel.recall_alarm', ['armed_home', some_state]) }}\""),
+         quiet=T101_QUIET),
+    Case("T101", "condition", "reversed 'on' == states()", cond("\"{{ 'on' == states('light.recall_a') }}\""),
+         cond("\"{{ 'unknown' == states('light.recall_a') }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "reversed 'on' != states.<entity>.state",
+         cond("\"{{ 'on' != states.light.recall_a.state }}\""),
+         cond("\"{{ 'on' != states.light.recall_a.state | lower }}\""), quiet=T101_QUIET),
 ]
 
-# Shapes T101 should cover and does not yet (each one names its native form).
-GAPS = [
-    Case("T101", "condition", "states.<entity>.state ==  (state: on)",
-         cond("\"{{ states.light.recall_a.state == 'on' }}\""), ""),
-    Case("T101", "condition", "is_state with a list  (state: [a, b])",
-         cond("\"{{ is_state('alarm_control_panel.recall_alarm', ['armed_home', 'armed_away']) }}\""), ""),
-    Case("T101", "condition", "reversed 'on' == states()  (state: on)",
-         cond("\"{{ 'on' == states('light.recall_a') }}\""), ""),
-]
+# Shapes T101 should cover and does not yet (each one names its native form). Empty since #3.
+GAPS: list[Case] = []
