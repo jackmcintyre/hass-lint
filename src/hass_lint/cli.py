@@ -32,60 +32,82 @@ def _entry(base: Path) -> Path | None:
     return None
 
 
-def _extras(cfg, paths, config_dirs):
+def _extras(cfg, paths, config_dirs, notes):
     """(macro files, dashboard files): from `templates` and `dashboards` in the config, plus each
     config folder's custom_templates/, its storage-mode dashboards (.storage/lovelace and
     .storage/lovelace.*), ui-lovelace.yaml, and the files named under `lovelace: dashboards:`."""
     def resolve(p):
         return (cfg.root / p) if not Path(p).is_absolute() else Path(p)
 
+    # Each file with the folder it must stay inside (after symlinks): the config folder it was found
+    # in, or the `templates`/`dashboards` path it came from.
     macros, dashboards = [], []
     for p in cfg.templates:
         base = resolve(p)
         if not base.exists():
             raise config_mod.ConfigError(f"templates path not found: {p}")
-        macros += [base] if base.is_file() else beyond.macro_files(base)
+        bound = base.parent if base.is_file() else base
+        macros += [(f, bound) for f in ([base] if base.is_file() else beyond.macro_files(base))]
     for p in cfg.dashboards:
         base = resolve(p)
         if not base.exists():
             raise config_mod.ConfigError(f"dashboards path not found: {p}")
         if base.is_file():
-            dashboards.append(base)
+            dashboards.append((base, base.parent))
         else:
-            dashboards += sorted(x for x in base.rglob("*") if x.is_file()
-                                 and (x.suffix in (".yaml", ".yml") or beyond.is_storage_dashboard(x)))
+            dashboards += [(x, base) for x in sorted(base.rglob("*")) if x.is_file()
+                           and (x.suffix in (".yaml", ".yml") or beyond.is_storage_dashboard(x))]
     for folder, data in config_dirs:
-        macros += beyond.macro_files(folder / "custom_templates")
+        macros += [(f, folder) for f in beyond.macro_files(folder / "custom_templates")]
         storage = folder / ".storage"
         if storage.is_dir():
-            dashboards += sorted(x for x in storage.iterdir() if x.is_file() and beyond.is_storage_dashboard(x))
+            dashboards += [(x, folder) for x in sorted(storage.iterdir()) if x.is_file() and beyond.is_storage_dashboard(x)]
         if (folder / "ui-lovelace.yaml").is_file():
-            dashboards.append(folder / "ui-lovelace.yaml")
+            dashboards.append((folder / "ui-lovelace.yaml", folder))
         lovelace = data.get("lovelace") if isinstance(data, dict) else None
         named = lovelace.get("dashboards") if isinstance(lovelace, dict) else None
         if isinstance(named, dict):
             for board in named.values():
                 name = board.get("filename") if isinstance(board, dict) else None
-                target = (folder / name).resolve() if isinstance(name, str) else None
-                if target is not None and target.is_file() and target.is_relative_to(folder.resolve()):
-                    dashboards.append(target)
-    dashboards = [d for d in dashboards if not loader.is_secrets_file(d)]
-    for f in (*macros, *dashboards):
-        _storage_boundary(f.resolve(), cfg.root.resolve())
-    return list(dict.fromkeys(m.resolve() for m in macros)), list(dict.fromkeys(d.resolve() for d in dashboards))
+                target = folder / name if isinstance(name, str) else None
+                if target is not None and target.is_file():
+                    dashboards.append((target, folder))
+
+    def kept(found):
+        out = []
+        for f, bound in found:
+            if loader.is_secrets_file(f):
+                continue
+            refusal = _boundary(f.resolve(), bound.resolve())
+            if refusal:
+                notes.append(f"{_shown(f)}: {refusal}; not read")
+            else:
+                out.append(f.resolve())
+        return list(dict.fromkeys(out))
+
+    return kept(macros), kept(dashboards)
 
 
-def _storage_boundary(real: Path, root: Path):
+def _shown(f: Path) -> str:
+    try:
+        return f.relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        return f.as_posix()
+
+
+def _boundary(real: Path, root: Path) -> str | None:
     """Checked on the real path, after symlinks: HA's .storage folder holds credentials and tokens, so
     the only files read there are the storage-mode dashboards (.storage/lovelace, .storage/lovelace.*),
     however a path reaches it (auto discovery, `dashboards`/`templates`, a `lovelace: dashboards:
-    filename:`, a symlink). A secrets file is never read, and nothing outside the config folder is."""
+    filename:`, a symlink). A secrets file is never read, and nothing outside the folder the file was
+    found in. Returns why a file is refused, or None; a refusal is a note, and the run goes on."""
     if not real.is_relative_to(root):
-        raise config_mod.ConfigError(f"refusing to read {real.name}: it is outside the config folder")
+        return f"refusing to read {real.name}: it resolves outside {root.name or root}"
     if loader.is_secrets_file(real):
-        raise config_mod.ConfigError(f"refusing to read {real.name}: secrets files are never read")
+        return f"refusing to read {real.name}: secrets files are never read"
     if any(part.lower() == ".storage" for part in real.parts) and not beyond.is_storage_dashboard(real):
-        raise config_mod.ConfigError(f"refusing to read {real.name} in .storage: only lovelace and lovelace.* are read there")
+        return f"refusing to read {real.name} in .storage: only lovelace and lovelace.* are read there"
+    return None
 
 
 def _beyond(cfg, macros, dashboards, model, files, notes):
@@ -198,7 +220,7 @@ def run(cfg, paths) -> list[Finding]:
     for tree in trees:
         files.update(tree.files)
     model = walk(loaded, blueprints)
-    _beyond(cfg, *_extras(cfg, paths, config_dirs), model, files, extra_notes)
+    _beyond(cfg, *_extras(cfg, paths, config_dirs, extra_notes), model, files, extra_notes)
     for rel, (text, spans) in sorted(files.items()):
         ignores[rel] = _ignores(text, spans)
         for n, (codes, reason, _c) in ignores[rel].items():
