@@ -99,3 +99,63 @@ def test_templates_and_dashboards_keys_must_exist(config, capsys):
     (config / "hass-lint.toml").write_text('templates = ["nope"]\n')
     code, _, err = run(capsys)
     assert code == 2 and "templates path not found: nope" in err
+
+
+@pytest.mark.parametrize("body", [
+    "states('sensor.a') | float(0) + x | int(0) + ",  # many conversions in one block
+    "{% set v = states('sensor.a') %}{{ v | int }}",  # many sets of one name
+    "{% if c %}{% set v = 5 %}{% endif %}{{ v | int }}",  # many conditional sets the lookup walks past
+])
+def test_scanning_a_large_block_stays_fast(body):
+    # HA allows macro files up to 5 MiB. The bound is generous; before 0.5.0 review round 2 a
+    # 1.8 MB block took over two minutes.
+    import time
+
+    from hass_lint.beyond import scan_jinja
+
+    size = 1_800_000 // len(body)
+    text = body * size if "{%" in body else "{{ " + body * size + "0 }}"
+    start = time.monotonic()
+    scan_jinja(text, "big.jinja")
+    assert time.monotonic() - start < 20
+
+
+def test_malformed_dashboard_is_a_note_and_other_findings_stand(config, capsys):
+    # Reviewer S1: one bad dashboard used to end the run with exit 2 and no findings.
+    (config / "configuration.yaml").write_text(
+        "automation:\n  - triggers: [{trigger: state, entity_id: light.gone}]\n    actions: []\n")
+    (config / ".storage").mkdir()
+    (config / ".storage" / "lovelace").write_text('{"data": {"config": {"views": [')
+    code, lines, err = run(capsys)
+    assert code == 1 and len(lines) == 1 and "light.gone" in lines[0]
+    assert ".storage/lovelace" in err and "dashboard not checked" in err
+
+
+@pytest.mark.parametrize("how", ["dashboards", "templates", "filename"])
+def test_other_storage_files_are_refused_however_named(config, capsys, how):
+    # Reviewer S2 and S3: an explicit path or a lovelace filename used to reach .storage/auth.
+    (config / ".storage").mkdir()
+    (config / ".storage" / "auth").write_text('{"data": {"x": [{"entity": "sensor.leak"}]}}')
+    if how == "filename":
+        (config / "configuration.yaml").write_text(
+            "lovelace:\n  dashboards:\n    x-y:\n      mode: yaml\n      filename: .storage/auth\n      title: X\n")
+    else:
+        (config / "hass-lint.toml").write_text(f'inventory = "entities.txt"\n{how} = [".storage/auth"]\n')
+    code, lines, err = run(capsys)
+    assert code == 2 and lines == [] and "refusing to read auth in .storage" in err
+    assert "sensor.leak" not in err
+
+
+def test_dashboard_filename_outside_the_config_folder_is_not_read(config, capsys, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("elsewhere") / "board.yaml"
+    outside.write_text("views:\n  - cards:\n      - type: tile\n        entity: light.gone\n")
+    (config / "configuration.yaml").write_text(
+        f"lovelace:\n  dashboards:\n    x-y:\n      mode: yaml\n      filename: {outside}\n      title: X\n")
+    assert run(capsys)[0] == 0
+
+
+def test_non_utf8_macro_file_is_a_note(config, capsys):
+    (config / "custom_templates").mkdir()
+    (config / "custom_templates" / "bad.jinja").write_bytes(b"{{ \xff }}")
+    code, _lines, err = run(capsys)
+    assert code == 0 and "bad.jinja: is not UTF-8 text; macro file not checked" in err

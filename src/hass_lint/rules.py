@@ -444,7 +444,7 @@ def r301(model: Model, config) -> list[Finding]:
 
 
 # --- T102 conversion-needs-default ---------------------------------------------------
-# Official: HA docs, Templating, "Common template errors": "float got invalid input 'unavailable'
+# Official: HA docs, "Troubleshooting template errors" (https://www.home-assistant.io/docs/templating/errors/): "float got invalid input 'unavailable'
 # when rendering template '...' but no default was specified" (the same message comes from `int`).
 # Resolution: "Give the function a default value to use instead, for example, `| float(0)`".
 # Checked in macro files (custom_templates/*.jinja), where a macro is rendered from every
@@ -462,7 +462,7 @@ def t102(model: Model, _config) -> list[Finding]:
                f"with \"{c.name} got invalid input ... but no default was specified\". Give it a default, such "
                f"as {example}, or check the value first (`has_value` for an entity's state). If the value is "
                f"checked before this line, add `{{# hass-lint: ignore[T102] <reason> #}}` on the line above"
-               ' (HA docs, Templating, "Common template errors")')
+               ' (HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/)')
         out.append(Finding(c.file, c.line, c.col, "T102", "conversion-needs-default", msg))
     return out
 
