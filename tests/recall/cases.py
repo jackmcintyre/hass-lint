@@ -537,3 +537,101 @@ CASES += [
             "    add([])\n"),
          py("update.py", "def newest(versions):\n    return max(versions)\n")),
 ]
+
+# Templates inside the YAML (0.7.0): the same Jinja scan as macro files, over every template string in
+# the checked YAML. Each shape is planted where a real config puts it: an action's data, a step's
+# variables, a template condition, a trigger's variables, an automation's own variables and a template
+# entity, written on one line and as a multi-line block (`>-`, `|`). Values from `trigger`, `this` and
+# the automation's variables are known only at run time, so they are twins, not findings.
+P = "states('sensor.recall_power')"
+
+
+def data(value: str) -> str:
+    return f"- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    brightness: {value}\n"
+
+
+def variables(value: str) -> str:
+    return f"- variables:\n    level: {value}\n"
+
+
+def block(style: str, *lines: str) -> str:
+    return f"{style}\n" + "".join(f"        {line}\n" for line in lines)  # deeper than any key it follows
+
+
+def trigger_vars(value: str) -> str:
+    return f"- trigger: state\n  entity_id: light.recall_a\n  variables:\n    level: {value}\n"
+
+
+def auto_vars(value: str) -> str:
+    return ("variables:\n  level: " + value + "\ntriggers:\n  - trigger: state\n    entity_id: light.recall_a\n"
+            "actions:\n  - action: light.turn_on\n    target:\n      entity_id: light.recall_a\n")
+
+
+def entity(value: str) -> str:
+    return f"- sensor:\n    - name: Recall level\n      state: {value}\n"
+
+
+def multi(value_lines: list[str], key: str = "      state: ") -> str:
+    return "- sensor:\n    - name: Recall level\n" + key + ">-\n" + "".join(f"        {x}\n" for x in value_lines)
+
+
+CASES += [
+    # --- T102 in YAML templates -----------------------------------------------------------
+    Case("T102", "action", "| int of states() in action data", data(f'"{{{{ {P} | int }}}}"'),
+         data(f'"{{{{ {P} | int(0) }}}}"')),
+    Case("T102", "action", "| float of a set in a >- block, guarded twin",
+         data(block(">-", f"{{% set p = {P} %}}", "{{ p | float * 2 }}")),
+         data(block(">-", f"{{% set p = {P} %}}", "{% if is_number(p) %}{{ p | float * 2 }}{% endif %}"))),
+    Case("T102", "action", "| float in step variables, | literal block", variables(block("|", f"{{{{ {P} | float }}}}")),
+         variables(block("|", f"{{{{ {P} | float if has_value('sensor.recall_power') else 0 }}}}"))),
+    Case("T102", "action", "float() of trigger state vs states()", variables(f'"{{{{ float({P}) }}}}"'),
+         variables('"{{ float(trigger.to_state.state) }}"')),
+    Case("T102", "condition", "template condition | float", cond(f'"{{{{ {P} | float > 3 and {P} | float < 9 }}}}"'),
+         cond(f'"{{{{ {P} | float(0) > 3 and {P} | float(0) < 9 }}}}"')),
+    Case("T102", "trigger", "trigger variables | float vs trigger.to_state", trigger_vars(f'"{{{{ {P} | float }}}}"'),
+         trigger_vars('"{{ trigger.to_state.state | float }}"')),
+    Case("T102", "trigger", "template trigger | int",
+         f"- trigger: template\n  value_template: \"{{{{ {P} | int > 4 }}}}\"\n",
+         f"- trigger: template\n  value_template: \"{{{{ {P} | int(0) > 4 }}}}\"\n"),
+    Case("T102", "automation", "automation variables | float", auto_vars(f'"{{{{ {P} | float }}}}"'),
+         auto_vars('"{{ this.state | float }}"')),
+    Case("T102", "template", "template entity state | float", entity(f'"{{{{ {P} | float * 2 }}}}"'),
+         entity(f'"{{{{ {P} | float(0) * 2 }}}}"')),
+    Case("T102", "template", "template entity >- block, this.state twin",
+         multi([f"{{% set p = {P} %}}", "{{ p | float", "   + 1 }}"]),
+         multi(["{% set p = this.state %}", "{{ p | float", "   + 1 }}"])),
+    Case("T102", "template", "single-quoted with '' escapes", entity("'{{ states(''sensor.recall_power'') | int }}'"),
+         entity("'{{ states(''sensor.recall_power'') | int(0) }}'")),
+    # --- T103 states-dot-state --------------------------------------------------------------
+    Case("T103", "action", "states.x.y.state in action data", data('"{{ states.sensor.recall_power.state }}"'),
+         data(f'"{{{{ {P} }}}}"')),
+    Case("T103", "template", "states.x.y.state in a template entity >- block",
+         multi(["{{ states.sensor.recall_power.state", "   | float(0) }}"]),
+         multi(["{{ states.sensor.recall_power.attributes.unit_of_measurement }}"])),
+    Case("T103", "condition", "states.x.y.state in a template condition",
+         cond("\"{{ states.light.recall_a.state == 'on' }}\""), cond("\"{{ 'states.light.recall_a.state' == 'on' }}\"")),
+    Case("T103", "macro", "states.x.y.state in a macro", macro("{{ states.sensor.recall_power.state }}"),
+         macro(f"{{{{ {P} }}}}{{# states.sensor.recall_power.state #}}")),
+    # --- T104 template-mutation -------------------------------------------------------------
+    Case("T104", "action", ".append in step variables", variables(block(">-", "{% set l = [] %}", "{{ l.append(1) }}")),
+         variables(block(">-", "{% set l = [] + [1] %}", "{{ l }}"))),
+    Case("T104", "template", ".update on a dict in a template entity",
+         entity("\"{% set d = {} %}{{ d.update({'a': 1}) }}\""), entity("\"{% set d = dict(a=1) %}{{ d.a }}\"")),
+    Case("T104", "macro", ".pop in a macro", macro("{% set l = [1, 2] %}{{ l.pop() }}"),
+         macro("{% set l = [1, 2] %}{{ l | last }}{{ 'l.pop()' }}")),
+    # --- R301 inside YAML templates ---------------------------------------------------------
+    Case("R301", "action", "states() id in action data", data("\"{{ states('sensor.recall_typo') | int(0) }}\""),
+         data(f'"{{{{ {P} | int(0) }}}}"'), quiet=("blueprint",)),
+    Case("R301", "condition", "is_state() id in a template condition",
+         cond("\"{{ is_state('light.recall_typo', 'on') }}\""), cond("\"{{ is_state('light.recall_a', 'on') }}\""),
+         quiet=("blueprint",)),
+    Case("R301", "template", "state_attr() id in a template entity >- block",
+         multi(["{{ state_attr('light.recall_typo',", "              'brightness') | int(0) }}"]),
+         multi(["{{ state_attr('light.recall_b',", "              'brightness') | int(0) }}"])),
+]
+
+# Templates inside the YAML that the scan leaves alone (origin unknown): a script field or a
+# repeat's item. The same precision-first rule as a macro parameter.
+GAPS += [
+    Case("T102", "action", "script field or loop item (origin unknown)", variables('"{{ repeat.item | float }}"'), ""),
+]

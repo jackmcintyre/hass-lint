@@ -52,7 +52,8 @@ class LList(list, Node):
 
 
 class LStr(str, Node):
-    pass
+    style: str | None = None  # the YAML scalar style: None (plain), "'", '"', "|" or ">"
+    end: tuple | None = None  # where the scalar ends in its file: (0-based line, 0-based column)
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,9 @@ class Tree:
                 return Placeholder(tag, node.value, node.start_mark.line + 1, node.start_mark.column + 1)
             value = loader.construct_object(node)
             if isinstance(value, str):
-                return _mark(LStr(value), node, rel)
+                out = _mark(LStr(value), node, rel)
+                out.style, out.end = node.style, (node.end_mark.line, node.end_mark.column)
+                return out
             return value
         if isinstance(node, yaml.SequenceNode):
             out = _mark(LList(), node, rel)

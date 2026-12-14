@@ -431,7 +431,7 @@ def r301(model: Model, config) -> list[Finding]:
             f"{written} in this {ref.where} is not in the entity inventory ({config.inventory_name}) "
             f"and no package here declares it; correct the id or declare the entity.{hint} "
         )
-        if ref.where == "macro file":
+        if ref.where in ("macro file", "template"):
             msg += ("Only ids written literally in a state function (`states('x.y')`, `is_state('x.y', ...)` "
                     "and the like) or as `states.x.y` are checked. HA renders an unknown id as unknown or none, "
                     "without an error")
@@ -439,8 +439,7 @@ def r301(model: Model, config) -> list[Finding]:
             msg += ("Only the keys HA's card docs define for entities are read, not custom cards' own keys. "
                     "The card shows \"Entity not available\" instead")
         else:
-            msg += (f"Only literal ids are checked, not ids inside templates. HA {dep.CORE_VERSION} only logs a "
-                    f"warning at runtime for an unknown target")
+            msg += f"HA {dep.CORE_VERSION} only logs a warning at runtime for an unknown target"
         out.append(Finding(ref.file, ref.line, ref.col, "R301", "unknown-entity", msg))
     return out
 
@@ -450,7 +449,15 @@ def r301(model: Model, config) -> list[Finding]:
 # when rendering template '...' but no default was specified" (the same message comes from `int`).
 # Resolution: "Give the function a default value to use instead, for example, `| float(0)`".
 # Checked in macro files (custom_templates/*.jinja), where a macro is rendered from every
-# template that imports it.
+# template that imports it, and (0.7.0) in every template inside the checked YAML. In YAML, a value
+# from `trigger`, `this` or the automation's variables is known only at run time, so it is not reported.
+
+
+def _template_ignore(code: str, file: str) -> str:
+    if file.endswith(".jinja"):
+        return f"`{{# hass-lint: ignore[{code}] <reason> #}}` on the line above"
+    return (f"`# hass-lint: ignore[{code}] <reason>` on the line above, or "
+            f"`{{# hass-lint: ignore[{code}] <reason> #}}` on the line above inside a multi-line template")
 
 
 def t102(model: Model, _config) -> list[Finding]:
@@ -463,9 +470,53 @@ def t102(model: Model, _config) -> list[Finding]:
                f"is unavailable or unknown, or the attribute is missing, the template stops "
                f"with \"{c.name} got invalid input ... but no default was specified\". Give it a default, such "
                f"as {example}, or check the value first (`has_value` for an entity's state). If the value is "
-               f"checked before this line, add `{{# hass-lint: ignore[T102] <reason> #}}` on the line above"
+               f"checked before this line, add {_template_ignore('T102', c.file)}"
                ' (HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/)')
         out.append(Finding(c.file, c.line, c.col, "T102", "conversion-needs-default", msg))
+    return out
+
+
+# --- T103 states-dot-state ------------------------------------------------------------
+# Official: HA docs, "Troubleshooting template errors", "UndefinedError: 'None' has no attribute
+# 'state'": `states.sensor.temperature.state` fails when the entity does not exist or is not set up
+# yet. Resolution: "Use `states('sensor.temperature')` instead. The function version returns the text
+# 'unknown' for missing entities instead of raising an error, which is safer."
+
+_ERRORS_PAGE = 'HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/'
+
+
+def t103(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, eid in model.usages:
+        if code != "T103":
+            continue
+        msg = (f"`states.{eid}.state` reads the state through the state object: when `{eid}` does not exist "
+               f"or is not set up yet, `states.{eid}` is none and the template fails with \"'None' has no "
+               f"attribute 'state'\" once the value is used. Use `states('{eid}')`, which gives 'unknown' "
+               f"instead. To keep it, add {_template_ignore('T103', file)} ({_ERRORS_PAGE})")
+        out.append(Finding(file, line, col, "T103", "states-dot-state", msg))
+    return out
+
+
+# --- T104 template-mutation ------------------------------------------------------------
+# Official: HA docs, "Troubleshooting template errors", "SecurityError: access to attribute 'append'
+# of 'list' object is unsafe": templates "don't allow changing lists or dictionaries ... Calling
+# `append`, `update`, or `pop` causes this error right away". Resolution: build a new list, or use a
+# namespace. HA's TemplateEnvironment is Jinja's ImmutableSandboxedEnvironment (core
+# helpers/template/__init__.py), which refuses each method in beyond.MUTATORS.
+
+
+def t104(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, method in model.usages:
+        if code != "T104":
+            continue
+        msg = (f"`.{method}(...)` changes a list, dictionary or set in place, which HA's template sandbox "
+               f"refuses: the template fails with \"SecurityError: access to attribute '{method}' ... is "
+               f"unsafe\". Build a new value instead, such as `{{% set items = items + ['new'] %}}`, or collect "
+               f"values in a loop with a `namespace`. To keep it, add {_template_ignore('T104', file)} "
+               f"({_ERRORS_PAGE})")
+        out.append(Finding(file, line, col, "T104", "template-mutation", msg))
     return out
 
 
@@ -640,6 +691,8 @@ REGISTRY = (
     ("A201", "route-via-script", "house", a201),
     ("R301", "unknown-entity", "official", r301),
     ("T102", "conversion-needs-default", "official", t102),
+    ("T103", "states-dot-state", "official", t103),
+    ("T104", "template-mutation", "official", t104),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
     ("D101", "deprecated-trigger-behavior", "official", d101),

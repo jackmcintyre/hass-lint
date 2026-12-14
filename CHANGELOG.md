@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Templates inside the YAML: every template string in the checked YAML (value templates, template conditions and triggers, action data, variables, template entities) is now scanned like a macro file. T102 conversion-needs-default runs there, and R301 unknown-entity checks the ids written in their state functions. A value from `trigger`, `this` or the automation's or script's variables is known only at run time and is not reported. Findings point at the line and column inside the YAML, inside `>-` and `|` blocks too.
+- T103 states-dot-state: `states.x.y.state` in any template; use `states('x.y')` (HA docs, Troubleshooting template errors).
+- T104 template-mutation: `.append()`, `.update()`, `.pop()` and the other in-place changes HA's template sandbox refuses.
+- Opt-out inside a multi-line YAML template: a Jinja comment, `{# hass-lint: ignore[T102] <reason> #}`, on its own line above.
+
 ## 0.6.0
 
 - Custom integrations: seven [Integration Quality Scale](https://contributors.home-assistant.io/core/quality-scale/) rules, checked the way core checks its own integrations. Bronze: Q101 runtime-data, Q102 action-setup, Q103 unique-config-entry (a warning), Q104 test-before-setup, Q105 common-modules. Silver: Q201 config-entry-unloading, Q202 parallel-updates. The scale is a guide for custom integrations, and every message says so.

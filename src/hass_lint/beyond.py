@@ -645,3 +645,46 @@ def dashboard_refs(data, rel: str, pos) -> list[Ref]:
 
     visit(data, (rel, 0, 0))
     return out
+
+
+# --- T103 states-dot-state, T104 template-mutation ---------------------------------------
+# Both come from HA's "Troubleshooting template errors" page and apply to every template: macro files
+# and the templates inside YAML.
+
+_DOT_STATE = re.compile(r"(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)\.state\b", re.IGNORECASE)
+# The methods Jinja's ImmutableSandboxedEnvironment refuses on a list, dict or set (jinja2/sandbox.py,
+# `_mutable_spec`), which HA's TemplateEnvironment extends (core helpers/template/__init__.py).
+MUTATORS = ("append", "extend", "insert", "remove", "pop", "popitem", "clear", "update", "setdefault", "sort",
+            "reverse", "add", "discard", "difference_update", "symmetric_difference_update")
+_MUTATE = re.compile(r"(?<=[\w)\]])\s*\.\s*(" + "|".join(sorted(MUTATORS, key=len, reverse=True)) + r")\s*\(")
+
+
+@dataclass
+class Usage:
+    """A T103 or T104 finding in a template: the offset is into the scanned text."""
+
+    code: str
+    offset: int
+    detail: str
+
+
+def scan_usages(text: str) -> list[Usage]:
+    out = []
+    for a, b in _blocks(text):
+        masked = _mask_strings(text[a:b])
+        for m in _DOT_STATE.finditer(masked):
+            out.append(Usage("T103", a + m.start(), f"{m.group(1)}.{m.group(2)}"))
+        for m in _MUTATE.finditer(masked):
+            out.append(Usage("T104", a + m.start(1), m.group(1)))
+    return out
+
+
+def line_col(text: str):
+    """offset -> (1-based line, 1-based column) in `text`."""
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+
+    def pos(offset):
+        k = bisect.bisect_right(starts, offset) - 1
+        return k + 1, offset - starts[k] + 1
+
+    return pos

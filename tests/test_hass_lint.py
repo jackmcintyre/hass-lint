@@ -47,6 +47,14 @@ def run(capsys, *args):
     return code, out.out.splitlines(), out.err
 
 
+def run_only(capsys, rule):
+    """One rule's findings, for a test about that rule: since 0.7.0 the same templates also meet the
+    template rules (T102, T103, R301 inside templates)."""
+    _code, lines, err = run(capsys)
+    lines = [line for line in lines if f" {rule} " in line]
+    return (1 if lines else 0), lines, err
+
+
 # --- T101 -------------------------------------------------------------------
 
 
@@ -65,7 +73,7 @@ def test_t101_flags_single_state_template(repo, capsys):
             actions: []
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1
     assert len(lines) == 1
     assert lines[0].startswith("packages/a.yaml:7:9 T101 native-first-condition ")
@@ -83,7 +91,7 @@ def test_t101_not_is_state_names_fail_open_exception(repo, capsys):
                 value_template: "{{ not is_state('input_boolean.vacation_mode', 'on') }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1
     assert "`condition: not`" in lines[0]
     assert ("If input_boolean.vacation_mode is missing, this template passes and the run continues; the native "
@@ -108,7 +116,7 @@ def test_t101_states_comparisons_and_lists(repo, capsys):
                 value_template: "{{ states('select.study_mode') == 'unknown' }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 3  # 'unknown' is left alone: states() returns it for a missing entity
     assert '`condition: not` with `condition: state`, `entity_id: select.study_mode`, `state: "quiet"`' in lines[0]
     assert 'Not a state condition on the other states (such as `state: "off"`)' in lines[0]
@@ -133,7 +141,7 @@ def test_t101_other_spellings_of_one_state_check(repo, capsys):
                 value_template: "{{ 'on' == states('light.living_room') }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 3
     assert '`entity_id: light.living_room`, `state: "on"` instead' in lines[0]
     assert "If light.living_room is missing, both forms stop the run: the native form with an error in the log, this template quietly" in lines[0]
@@ -163,7 +171,7 @@ def test_t101_under_not_a_missing_entity_lets_the_template_pass(repo, capsys):
                             value_template: "{{ is_state('lock.front_door', 'locked') }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 2
     assert ("If lock.front_door is missing, this template passes (it sits under `condition: not`) and the run "
             "continues; the native form stops it with an error. If the step must fail open") in lines[0]
@@ -183,7 +191,7 @@ def test_t101_negated_check_on_unavailable_names_only_the_other_special_state(re
                 value_template: "{{ states.light.living_room.state not in ['unavailable', 'unknown'] }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 2
     assert "`not` also passes when light.living_room is unknown, and" in lines[0]
     assert "unavailable or unknown" not in lines[0]
@@ -204,7 +212,7 @@ def test_t101_is_state_attr_and_if_else(repo, capsys):
                   {% if is_state('light.living_room', 'on') %}false{% else %}true{% endif %}
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 2
     assert '`entity_id: light.living_room`, `attribute: color_mode`, `state: "xy"` instead' in lines[0]
     assert '`condition: not` with `condition: state`, `entity_id: light.living_room`, `state: "on"`' in lines[1]
@@ -226,7 +234,7 @@ def test_t101_attribute_numbers_and_booleans_stay_unquoted(repo, capsys):
                 value_template: "{{ is_state_attr('light.living_room', 'brightness', '255') }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 3
     assert "`attribute: brightness`, `state: 255` instead" in lines[0]
     assert "`attribute: occupied`, `state: true` instead" in lines[1]
@@ -249,7 +257,7 @@ def test_t101_float_without_default_on_unavailable(repo, capsys):
                     value_template: "{{ states('sensor.lux') | float > 3 }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 2
     assert "If sensor.lux is unavailable or unknown, both forms stop the run: this template with an error, the native form quietly" in lines[0]
     assert ("If sensor.lux is unavailable or unknown, this template raises an error and stops the run, while the "
@@ -274,7 +282,7 @@ def test_t101_under_not_with_siblings_says_it_depends(repo, capsys):
                         state: "on"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 1
     assert ("If lock.front_door is missing, the native form raises an error where this template does not; whether "
             "that stops the run depends on the other conditions in this `not` block") in lines[0]
@@ -294,7 +302,7 @@ def test_t101_comment_marks_inside_a_string_are_text(repo, capsys):
                 value_template: "{{ is_state('light.living_room', 'on') }}{# {{ is_state('light.x', 'on') }} #}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 2
     assert '`state: "{#x#}"` instead' in lines[0]
     assert "`entity_id: light.living_room`" in lines[1]
@@ -316,7 +324,7 @@ def test_t101_numeric_and_shorthand(repo, capsys):
                 then: []
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1
     assert len(lines) == 1
     assert "`condition: numeric_state`, `entity_id: sensor.lux`, `below: 30`" in lines[0]
@@ -338,7 +346,7 @@ def test_t101_flags_strict_comparisons(repo, capsys):
             actions: []
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 2
     assert "`above: 5`" in lines[0]
     assert "`below: 2.5`" in lines[1]
@@ -360,7 +368,7 @@ def test_t101_leaves_inclusive_comparisons_alone(repo, capsys):
             actions: []
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 0 and lines == []
 
 
@@ -380,7 +388,7 @@ def test_t101_leaves_real_templates_alone(repo, capsys):
             actions: []
         """,
     )
-    assert run(capsys)[0] == 0
+    assert run_only(capsys, "T101")[0] == 0
 
 
 # --- A201 -------------------------------------------------------------------
@@ -806,13 +814,13 @@ def test_t101_leaves_int_and_malformed_limits_alone(repo, capsys):
             actions: []
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 0 and lines == []
 
 
 def test_t101_default_message_names_unavailable_and_unknown(repo, capsys):
     repo("a.yaml", "automation:\n  - id: a\n    triggers: []\n    conditions:\n      - \"{{ states('sensor.lux')|float(0) > 5 }}\"\n    actions: []\n")
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and "false, quietly, when the state is unavailable or unknown" in lines[0]
     assert "`float(0)` turns those states into a number" in lines[0]
 
@@ -836,7 +844,7 @@ def test_t101_skips_repeat_while_and_until(repo, capsys):
                   sequence: []
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 0 and lines == []
 
 
@@ -850,11 +858,11 @@ def test_t101_flags_shorthand_condition_step(repo, capsys):
               - condition: "{{ is_state('light.living_room', 'on') }}"
         """,
     )
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and len(lines) == 1 and " T101 " in lines[0] and lines[0].startswith("packages/a.yaml:4:")
 
 
 def test_t101_says_a_missing_entity_is_logged_only_by_the_native_step(repo, capsys):
     repo("a.yaml", "script:\n  s:\n    sequence:\n      - condition: \"{{ is_state('light.x', 'on') }}\"\n")
-    code, lines, _ = run(capsys)
+    code, lines, _ = run_only(capsys, "T101")
     assert code == 1 and "If light.x is missing, both forms stop the run: the native form with an error in the log, this template quietly." in lines[0]

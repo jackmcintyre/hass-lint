@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, beyond, integrations, loader
+from . import __version__, beyond, integrations, loader, templates
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import walk
@@ -131,6 +131,8 @@ def _beyond(cfg, macros, dashboards, model, files, notes):
         refs, conversions = beyond.scan_jinja(text, rel)
         model.refs += refs
         model.conversions += conversions
+        pos = beyond.line_col(text)
+        model.usages += [(u.code, rel, *pos(u.offset), u.detail) for u in beyond.scan_usages(text)]
 
     def pos(node, fallback):
         if isinstance(node, loader.Node) and node.line:
@@ -312,10 +314,15 @@ def run(cfg, paths) -> list[Finding]:
     for tree in trees:
         files.update(tree.files)
     model = walk(loaded, blueprints)
+    scanned = templates.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints], files)
+    model.refs += scanned.refs
+    model.conversions += scanned.conversions
+    model.usages += scanned.usages
     _beyond(cfg, *_extras(cfg, paths, config_dirs, extra_notes), model, files, extra_notes)
     _integrations(cfg, config_dirs, integ_dirs, model, files, extra_notes, meta)
     for rel, (text, spans) in sorted(files.items()):
         ignores[rel] = _ignores(text, spans)
+        ignores[rel].update(scanned.ignores.get(rel, {}))  # `{# hass-lint: ignore[...] #}` inside a YAML template
         for n, (codes, reason, _c) in ignores[rel].items():
             unknown = sorted(codes - RULE_CODES)
             if unknown or not codes:
