@@ -1,0 +1,168 @@
+"""Planted mistakes for the recall suite (#2): one known violation per case, each with a
+near-miss twin that must not be flagged.
+
+A case is (rule, kind, shape, bad, twin). `bad` and `twin` are YAML for one item of the given
+kind, written as a list item ("- ...") with no indent. The harness (harness.py) plants each one
+in every place real configs put that kind of item, so one case is many checks.
+
+Kinds and where they are planted:
+- condition: a conditions list item. Planted in automation conditions, an `and`, choose, if, a
+  condition step, a repeat's sequence and a script, in an automation that is included, inline,
+  in a package, or in a blueprint. A bare template string is a condition but not a step, so a
+  case marked `step=False` skips the places that need a step.
+- action: an action step, planted in automation actions, choose, if/then, a repeat's sequence,
+  parallel and a script, and the same containers.
+- trigger: an automation trigger, a wait_for_trigger and a trigger-based template block.
+- automation: the keys of one automation (no leading "- "), planted as an automation and as a
+  blueprint's body.
+- template: one item of a `template:` list.
+
+`quiet` names places where the rule must stay silent by design, even on `bad`: T101 skips a
+repeat's while/until, and R301 skips blueprints (their ids come from `!input`).
+
+GAPS are shapes a rule is meant to cover but does not yet. They are planted and expected NOT to
+be flagged, so the recall figure counts them as misses instead of hiding them; fixing one means
+moving it into CASES.
+
+Entity names are generic on purpose: this repo is public.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Case:
+    rule: str
+    kind: str
+    shape: str
+    bad: str
+    twin: str
+    step: bool = True  # also valid as an action step
+    quiet: tuple[str, ...] = field(default_factory=tuple)
+
+
+def cond(body: str) -> str:
+    return f"- condition: template\n  value_template: {body}\n"
+
+
+T101_QUIET = ("repeat_while", "repeat_until")
+
+CASES = [
+    # --- T101 native-first-condition ----------------------------------------------------
+    Case("T101", "condition", "is_state", cond("\"{{ is_state('light.recall_a', 'on') }}\""),
+         cond("\"{{ is_state('light.recall_a', 'on') and is_state('light.recall_b', 'on') }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "not is_state", cond("\"{{ not is_state('input_boolean.recall_flag', 'on') }}\""),
+         cond("\"{{ not is_state('input_boolean.recall_flag', 'on') or is_state('light.recall_b', 'on') }}\""),
+         quiet=T101_QUIET),
+    Case("T101", "condition", "states() ==", cond("\"{{ states('light.recall_a') == 'on' }}\""),
+         cond("\"{{ states('light.recall_a') == 'unknown' }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "states() !=", cond("\"{{ states('light.recall_a') != 'on' }}\""),
+         cond("\"{{ states('light.recall_a') != 'unknown' }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "states() in [...]",
+         cond("\"{{ states('alarm_control_panel.recall_alarm') in ['armed_home', 'armed_away'] }}\""),
+         cond("\"{{ states('alarm_control_panel.recall_alarm') in ['armed_home', 'unknown'] }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "states() not in [...]",
+         cond("\"{{ states('alarm_control_panel.recall_alarm') not in ['armed_home', 'armed_away'] }}\""),
+         cond("\"{{ states('alarm_control_panel.recall_alarm') not in [some_list] }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "float <", cond("\"{{ states('sensor.recall_power') | float < 100 }}\""),
+         cond("\"{{ states('sensor.recall_power') | float <= 100 }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "float(0) >", cond("\"{{ states('sensor.recall_power') | float(0) > 100 }}\""),
+         cond("\"{{ states('sensor.recall_power') | int > 100 }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "multi-line >-",
+         "- condition: template\n  value_template: >-\n    {{ not is_state('input_boolean.recall_flag',\n                    'on') }}\n",
+         "- condition: template\n  value_template: >-\n    {{ not is_state('input_boolean.recall_flag', 'on')\n       or is_state('light.recall_b', 'on') }}\n",
+         quiet=T101_QUIET),
+    Case("T101", "condition", "multi-line |",
+         "- condition: template\n  value_template: |\n    {{ states('light.recall_a') != 'on' }}\n",
+         "- condition: template\n  value_template: |\n    {{ states.light.recall_a.last_changed < states.light.recall_b.last_changed }}\n",
+         quiet=T101_QUIET),
+    Case("T101", "condition", "whitespace control {{- -}}", cond("\"{{- is_state('light.recall_a', 'on') -}}\""),
+         cond("\"{{- is_state_attr('light.recall_a', 'brightness', 255) -}}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "shorthand condition: \"{{ }}\"",
+         "- condition: \"{{ is_state('light.recall_a', 'on') }}\"\n",
+         "- condition: \"{{ is_state('light.recall_a', 'on') or is_state('light.recall_b', 'on') }}\"\n",
+         quiet=T101_QUIET),
+    Case("T101", "condition", "shorthand bare string", "- \"{{ states('light.recall_a') == 'on' }}\"\n",
+         "- \"{{ states('light.recall_a') == states('light.recall_b') }}\"\n", step=False, quiet=T101_QUIET),
+    # --- R301 unknown-entity ------------------------------------------------------------
+    Case("R301", "condition", "state condition",
+         "- condition: state\n  entity_id: light.recall_missing\n  state: \"on\"\n",
+         "- condition: state\n  entity_id: light.recall_a\n  state: \"on\"\n", quiet=("blueprint",)),
+    Case("R301", "action", "action target",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_missing\n",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n", quiet=("blueprint",)),
+    Case("R301", "action", "entity_id in data",
+         "- action: light.turn_on\n  data:\n    entity_id: light.recall_missing\n",
+         "- action: light.turn_on\n  data:\n    entity_id: \"{{ 'light.recall_' ~ 'missing' }}\"\n", quiet=("blueprint",)),
+    Case("R301", "trigger", "state trigger",
+         "- trigger: state\n  entity_id: light.recall_missing\n",
+         "- trigger: state\n  entity_id: light.recall_b\n", quiet=("blueprint",)),
+    # --- K201 mixed-keys ----------------------------------------------------------------
+    Case("K201", "action", "service with action",
+         "- action: light.turn_on\n  service: light.turn_off\n  target:\n    entity_id: light.recall_a\n",
+         "- action: light.turn_off\n  target:\n    entity_id: light.recall_a\n"),
+    Case("K201", "trigger", "platform with trigger",
+         "- trigger: state\n  platform: state\n  entity_id: light.recall_b\n",
+         "- trigger: state\n  entity_id: light.recall_b\n"),
+    Case("K201", "automation", "trigger with triggers",
+         "trigger:\n  - trigger: state\n    entity_id: light.recall_a\ntriggers:\n  - trigger: state\n    entity_id: light.recall_b\nactions:\n  - action: light.turn_on\n    target:\n      entity_id: light.recall_a\n",
+         "triggers:\n  - trigger: state\n    entity_id: light.recall_a\n  - trigger: state\n    entity_id: light.recall_b\nactions:\n  - action: light.turn_on\n    target:\n      entity_id: light.recall_a\n"),
+    # --- K202 legacy-keys ---------------------------------------------------------------
+    Case("K202", "action", "service:", "- service: light.turn_on\n  target:\n    entity_id: light.recall_a\n",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n"),
+    Case("K202", "trigger", "platform:", "- platform: state\n  entity_id: light.recall_b\n",
+         "- trigger: state\n  entity_id: light.recall_b\n"),
+    Case("K202", "automation", "singular top-level keys",
+         "trigger:\n  - trigger: state\n    entity_id: light.recall_a\naction:\n  - action: light.turn_on\n    target:\n      entity_id: light.recall_a\n",
+         "triggers:\n  - trigger: state\n    entity_id: light.recall_a\nactions:\n  - action: light.turn_on\n    target:\n      entity_id: light.recall_a\n"),
+    Case("K202", "template", "trigger: in a template block",
+         "- trigger:\n    - trigger: time_pattern\n      minutes: /5\n  sensor:\n    - name: Recall K202\n      state: \"{{ 1 }}\"\n",
+         "- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  sensor:\n    - name: Recall K202\n      state: \"{{ 1 }}\"\n"),
+    # --- D101 deprecated-trigger-behavior -------------------------------------------------
+    Case("D101", "trigger", "behavior: any",
+         "- trigger: light.turned_on\n  target:\n    entity_id: light.recall_a\n  options:\n    behavior: any\n",
+         "- trigger: light.turned_on\n  target:\n    entity_id: light.recall_a\n  options:\n    behavior: each\n"),
+    Case("D101", "trigger", "behavior: last",
+         "- trigger: light.turned_on\n  target:\n    entity_id: light.recall_a\n  options:\n    behavior: last\n",
+         "- trigger: light.turned_on\n  target:\n    entity_id: light.recall_a\n  options:\n    behavior: all\n"),
+    # --- D102 deprecated-template-option ----------------------------------------------------
+    Case("D102", "template", "attribute that is now an option",
+         "- sensor:\n    - name: Recall power\n      state: \"{{ 1 }}\"\n      attributes:\n        device_class: power\n",
+         "- sensor:\n    - name: Recall power\n      state: \"{{ 1 }}\"\n      device_class: power\n      attributes:\n        note: kept\n"),
+    Case("D102", "template", "weather *_template option",
+         "- weather:\n    - name: Recall weather\n      condition_template: \"{{ 'sunny' }}\"\n      temperature: \"{{ 20 }}\"\n",
+         "- weather:\n    - name: Recall weather\n      condition: \"{{ 'sunny' }}\"\n      temperature: \"{{ 20 }}\"\n"),
+    Case("D102", "template", "light temperature in mireds",
+         "- light:\n    - name: Recall lamp\n      temperature: \"{{ 300 }}\"\n",
+         "- light:\n    - name: Recall lamp\n      level: \"{{ 128 }}\"\n"),
+    # --- D103 template-actions-need-trigger -------------------------------------------------
+    Case("D103", "template", "actions with no triggers",
+         "- actions:\n    - action: light.turn_on\n      target:\n        entity_id: light.recall_a\n  sensor:\n    - name: Recall D103\n      state: \"{{ 1 }}\"\n",
+         "- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  actions:\n    - action: light.turn_on\n      target:\n        entity_id: light.recall_a\n  sensor:\n    - name: Recall D103\n      state: \"{{ 1 }}\"\n"),
+    # --- A201 route-via-script (house; routes in the harness's hass-lint.toml) -------------
+    Case("A201", "action", "routed service called directly",
+         "- action: notify.mobile_app_recall\n  data:\n    message: hi\n",
+         "- action: script.notify_everyone\n  data:\n    message: hi\n"),
+    Case("A201", "action", "routed service under service:",
+         "- service: notify.mobile_app_recall\n  data:\n    message: hi\n",
+         "- service: notify.persistent_notification\n  data:\n    message: hi\n"),
+    # --- H001 / H002 opt-out housekeeping ---------------------------------------------------
+    Case("H001", "condition", "ignore without a reason",
+         "# hass-lint: ignore[T101]\n" + cond("\"{{ is_state('light.recall_a', 'on') }}\""),
+         "# hass-lint: ignore[T101] must fail open\n" + cond("\"{{ is_state('light.recall_a', 'on') }}\"")),
+    Case("H002", "condition", "ignore naming an unknown rule",
+         "# hass-lint: ignore[T999] a reason\n" + cond("\"{{ is_state('light.recall_a', 'on') }}\""),
+         "# hass-lint: ignore[T101] a reason\n" + cond("\"{{ is_state('light.recall_a', 'on') }}\"")),
+]
+
+# Shapes T101 should cover and does not yet (each one names its native form).
+GAPS = [
+    Case("T101", "condition", "states.<entity>.state ==  (state: on)",
+         cond("\"{{ states.light.recall_a.state == 'on' }}\""), ""),
+    Case("T101", "condition", "is_state with a list  (state: [a, b])",
+         cond("\"{{ is_state('alarm_control_panel.recall_alarm', ['armed_home', 'armed_away']) }}\""), ""),
+    Case("T101", "condition", "reversed 'on' == states()  (state: on)",
+         cond("\"{{ 'on' == states('light.recall_a') }}\""), ""),
+]

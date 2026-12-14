@@ -1,0 +1,176 @@
+"""Plants a case (cases.py) in each place its kind can go, runs hass-lint over the folder, and
+reports which codes came back. Used by test_recall.py and by `python tests/recall/report.py`."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import tempfile
+import textwrap
+from pathlib import Path
+
+from hass_lint.cli import main
+
+TOML = """paths = ["."]
+inventory = "entities.txt"
+select = ["ALL"]
+
+[routes."notify.mobile_app_*"]
+via = "script.notify_everyone"
+"""
+
+INVENTORY = """light.recall_a
+light.recall_b
+sensor.recall_power
+input_boolean.recall_flag
+alarm_control_panel.recall_alarm
+"""
+
+ACTION_OK = "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n"
+TRIGGER_OK = "- trigger: state\n  entity_id: light.recall_a\n"
+COND_OK = '- condition: state\n  entity_id: light.recall_a\n  state: "on"\n'
+
+
+def ind(text: str, n: int) -> str:
+    return textwrap.indent(text, " " * n)
+
+
+def automation(triggers=TRIGGER_OK, conditions="", actions=ACTION_OK) -> str:
+    out = "triggers:\n" + ind(triggers, 2)
+    if conditions:
+        out += "conditions:\n" + ind(conditions, 2)
+    return out + "actions:\n" + ind(actions, 2)
+
+
+def script(steps: str) -> str:
+    return "sequence:\n" + ind(steps, 2)
+
+
+# Each placement turns one item into (container kind, text): an automation body, a script body
+# or a template-block item.
+def _condition(place: str, c: str):
+    return {
+        "conditions": ("automation", automation(conditions=c)),
+        "and": ("automation", automation(conditions="- condition: and\n  conditions:\n" + ind(c, 4))),
+        "choose": ("automation", automation(actions="- choose:\n    - conditions:\n" + ind(c, 8)
+                                            + "      sequence:\n" + ind(ACTION_OK, 8))),
+        "if": ("automation", automation(actions="- if:\n" + ind(c, 4) + "  then:\n" + ind(ACTION_OK, 4))),
+        "condition_step": ("automation", automation(actions=c + ACTION_OK)),
+        "repeat_sequence": ("automation", automation(actions="- repeat:\n    count: 2\n    sequence:\n"
+                                                     + ind(c, 6) + ind(ACTION_OK, 6))),
+        "script": ("script", script(c + ACTION_OK)),
+        "repeat_while": ("automation", automation(actions="- repeat:\n    while:\n" + ind(c, 6)
+                                                  + "    sequence:\n" + ind(ACTION_OK, 6))),
+        "repeat_until": ("automation", automation(actions="- repeat:\n    until:\n" + ind(c, 6)
+                                                  + "    sequence:\n" + ind(ACTION_OK, 6))),
+    }[place]
+
+
+def _action(place: str, a: str):
+    return {
+        "actions": ("automation", automation(actions=a)),
+        "choose": ("automation", automation(actions="- choose:\n    - conditions:\n" + ind(COND_OK, 8)
+                                            + "      sequence:\n" + ind(a, 8))),
+        "if": ("automation", automation(actions="- if:\n" + ind(COND_OK, 4) + "  then:\n" + ind(a, 4))),
+        "repeat_sequence": ("automation", automation(actions="- repeat:\n    count: 2\n    sequence:\n" + ind(a, 6))),
+        "parallel": ("automation", automation(actions="- parallel:\n" + ind(a, 4))),
+        "script": ("script", script(a)),
+    }[place]
+
+
+def _trigger(place: str, t: str):
+    return {
+        "triggers": ("automation", automation(triggers=t)),
+        "wait_for_trigger": ("automation", automation(actions="- wait_for_trigger:\n" + ind(t, 4))),
+        "template_block": ("template", "- triggers:\n" + ind(t, 4)
+                           + '  sensor:\n    - name: Recall trigger\n      state: "{{ 1 }}"\n'),
+    }[place]
+
+
+PLACEMENTS = {
+    "condition": (_condition, ["conditions", "and", "choose", "if", "condition_step", "repeat_sequence", "script"],
+                  ["repeat_while", "repeat_until"]),
+    "action": (_action, ["actions", "choose", "if", "repeat_sequence", "parallel", "script"], []),
+    "trigger": (_trigger, ["triggers", "wait_for_trigger", "template_block"], []),
+    "automation": (lambda _p, body: ("automation", body), ["automation"], []),
+    "template": (lambda _p, item: ("template", item), ["template"], []),
+}
+STEP_PLACES = {"condition_step", "repeat_sequence", "script"}
+CONTAINERS = ["include", "inline", "package", "blueprint"]
+
+
+def places(case) -> list[tuple[str, str]]:
+    """(placement, container) for a case. Every placement is planted through an !include; the
+    first is also planted inline in configuration.yaml, in a package and in a blueprint. The
+    places where the rule is silent by design (repeat while/until) come last."""
+    _, main_places, extra = PLACEMENTS[case.kind]
+    if not case.step:
+        main_places = [p for p in main_places if p not in STEP_PLACES]
+    out = [(p, "include") for p in main_places]
+    for container in CONTAINERS[1:]:
+        if container == "blueprint" and case.kind == "template":
+            continue  # template blueprints are not checked (a note, not a finding)
+        out.append((main_places[0], container))
+    out += [(p, "include") for p in extra]
+    return out
+
+
+def is_quiet(case, place: str, container: str) -> bool:
+    return place in case.quiet or container in case.quiet
+
+
+def files_for(case, item: str, place: str, container: str) -> dict[str, str]:
+    kind, text = PLACEMENTS[case.kind][0](place, item)
+    if container == "blueprint":
+        domain = "script" if kind == "script" else "automation"
+        return {"configuration.yaml": "default_config:\n",
+                f"blueprints/{domain}/recall/recall.yaml":
+                    f"blueprint:\n  name: Recall\n  domain: {domain}\n" + text}
+    block = {
+        "automation": "automation:\n" + ind("- id: recall\n" + ind(text, 2), 2),
+        "script": "script:\n" + ind("recall:\n" + ind(text, 2), 2),
+        "template": "template:\n" + ind(text, 2),
+    }[kind]
+    if container == "inline":
+        return {"configuration.yaml": block}
+    if container == "package":
+        return {"configuration.yaml": "homeassistant:\n  packages: !include_dir_named packages\n",
+                "packages/recall.yaml": block}
+    key, body = block.split("\n", 1)
+    name = {"automation": "automations.yaml", "script": "scripts.yaml", "template": "templates.yaml"}[kind]
+    return {"configuration.yaml": f"{key} !include {name}\n", name: textwrap.dedent(body)}
+
+
+def codes(files: dict[str, str]) -> list[str]:
+    """Run hass-lint on a folder holding `files`; return the codes it reported."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "hass-lint.toml").write_text(TOML)
+        (root / "entities.txt").write_text(INVENTORY)
+        for name, body in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        here = os.getcwd()
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            os.chdir(root)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                exit_code = main(["check"])
+        finally:
+            os.chdir(here)
+    if exit_code == 2:
+        raise RuntimeError(f"hass-lint could not read the planted config: {err.getvalue().strip()}")
+    return [line.split()[1] for line in out.getvalue().splitlines()]
+
+
+def checks(cases):
+    """Every (case, place, container, item, which, expect) the suite runs. `which` is "bad" or
+    "twin"; expect is True when the case's rule must be reported."""
+    for case in cases:
+        for place, container in places(case):
+            quiet = is_quiet(case, place, container)
+            yield case, place, container, case.bad, "bad", not quiet
+            if case.twin:
+                yield case, place, container, case.twin, "twin", False

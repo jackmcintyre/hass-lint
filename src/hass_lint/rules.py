@@ -55,6 +55,12 @@ _T101_SOURCE = (
 _Q = r"""(['"])"""
 _ID = r"([a-z0-9_]+\.[a-z0-9_]+)"
 _IS_STATE = re.compile(r"^\{\{-?\s*(not\s+)?is_state\(\s*" + _Q + _ID + r"\2\s*,\s*" + _Q + r"([^'\"]*)\4\s*\)\s*-?\}\}$")
+# `states('<entity>') == '<state>'` and `!=`; `states('<entity>') in [...]` and `not in` (#1).
+# Comparisons with 'unknown' are left alone: states() returns 'unknown' for an entity that does
+# not exist, so the template passes where the native condition would not.
+_STATES_CMP = re.compile(r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*(==|!=)\s*" + _Q + r"([^'\"]*)\4\s*-?\}\}$")
+_STATES_IN = re.compile(r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*(not\s+in|in)\s*\[([^\]]*)\]\s*-?\}\}$")
+_LIST_ITEM = re.compile(r"""\s*(['"])([^'"]*)\1\s*""")
 _NUMERIC = re.compile(
     r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float)(\([^)]*\))?\s*(<|>)(?!=)\s*(-?\d+(?:\.\d+)?)\s*-?\}\}$"
 )
@@ -79,6 +85,42 @@ def _missing(entity: str) -> str:
             f"logs nothing. ")
 
 
+def _quoted_list(text: str) -> list[str] | None:
+    """The strings of `'a', "b"`, or None if anything else is in the list."""
+    items = [x for x in text.split(",")]
+    if items and not items[-1].strip():
+        items = items[:-1]  # a trailing comma
+    out = []
+    for item in items:
+        m = _LIST_ITEM.fullmatch(item)
+        if not m:
+            return None
+        out.append(m.group(2))
+    return out or None
+
+
+def _state_check(body: str):
+    """(entity, states, negated) for a template that only checks one entity's state, else None."""
+    m = _IS_STATE.match(body)
+    if m:
+        return m.group(3), [m.group(5)], bool(m.group(1))
+    m = _STATES_CMP.match(body)
+    if m and m.group(5) != "unknown":
+        return m.group(2), [m.group(5)], m.group(3) == "!="
+    m = _STATES_IN.match(body)
+    if m:
+        states = _quoted_list(m.group(4))
+        if states and "unknown" not in states:
+            return m.group(2), states, m.group(3) != "in"
+    return None
+
+
+def _state_value(states: list[str]) -> str:
+    if len(states) == 1:
+        return f'`state: "{states[0]}"`'
+    return "`state: [" + ", ".join(f'"{x}"' for x in states) + "]`"
+
+
 def t101(model: Model, _config) -> list[Finding]:
     out = []
     for cond in model.conds:
@@ -93,13 +135,15 @@ def t101(model: Model, _config) -> list[Finding]:
         body = _template_body(cond.node)
         if body is None:
             continue
-        m = _IS_STATE.match(body)
-        if m:
-            negated, entity, state = m.group(1), m.group(3), m.group(5)
-            native = f'`condition: state`, `entity_id: {entity}`, `state: "{state}"`'
+        check = _state_check(body)
+        if check:
+            entity, states, negated = check
+            native = f"`condition: state`, `entity_id: {entity}`, {_state_value(states)}"
             if negated:
                 msg = (
                     f"this template only checks one entity's state; use `condition: not` with {native} inside it. "
+                    f"Not a state condition on the other states (such as `state: \"off\"`): like the template, "
+                    f"`not` also passes when {entity} is unavailable or unknown, and a state condition would not. "
                     f"The native form fails closed if {entity} is missing and the template fails open. "
                     + _missing(entity) +
                     f"If this is a "
