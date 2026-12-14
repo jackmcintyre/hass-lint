@@ -33,8 +33,12 @@ _RUN_TIME = re.compile(r"^(?:trigger\.|this\.|(?:to|from|new|old)_state\.)")
 # True: core helpers/event.py:878-901 (has_super_template, documented at :1227-1229), set up by
 # components/template/template_entity.py:526-552; a trigger-based entity renders them only after it passes
 # (components/template/trigger_entity.py:373). So what it guards is guarded in `state` and the attributes.
+# Only a template entity's availability gates the rest: the `template:` integration, or a legacy
+# `platform: template` entry. MQTT's availability_template does not gate value_template, and a `variables:`
+# action with keys called availability and state is not an entity.
 AVAILABILITY = ("availability", "availability_template")
 GUARDED_BY_AVAILABILITY = ("state", "attributes", "value_template", "attribute_templates")
+NOT_GATED = ("variables", "mqtt", "data", "data_template")
 _IGNORE = re.compile(r"\{#\s*hass-lint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*?)\s*#\}")
 
 
@@ -54,24 +58,27 @@ def _availability_guards(value) -> frozenset:
     m = re.fullmatch(r"\s*\{\{-?(.*?)-?\}\}\s*", str(value), re.DOTALL)
     if not m or "{{" in m.group(1):
         return frozenset()
-    return frozenset(k for k in beyond._test_guards(m.group(1)) if k.startswith("e:"))
+    return frozenset(beyond.avail_guards(m.group(1)))
 
 
-def strings(data, out=None, seen=None, outer=frozenset(), in_data=False):
+def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=False):
     """(template string, guards from its entity's availability) for each template string under `data`,
     once (an included file can be reached twice)."""
     out = [] if out is None else out
     seen = set() if seen is None else seen
     if isinstance(data, dict):
-        avail = next((_availability_guards(data[k]) for k in AVAILABILITY if k in data), frozenset())
+        gated = gated or data.get("platform") == "template"
+        avail = next((_availability_guards(data[k]) for k in AVAILABILITY if k in data), frozenset()) \
+            if gated else frozenset()
         for key, value in data.items():
             if key == "blueprint" or (key == "description" and not in_data):
                 continue  # a blueprint's own metadata, and descriptions HA only shows
             here = outer | avail if key in GUARDED_BY_AVAILABILITY else outer
-            strings(value, out, seen, here, in_data or key in DATA_KEYS)
+            inner = (gated or key == "template") and key not in NOT_GATED and data.get("platform") != "mqtt"
+            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner)
     elif isinstance(data, list):
         for value in data:
-            strings(value, out, seen, outer, in_data)
+            strings(value, out, seen, outer, in_data, gated)
     elif isinstance(data, LStr) and ("{{" in data or "{%" in data):
         key = (data.file, data.line, data.col)
         if key not in seen:

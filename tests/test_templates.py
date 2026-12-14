@@ -188,3 +188,31 @@ def test_macro_files_get_t103_and_t104(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert found(capsys) == [at("custom_templates/m.jinja", 2, "states", "T103"),
                              at("custom_templates/m.jinja", 3, "update", "T104")]
+
+
+def test_mqtt_availability_does_not_gate_value_template(repo, capsys):
+    repo(f"""
+        mqtt:
+          sensor:
+            - name: m
+              state_topic: x
+              availability_template: "{{{{ is_number({P}) }}}}"
+              value_template: "{{{{ {P} | float }}}}"
+        sensor:
+          - platform: template
+            sensors:
+              legacy:
+                availability_template: "{{{{ is_number({P}) }}}}"
+                value_template: "{{{{ {P} | float }}}}"
+        """)
+    assert found(capsys) == [at(A, 6, "float", "T102")]
+
+
+def test_strptime_is_blamed_not_as_timestamp(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: s
+                state: "{{{{ as_timestamp(strptime({P}, '%H:%M')) | int }}}}"
+        """)
+    assert found(capsys) == [at(A, 4, "strptime", "T102")]

@@ -121,9 +121,14 @@ _FILTER = re.compile(r"\|\s*(float|int|as_timestamp|round)\b")
 # (core helpers/template/extensions/math.py:364-368); the others take the default first.
 _FILTER_DEFAULT_AT = {"round": 2}
 # A filter that always hands on a number: a conversion chained straight after it cannot fail.
-_NUMERIC_BEFORE = re.compile(r"\|\s*(?:float|int|round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$")
+_NUMERIC_BEFORE = re.compile(
+    r"\|\s*(?:float|int|round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?"
+    r"(?:\s*\|\s*default\s*\([^()]*\))?\s*$")
 _OPEN_PAREN = re.compile(r"\s*\(")
-_FUNCTION = re.compile(r"(?<![\w.|])(float|int|as_timestamp)\s*\(")
+_FUNCTION = re.compile(r"(?<![\w.|])(float|int|as_timestamp|strptime)\s*\(")
+# Positional arguments before a function's default: strptime(string, format, default)
+# (core helpers/template/extensions/datetime.py:225-232, a global only: :53-57).
+_FUNCTION_DEFAULT_AT = {"strptime": 2}
 
 
 def _args(masked: str, open_at: int) -> list[str] | None:
@@ -187,7 +192,7 @@ _STATE_READ = re.compile(
 _COMPARE = re.compile(r"==|!=|<=|>=|<|>|\bin\b|\bis\b|\bnot\b|\band\b|\bor\b")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _NUMERIC_END = re.compile(
-    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?\s*$"
+    r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?(?:\s*\|\s*default\s*\([^()]*\))?\s*$"
 )
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
@@ -287,7 +292,7 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
         return UNKNOWN, "", (), ()
     if _NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e) or _top_level(e, _COMPARE):
         return NUMERIC, "", (), ()
-    if re.fullmatch(r"(float|int|as_timestamp)\s*\((.*)\)", e, re.DOTALL) and _args(e, e.index("(")) is not None:
+    if re.fullmatch(r"(float|int|as_timestamp|strptime)\s*\((.*)\)", e, re.DOTALL) and _args(e, e.index("(")) is not None:
         return NUMERIC, "", (), ()  # a number, or the call raised: without a default it is reported itself
     m = _STATE_READ.search(e)
     if m:
@@ -381,6 +386,45 @@ def _test_guards(raw: str) -> set[str]:
     return _guard_subjects(part)
 
 
+# What an availability template tests, per entity and attribute: `av:<id>` for its state, `av:<id>:<attr>`
+# for one attribute. A test on the state does not guard an attribute, nor one attribute another.
+_AV_KEY = re.compile(
+    r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
+    r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)"
+    r"|(?:states|has_value|is_state)\s*\(\s*(['\"])(?P<si>[a-z0-9_]+\.[a-z0-9_]+)\7"
+    r"|(['\"])(?P<fi>[a-z0-9_]+\.[a-z0-9_]+)\9\s*\|\s*has_value"
+    r"|states\.(?P<oi>[a-z0-9_]+\.[a-z0-9_]+)\.state\b",
+    re.IGNORECASE,
+)
+
+
+def avail_keys(expr: str) -> set[str]:
+    out = set()
+    for m in _AV_KEY.finditer(expr):
+        if m.group("ai") or m.group("di"):
+            out.add(f"av:{(m.group('ai') or m.group('di')).lower()}:{m.group('an') or m.group('dn')}")
+        else:
+            out.add("av:" + (m.group("si") or m.group("fi") or m.group("oi")).lower())
+    return out
+
+
+def avail_guards(raw: str) -> set[str]:
+    """`avail_keys` a test guards, joined as `_test_guards` joins them: `or` keeps what every side guards."""
+    masked = _mask_strings(raw)
+    flat = _flat(masked)
+    for word in ("or", "and"):
+        cuts = [m.span() for m in re.finditer(rf"\b{word}\b", flat)]
+        if cuts:
+            bounds = [0, *[x for span in cuts for x in span], len(raw)]
+            parts = [avail_guards(raw[bounds[k] : bounds[k + 1]]) for k in range(0, len(bounds), 2)]
+            return set.intersection(*parts) if word == "or" else set().union(*parts)
+    part, m = raw.strip(), masked.strip()
+    if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
+        return avail_guards(part[1:-1])
+    entities = _test_guards(part)
+    return {k for k in avail_keys(part) if "e:" + k.split(":")[1] in entities}
+
+
 def _false_guards(raw: str) -> set[str]:
     """Subjects guarded once a test is known to be false, which is when a later `elif`/`else` runs.
     `not G` false means G holds; `A or B` false means both are false; `A and B` false means only that one
@@ -400,9 +444,11 @@ def _false_guards(raw: str) -> set[str]:
     if lead:
         return _test_guards(part[lead.end() :])
     # `x == 'unavailable'` false is `x != 'unavailable'`; `x in [...]` false is `x not in [...]`
+    # (a `not in` test false means x IS in the list: no guard)
     flipped = re.sub(r"==", "!=", part, count=1) if _flat(m).count("==") == 1 else \
-        re.sub(r"(?<!not)\s+in\b", " not in", part, count=1) if len(re.findall(r"\bin\b", _flat(m))) == 1 else None
-    return _test_guards(flipped) if flipped else set()
+        re.sub(r"(?<!not)\s+in\b", " not in", part, count=1) \
+        if len(re.findall(r"\bin\b", _flat(m))) == 1 and not re.search(r"\bnot\s+in\b", m) else None
+    return _test_guards(flipped) if flipped and flipped != part else set()
 
 
 def _guard_subjects(raw: str) -> set[str]:
@@ -573,8 +619,11 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         word = inner.split(None, 1)[0] if inner else ""
         if word in ("endif", "endfor") and stack:
             stack.pop()
-        elif word in ("elif", "else") and stack:
+        own = None
+        if word in ("elif", "else") and stack:
             off, branch, kind, _g, false = stack[-1]
+            # the elif's own test runs while only the earlier tests are known false
+            own = set().union(*(g for *_x, g, _f in stack[:-1])) | set(false)
             test = inner[4:].rstrip("- ") if word == "elif" else ""
             # A later branch runs only when every earlier test was false: `{% if not is_number(x) %}...
             # {% else %}{{ x | float }}` is guarded.
@@ -582,7 +631,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                          false | _false_guards(test) if test else false)
         scopes.append(scope)
         paths.append(tuple((off, br, kind) for off, br, kind, _g, _f in stack))
-        guarded.append(set().union(*(g for *_x, g, _f in stack)))
+        guarded.append(own if own is not None else set().union(*(g for *_x, g, _f in stack)))
         if word in ("if", "for"):
             test = inner[2:].rstrip("- ") if word == "if" else ""
             stack.append((a, 0, word, _test_guards(test) if test else set(), _false_guards(test) if test else set()))
@@ -621,10 +670,11 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             sets.setdefault(sc, Sets()).append((m.group(1), m.group(2), a, path, raw))
 
     def convert(name, form, operand, operand_raw, at, line_at, guards):
-        guards = guards | outer
         kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
         if kind != STATE:
             return
+        if outer and avail_keys(" ".join([operand_raw, *raws])) & outer:
+            return  # the entity's availability template tested this very state or attribute
         keys = _keys(operand_raw).union(*(_keys(r) for r in raws), {"n:" + v for v in via})
         if not keys & guards:
             # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too.
@@ -665,7 +715,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             if masked[max(0, m.start() - 300) : m.start()].rstrip().endswith("|"):
                 continue  # `x | float(0)`: the filter, read above
             args = _args(masked, m.end() - 1)
-            if args is None or _has_default(args, 1):
+            if args is None or _has_default(args, _FUNCTION_DEFAULT_AT.get(m.group(1), 1)):
                 continue
             guards = guard_if | _inline_subjects(inline, m.start()) | _and_guard(block, masked, m.start())
             spans = _arg_spans(masked, m.end() - 1)

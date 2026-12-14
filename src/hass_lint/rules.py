@@ -465,7 +465,7 @@ def t102(model: Model, _config) -> list[Finding]:
     for c in model.conversions:
         written = f"`| {c.name}`" if c.form == "filter" else f"`{c.name}(...)`"
         example = (f"`| {c.name}(0, default=0)`" if c.name == "round" else f"`| {c.name}(0)`") if c.form == "filter" \
-            else f"`{c.name}(value, 0)`"
+            else "`strptime(value, format, none)`" if c.name == "strptime" else f"`{c.name}(value, 0)`"
         origin = f"`{c.read}`" + (f" (through `{{% set {' -> '.join(c.via)} %}}`)" if c.via else "")
         msg = (f"{written} has no default and converts a value read from state, {origin}: when the entity "
                f"is unavailable or unknown, or the attribute is missing, the template stops "
