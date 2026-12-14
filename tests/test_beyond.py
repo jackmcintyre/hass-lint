@@ -210,7 +210,7 @@ def test_config_folder_given_as_an_absolute_path_from_elsewhere(tmp_path, monkey
 
 def test_config_folder_named_by_paths_outside_the_toml_folder(tmp_path, monkeypatch, capsys):
     # Reviewer C2: paths = ["../conf"] from a project folder.
-    conf = _conf(tmp_path)
+    _conf(tmp_path)
     (tmp_path / "proj").mkdir()
     (tmp_path / "proj" / "hass-lint.toml").write_text('paths = ["../conf"]\ninventory = "../conf/entities.txt"\n')
     monkeypatch.chdir(tmp_path / "proj")
