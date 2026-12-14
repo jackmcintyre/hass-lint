@@ -53,6 +53,7 @@ def _condition(place: str, c: str):
     return {
         "conditions": ("automation", automation(conditions=c)),
         "and": ("automation", automation(conditions="- condition: and\n  conditions:\n" + ind(c, 4))),
+        "not": ("automation", automation(conditions="- condition: not\n  conditions:\n" + ind(c, 4))),
         "choose": ("automation", automation(actions="- choose:\n    - conditions:\n" + ind(c, 8)
                                             + "      sequence:\n" + ind(ACTION_OK, 8))),
         "if": ("automation", automation(actions="- if:\n" + ind(c, 4) + "  then:\n" + ind(ACTION_OK, 4))),
@@ -89,7 +90,7 @@ def _trigger(place: str, t: str):
 
 
 PLACEMENTS = {
-    "condition": (_condition, ["conditions", "and", "choose", "if", "condition_step", "repeat_sequence", "script"],
+    "condition": (_condition, ["conditions", "and", "not", "choose", "if", "condition_step", "repeat_sequence", "script"],
                   ["repeat_while", "repeat_until"]),
     "action": (_action, ["actions", "choose", "if", "repeat_sequence", "parallel", "script"], []),
     "trigger": (_trigger, ["triggers", "wait_for_trigger", "template_block"], []),

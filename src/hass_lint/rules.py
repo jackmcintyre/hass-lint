@@ -52,31 +52,61 @@ _T101_SOURCE = (
     "\"If plain YAML can do the job, use that instead\" (YAML style guide for HA's documentation examples)"
 )
 
-_Q = r"""(['"])"""
-_ID = r"([a-z0-9_]+\.[a-z0-9_]+)"
-# One entity's state, in each spelling HA templates use (#1):
-# - `is_state('<entity>', '<state>')` or with a list of states, optionally under `not`;
-# - `states('<entity>')` or `states.<domain>.<object_id>.state`, compared `==`/`!=` with a quoted
-#   state on either side, or tested `in`/`not in` a list of quoted states.
-# `states()` comparisons with 'unknown' are left alone: states() returns 'unknown' for an entity that
-# does not exist, so the template passes where the native condition would not.
-_OPEN, _CLOSE = r"^\{\{-?\s*", r"\s*-?\}\}$"
-_FN = r"states\(\s*(?P<qf>['\"])(?P<fn>[a-z0-9_]+\.[a-z0-9_]+)(?P=qf)\s*\)"
-_DOT = r"states\.(?P<dot>[a-z0-9_]+\.[a-z0-9_]+)\.state"
+# One entity's state, in each spelling HA templates use (#1, #3). The body is reduced first: Jinja
+# comments are dropped (HA renders them as nothing), `{% if C %}true{% else %}false{% endif %}` is C
+# (HA strips the output and compares it with "true": helpers/condition/conditions.py async_template,
+# helpers/template render strip), and a leading `not` flips the check. What is left must be one of:
+# - `is_state('<entity>', '<state>' | [states])`; `is_state_attr('<entity>', '<attribute>', <value>)`;
+# - `states('<entity>')` or `states.<domain>.<object_id>.state`, compared `==`/`!=` with a quoted state on
+#   either side, or tested `in`/`not in` a list of quoted states;
+# - `states('<entity>') | float` (optionally with a default) compared `<` or `>` with a number.
+# Left alone:
+# - `states()` compared with 'unknown': states() returns 'unknown' for an entity that does not exist,
+#   so the template passes where the native condition errors;
+# - a state shaped like an input helper id: the native state condition reads it as that helper's state
+#   (helpers/condition/conditions.py state(), cv.INPUT_ENTITY_ID).
+_ENT_ID = r"[a-z0-9_]+\.[a-z0-9_]+"
+_FN = r"states\(\s*(?P<qf>['\"])(?P<fn>" + _ENT_ID + r")(?P=qf)\s*\)"
+_DOT = r"states\.(?P<dot>" + _ENT_ID + r")\.state"
 _ENTITY = f"(?:{_FN}|{_DOT})"
 _STATE = r"(?P<qs>['\"])(?P<state>[^'\"]*)(?P=qs)"
 _LIST = r"\[(?P<list>[^\]]*)\]"
+_NUM = r"(?P<num>-?\d+(?:\.\d+)?)"
 _IS_STATE = re.compile(
-    _OPEN + r"(?P<not>not\s+)?is_state\(\s*(?P<qe>['\"])(?P<entity>[a-z0-9_]+\.[a-z0-9_]+)(?P=qe)\s*,\s*"
-    + f"(?:{_STATE}|{_LIST})" + r"\s*\)" + _CLOSE
+    r"is_state\(\s*(?P<qe>['\"])(?P<entity>" + _ENT_ID + r")(?P=qe)\s*,\s*(?:" + _STATE + "|" + _LIST + r")\s*\)"
 )
-_CMP = re.compile(_OPEN + _ENTITY + r"\s*(?P<op>==|!=)\s*" + _STATE + _CLOSE)
-_CMP_REVERSED = re.compile(_OPEN + _STATE + r"\s*(?P<op>==|!=)\s*" + _ENTITY + _CLOSE)
-_IN = re.compile(_OPEN + _ENTITY + r"\s*(?P<op>not\s+in|in)\s*" + _LIST + _CLOSE)
-_LIST_ITEM = re.compile(r"""\s*(['"])([^'"]*)\1\s*""")
+_IS_STATE_ATTR = re.compile(
+    r"is_state_attr\(\s*(?P<qe>['\"])(?P<entity>" + _ENT_ID + r")(?P=qe)\s*,\s*(?P<qa>['\"])(?P<attr>[a-z0-9_]+)(?P=qa)"
+    r"\s*,\s*(?:" + _STATE + "|" + _NUM + r")\s*\)"
+)
+_CMP = re.compile(_ENTITY + r"\s*(?P<op>==|!=)\s*" + _STATE)
+_CMP_REVERSED = re.compile(_STATE + r"\s*(?P<op>==|!=)\s*" + _ENTITY)
+_IN = re.compile(_ENTITY + r"\s*(?P<op>not\s+in|in)\s*" + _LIST)
 _NUMERIC = re.compile(
-    r"^\{\{-?\s*states\(\s*" + _Q + _ID + r"\1\s*\)\s*\|\s*(float)(\([^)]*\))?\s*(<|>)(?!=)\s*(-?\d+(?:\.\d+)?)\s*-?\}\}$"
+    r"states\(\s*(?P<qf>['\"])(?P<fn>" + _ENT_ID + r")(?P=qf)\s*\)\s*\|\s*float(?P<default>\([^)]*\))?\s*"
+    r"(?P<op><|>)(?!=)\s*(?P<limit>-?\d+(?:\.\d+)?)"
 )
+_LIST_ITEM = re.compile(r"""\s*(['"])([^'"]*)\1\s*""")
+_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
+_EXPR = re.compile(r"\{\{-?\s*(?P<expr>.*?)\s*-?\}\}", re.DOTALL)
+_IF = re.compile(
+    r"\{%-?\s*if\s+(?P<expr>.+?)\s*-?%\}\s*(?P<then>true|false)\s*\{%-?\s*else\s*-?%\}\s*(?P<else>true|false)\s*"
+    r"\{%-?\s*endif\s*-?%\}",
+    re.DOTALL | re.IGNORECASE,
+)
+_NOT = re.compile(r"not\s*\(\s*(?P<inner>.*)\s*\)|not\s+(?P<bare>.*)", re.DOTALL)
+# The native state condition reads a state shaped like this as that helper's state (core cv.INPUT_ENTITY_ID).
+_INPUT_ENTITY_ID = re.compile(r"^input_(?:select|text|number|boolean|datetime)\.(?!.+__)(?!_)[\da-z_]+(?<!_)$")
+
+
+@dataclass(frozen=True)
+class _Check:
+    entity: str
+    negated: bool
+    states: tuple = ()  # a state check
+    attribute: str | None = None
+    numeric: tuple | None = None  # (side, limit, default): a numeric check
+    on_missing: object = False  # the template's value for a missing entity: True, False, None (error) or "?"
 
 
 def _template_body(cond) -> str | None:
@@ -91,21 +121,9 @@ def _template_body(cond) -> str | None:
     return None
 
 
-def _missing(entity: str, dot: bool = False) -> str:
-    """As a step, a condition that errors is logged and counts as False (helpers/script.py:1052-1054
-    at 2026.12.2). is_state() and states() raise nothing on a missing entity, so the template logs
-    nothing; `states.<entity>` is None, and HA's template docs show "'None' has no attribute 'state'"."""
-    if dot:
-        return (f"If {entity} is missing, the native step logs a WARNING and counts as false, while "
-                f"`states.{entity}` is None and the template reads an undefined value (HA's template docs: "
-                f"\"'None' has no attribute 'state'\"). ")
-    return (f"If {entity} is missing, the native step logs a WARNING and counts as false; the template "
-            f"logs nothing. ")
-
-
 def _quoted_list(text: str) -> list[str] | None:
     """The strings of `'a', "b"`, or None if anything else is in the list."""
-    items = [x for x in text.split(",")]
+    items = text.split(",")
     if items and not items[-1].strip():
         items = items[:-1]  # a trailing comma
     out = []
@@ -117,35 +135,103 @@ def _quoted_list(text: str) -> list[str] | None:
     return out or None
 
 
-def _state_check(body: str):
-    """(entity, states, negated, dot) for a template that only checks one entity's state, else None.
-    `dot` is True for the `states.<entity>.state` spelling."""
-    m = _IS_STATE.match(body)
+def _expression(body: str) -> tuple[str, bool] | None:
+    """The one expression a template condition tests, and whether its output is inverted."""
+    body = _COMMENT.sub("", body).strip()
+    m = _EXPR.fullmatch(body)
     if m:
-        states = [m.group("state")] if m.group("qs") else _quoted_list(m.group("list"))
-        if states:
-            return m.group("entity"), states, bool(m.group("not")), False
-        return None
-    for pattern in (_CMP, _CMP_REVERSED, _IN):
-        m = pattern.match(body)
-        if not m:
-            continue
-        dot = m.group("dot") is not None
-        entity = m.group("dot") or m.group("fn")
-        if pattern is _IN:
-            states, negated = _quoted_list(m.group("list")), m.group("op") != "in"
-        else:
-            states, negated = [m.group("state")], m.group("op") == "!="
-        if not states or (not dot and "unknown" in states):
-            return None
-        return entity, states, negated, dot
+        return m.group("expr"), False
+    m = _IF.fullmatch(body)
+    if m and m.group("then").lower() != m.group("else").lower():
+        return m.group("expr").strip(), m.group("then").lower() == "false"
     return None
 
 
-def _state_value(states: list[str]) -> str:
+def _check(body: str) -> _Check | None:
+    found = _expression(body)
+    if found is None:
+        return None
+    expr, negated = found
+    while True:  # peel `not x` and `not (x)`
+        m = _NOT.fullmatch(expr)
+        if not m:
+            break
+        expr, negated = (m.group("inner") if m.group("inner") is not None else m.group("bare")).strip(), not negated
+    m = _NUMERIC.fullmatch(expr)
+    if m:
+        if negated:
+            return None
+        side = "below" if m.group("op") == "<" else "above"
+        default = m.group("default")
+        on_missing: object = None  # `float` with no default raises on 'unknown'
+        if default:
+            try:
+                d = float(default.strip("() "))
+            except ValueError:
+                on_missing = "?"
+            else:
+                on_missing = d < float(m.group("limit")) if side == "below" else d > float(m.group("limit"))
+        return _Check(m.group("fn"), False, numeric=(side, m.group("limit"), default), on_missing=on_missing)
+    for pattern in (_IS_STATE, _IS_STATE_ATTR, _CMP, _CMP_REVERSED, _IN):
+        m = pattern.fullmatch(expr)
+        if not m:
+            continue
+        groups = m.groupdict()
+        attribute = groups.get("attr")
+        if "entity" in groups:  # is_state, is_state_attr
+            entity, form = m.group("entity"), "is_state"
+        else:
+            entity, form = m.group("dot") or m.group("fn"), ("dot" if m.group("dot") else "states")
+        if groups.get("list") is not None:
+            states = _quoted_list(m.group("list"))
+        elif groups.get("num") is not None:
+            states = [m.group("num")]
+        else:
+            states = [m.group("state")]
+        if not states:
+            return None
+        op = groups.get("op") or ""
+        if op in ("!=", "not in") or (op.startswith("not") and op.endswith("in")):
+            negated = not negated
+        if form == "states" and "unknown" in states:
+            return None
+        if any(_INPUT_ENTITY_ID.match(s) for s in states):
+            return None
+        # A missing entity: is_state/is_state_attr give False, states() gives 'unknown' (not in `states`),
+        # and states.<entity> is None, so `.state` is undefined, which equals no state. The bare check is
+        # false; the template's value is `negated`.
+        return _Check(entity, negated, tuple(states), attribute, on_missing=negated)
+    return None
+
+
+def _state_value(states) -> str:
     if len(states) == 1:
         return f'`state: "{states[0]}"`'
     return "`state: [" + ", ".join(f'"{x}"' for x in states) + "]`"
+
+
+def _on_missing(entity: str, passes: object, nots: int) -> str:
+    """What happens when the entity is missing. A state or numeric_state condition on a missing entity
+    raises, and `not` re-raises it when no child is true (helpers/condition/conditions.py), so the native
+    form stops the run with an error. The template does whatever its value says."""
+    where = " (it sits under `condition: not`)" if nots else ""
+    if passes is None:
+        return f"If {entity} is missing, both forms stop the run with an error. "
+    if passes == "?":
+        return (f"If {entity} is missing, the native form stops the run with an error, and this template "
+                f"uses its default instead{where}. ")
+    if nots % 2:
+        passes = not passes
+    if passes:
+        return (f"If {entity} is missing, this template passes{where} and the run continues; the native form "
+                f"stops it with an error. If the step must fail open, keep the template and add "
+                f"{_ignore_hint('T101')}. ")
+    return (f"If {entity} is missing, both forms stop the run: the native form with an error in the log, this "
+            f"template quietly{where}. ")
+
+
+def _fails_open(passes: object, nots: int) -> bool:
+    return isinstance(passes, bool) and passes != bool(nots % 2)
 
 
 def t101(model: Model, _config) -> list[Finding]:
@@ -162,41 +248,37 @@ def t101(model: Model, _config) -> list[Finding]:
         body = _template_body(cond.node)
         if body is None:
             continue
-        check = _state_check(body)
-        if check:
-            entity, states, negated, dot = check
-            native = f"`condition: state`, `entity_id: {entity}`, {_state_value(states)}"
-            if negated:
-                msg = (
-                    f"this template only checks one entity's state; use `condition: not` with {native} inside it. "
-                    f"Not a state condition on the other states (such as `state: \"off\"`): like the template, "
-                    f"`not` also passes when {entity} is unavailable or unknown, and a state condition would not. "
-                    f"The native form fails closed if {entity} is missing and the template fails open. "
-                    + _missing(entity, dot) +
-                    f"If this is a "
-                    f"safety path that must still run, keep the template and add {_ignore_hint('T101')} saying so"
-                    + _T101_SOURCE
-                )
-            else:
-                msg = (
-                    f"this template only checks one entity's state; use {native} instead. "
-                    + _missing(entity, dot) +
-                    f"If it must stay a template, add {_ignore_hint('T101')}" + _T101_SOURCE
-                )
-            out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
+        check = _check(body)
+        if check is None:
             continue
-        m = _NUMERIC.match(body)
-        if m:
-            entity, cast, default, op, limit = m.group(2), m.group(3), m.group(4), m.group(5), m.group(6)
-            side = "below" if op == "<" else "above"
-            msg = f"this template only compares one entity's number; use `condition: numeric_state`, `entity_id: {entity}`, `{side}: {limit}` instead"
+        entity = check.entity
+        if check.numeric:
+            side, limit, default = check.numeric
+            msg = (f"this template only compares one entity's number; use `condition: numeric_state`, "
+                   f"`entity_id: {entity}`, `{side}: {limit}` instead. ")
             if default:
-                msg += (
-                    f". Note numeric_state is false, quietly, when the state is unavailable or unknown, while "
-                    f"`{cast}{default}` turns those states into a number, so the template can pass"
-                )
-            msg += ". " + _missing(entity) + f"If the template's behaviour is needed, add {_ignore_hint('T101')}" + _T101_SOURCE
-            out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg))
+                msg += (f"Note numeric_state is false, quietly, when the state is unavailable or unknown, while "
+                        f"`float{default}` turns those states into a number, so the template can pass. ")
+        else:
+            native = f"`condition: state`, `entity_id: {entity}`, "
+            if check.attribute:
+                native += f"`attribute: {check.attribute}`, "
+            native += _state_value(check.states)
+            if check.negated:
+                msg = f"this template only checks one entity's state; use `condition: not` with {native} inside it. "
+                others = [s for s in ("unavailable", "unknown") if s not in check.states]
+                if others and not check.attribute:
+                    msg += (f"Not a state condition on the other states (such as `state: \"off\"`): like the "
+                            f"template, `not` also passes when {entity} is {' or '.join(others)}, and a state "
+                            f"condition on the other states would not. ")
+            else:
+                msg = f"this template only checks one entity's state; use {native} instead. "
+        msg += _on_missing(entity, check.on_missing, cond.nots)
+        if not _fails_open(check.on_missing, cond.nots):
+            msg += f"If it must stay a template, add {_ignore_hint('T101')}"
+        else:
+            msg = msg.rstrip(". ")
+        out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg.rstrip(". ") + _T101_SOURCE))
     return out
 
 

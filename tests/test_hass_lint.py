@@ -85,7 +85,9 @@ def test_t101_not_is_state_names_fail_open_exception(repo, capsys):
     )
     code, lines, _ = run(capsys)
     assert code == 1
-    assert "`condition: not`" in lines[0] and "fails open" in lines[0]
+    assert "`condition: not`" in lines[0]
+    assert ("If input_boolean.vacation_mode is missing, this template passes and the run continues; the native "
+            "form stops it with an error. If the step must fail open, keep the template") in lines[0]
 
 
 def test_t101_states_comparisons_and_lists(repo, capsys):
@@ -134,9 +136,78 @@ def test_t101_other_spellings_of_one_state_check(repo, capsys):
     code, lines, _ = run(capsys)
     assert code == 1 and len(lines) == 3
     assert '`entity_id: light.living_room`, `state: "on"` instead' in lines[0]
-    assert "`states.light.living_room` is None" in lines[0] and "'None' has no attribute 'state'" in lines[0]
+    assert "If light.living_room is missing, both forms stop the run: the native form with an error in the log, this template quietly" in lines[0]
     assert '`condition: not` with `condition: state`, `entity_id: select.study_mode`, `state: ["quiet", "work"]`' in lines[1]
-    assert '`entity_id: light.living_room`, `state: "on"` instead' in lines[2] and "the template logs nothing" in lines[2]
+    assert '`entity_id: light.living_room`, `state: "on"` instead' in lines[2]
+
+
+def test_t101_under_not_a_missing_entity_lets_the_template_pass(repo, capsys):
+    # HA's `not` re-raises a child's error when no child is true, so on a missing entity the native form
+    # stops the run, while a false template under `not` makes the `not` pass.
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: not
+                conditions:
+                  - condition: template
+                    value_template: "{{ is_state('lock.front_door', 'locked') }}"
+              - condition: and
+                conditions:
+                  - not:
+                      - condition: not
+                        conditions:
+                          - condition: template
+                            value_template: "{{ is_state('lock.front_door', 'locked') }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert ("If lock.front_door is missing, this template passes (it sits under `condition: not`) and the run "
+            "continues; the native form stops it with an error. If the step must fail open") in lines[0]
+    assert "both forms stop the run: the native form with an error in the log, this template quietly (it sits under" in lines[1]
+
+
+def test_t101_negated_check_on_unavailable_names_only_the_other_special_state(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ not is_state('light.living_room', 'unavailable') }}"
+              - condition: template
+                value_template: "{{ states.light.living_room.state not in ['unavailable', 'unknown'] }}"
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert "`not` also passes when light.living_room is unknown, and" in lines[0]
+    assert "unavailable or unknown" not in lines[0]
+    assert "Not a state condition on the other states" not in lines[1]
+
+
+def test_t101_is_state_attr_and_if_else(repo, capsys):
+    repo(
+        "a.yaml",
+        """
+        script:
+          s:
+            sequence:
+              - condition: template
+                value_template: "{{ is_state_attr('light.living_room', 'color_mode', 'xy') }}"
+              - condition: template
+                value_template: >-
+                  {% if is_state('light.living_room', 'on') %}false{% else %}true{% endif %}
+        """,
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 2
+    assert '`entity_id: light.living_room`, `attribute: color_mode`, `state: "xy"` instead' in lines[0]
+    assert '`condition: not` with `condition: state`, `entity_id: light.living_room`, `state: "on"`' in lines[1]
 
 
 def test_t101_numeric_and_shorthand(repo, capsys):
@@ -696,4 +767,4 @@ def test_t101_flags_shorthand_condition_step(repo, capsys):
 def test_t101_says_a_missing_entity_is_logged_only_by_the_native_step(repo, capsys):
     repo("a.yaml", "script:\n  s:\n    sequence:\n      - condition: \"{{ is_state('light.x', 'on') }}\"\n")
     code, lines, _ = run(capsys)
-    assert code == 1 and "If light.x is missing, the native step logs a WARNING and counts as false; the template logs nothing." in lines[0]
+    assert code == 1 and "If light.x is missing, both forms stop the run: the native form with an error in the log, this template quietly." in lines[0]

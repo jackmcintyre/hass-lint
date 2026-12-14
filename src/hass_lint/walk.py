@@ -49,6 +49,7 @@ class Cond:
     line: int
     col: int
     ctx: str = ""  # "repeat" for a loop's while/until
+    nots: int = 0  # how many `not` conditions enclose it
 
 
 @dataclass
@@ -167,16 +168,16 @@ class _Walker:
 
     # --- conditions -------------------------------------------------------
 
-    def conditions(self, value, ctx=""):
+    def conditions(self, value, ctx="", nots=0):
         for cond in _as_list(value):
             if isinstance(cond, str):
                 line, col = self._pos(cond, (0, 0))
-                self.m.conds.append(Cond(cond, self.path, line, col, ctx))
+                self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots))
                 continue
             if not isinstance(cond, dict):
                 continue
             line, col = self._pos(cond, (0, 0))
-            self.m.conds.append(Cond(cond, self.path, line, col, ctx))
+            self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots))
             kind = cond.get("condition")
             if kind is not None and "entity_id" in cond:
                 self.ids(cond["entity_id"], "condition", (line, col))
@@ -185,10 +186,10 @@ class _Walker:
             if kind == "zone" and "zone" in cond:
                 self.ids(cond["zone"], "condition", (line, col))
             if kind in ("and", "or", "not"):
-                self.conditions(cond.get("conditions"), ctx)
+                self.conditions(cond.get("conditions"), ctx, nots + (kind == "not"))
             for short in ("and", "or", "not"):  # shorthand: `- and: [...]`
                 if kind is None and short in cond:
-                    self.conditions(cond[short], ctx)
+                    self.conditions(cond[short], ctx, nots + (short == "not"))
 
     # --- actions ----------------------------------------------------------
 
