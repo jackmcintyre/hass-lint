@@ -79,7 +79,7 @@ CASES = [
          "- condition: template\n  value_template: |\n    {{ states.light.recall_a.last_changed < states.light.recall_b.last_changed }}\n",
          quiet=T101_QUIET),
     Case("T101", "condition", "whitespace control {{- -}}", cond("\"{{- is_state('light.recall_a', 'on') -}}\""),
-         cond("\"{{- is_state_attr('light.recall_a', 'brightness', 255) -}}\""), quiet=T101_QUIET),
+         cond("\"{{- is_state_attr('light.recall_a', 'brightness', level) -}}\""), quiet=T101_QUIET),
     Case("T101", "condition", "shorthand condition: \"{{ }}\"",
          "- condition: \"{{ is_state('light.recall_a', 'on') }}\"\n",
          "- condition: \"{{ is_state('light.recall_a', 'on') or is_state('light.recall_b', 'on') }}\"\n",
@@ -172,7 +172,42 @@ CASES = [
     Case("T101", "condition", "reversed 'on' != states.<entity>.state",
          cond("\"{{ 'on' != states.light.recall_a.state }}\""),
          cond("\"{{ 'on' != states.light.recall_a.state | lower }}\""), quiet=T101_QUIET),
+    # Round 3 (#3 review): more spellings of the same check.
+    Case("T101", "condition", "is_state_attr", cond("\"{{ is_state_attr('light.recall_a', 'color_mode', 'xy') }}\""),
+         cond("\"{{ is_state_attr('light.recall_a', 'color_mode', mode) }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "trailing {# comment #}", cond("\"{{ is_state('light.recall_a', 'on') }}{# the lamp #}\""),
+         cond("\"{{ is_state('light.recall_a', 'on') }}{# lamp #}{{ is_state('light.recall_b', 'on') }}\""),
+         quiet=T101_QUIET),
+    Case("T101", "condition", "not states() == 's'", cond("\"{{ not states('light.recall_a') == 'on' }}\""),
+         cond("\"{{ not states('light.recall_a') == 'unknown' }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "{% if %}true{% else %}false{% endif %}",
+         "- condition: template\n  value_template: >-\n    {%- if is_state('light.recall_a', 'on') -%}\n      true\n    {%- else -%}\n      false\n    {%- endif -%}\n",
+         "- condition: template\n  value_template: >-\n    {%- if is_state('light.recall_a', 'on') -%}\n      true\n    {%- else -%}\n      {{ is_state('light.recall_b', 'on') }}\n    {%- endif -%}\n",
+         quiet=T101_QUIET),
+    # A state shaped like an input helper id: the native state condition reads it as that helper's state,
+    # so the native form would not be the same check (core cv.INPUT_ENTITY_ID). Twins only.
+    Case("T101", "condition", "state literal vs helper-id literal", cond("\"{{ states('light.recall_a') == 'on' }}\""),
+         cond("\"{{ states('light.recall_a') == 'input_select.recall_mode' }}\""), quiet=T101_QUIET),
+    Case("T101", "condition", "is_state literal vs helper-id literal", cond("\"{{ is_state('light.recall_a', 'on') }}\""),
+         cond("\"{{ is_state('light.recall_a', 'input_boolean.recall_flag') }}\""), quiet=T101_QUIET),
 ]
 
-# Shapes T101 should cover and does not yet (each one names its native form). Empty since #3.
-GAPS: list[Case] = []
+# Shapes T101 does not cover, each with the reason. Planted and expected NOT to be flagged, and counted
+# as misses in the recall report. Fixing one means moving it into CASES with a twin.
+GAPS = [
+    # has_value is true unless unavailable/unknown, but also false for a missing entity, where the native
+    # `not` + state [unavailable, unknown] raises; the fix is a different condition, not a respelling.
+    Case("T101", "condition", "has_value()  (not + state [unavailable, unknown])",
+         cond("\"{{ has_value('light.recall_a') }}\""), ""),
+    # iif() returns its argument's truthiness only with one argument; two- and three-argument forms return
+    # arbitrary values, so matching it safely means parsing its arguments. Rare in conditions.
+    Case("T101", "condition", "iif(is_state())  (state)", cond("\"{{ iif(is_state('light.recall_a', 'on')) }}\""), ""),
+    # Two entities: the native form is `entity_id: [a, b]` with `match: any`, which needs both states equal;
+    # a different-state `or` needs `condition: or`. A different rule shape, not a one-entity check.
+    Case("T101", "condition", "two-entity or  (entity_id list, match: any)",
+         cond("\"{{ is_state('light.recall_a', 'on') or is_state('light.recall_b', 'on') }}\""), ""),
+    # Equivalent (a missing entity makes both false), but it reads as an existence test, and the plain
+    # `!= 'unknown'` exclusion keeps the 'unknown' rule simple: every states() comparison with 'unknown' is left.
+    Case("T101", "condition", "states() != 'unknown'  (not + state unknown)",
+         cond("\"{{ states('light.recall_a') != 'unknown' }}\""), ""),
+]
