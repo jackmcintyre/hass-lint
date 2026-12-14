@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]  # SPDX `license = "..."` (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "houselint"
-version = "0.2.2.dev0"
+name = "ha-houselint"  # PyPI name: "houselint" collides with the existing "house-lint"
+version = "0.3.0"
 description = "Guardrails for AI-built Home Assistant config: a static linter for HA YAML packages."
 readme = "README.md"
 license = "Apache-2.0"
