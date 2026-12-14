@@ -240,3 +240,9 @@ def test_custom_templates_symlinked_outside_is_a_note_not_an_abort(tmp_path, mon
     monkeypatch.chdir(conf)
     code, codes, err = _codes(capsys, ["check"])
     assert code == 1 and codes == ["R301"] and "m.jinja: refusing to read m.jinja" in err, err
+    assert 'templates = ["custom_templates"]' in err
+    # Naming it lints it.
+    (conf / "hass-lint.toml").write_text('inventory = "entities.txt"\ntemplates = ["custom_templates"]\n')
+    code, codes, err = _codes(capsys, ["check"])
+    assert code == 1 and codes == ["R301", "T102"], err
+    assert "refusing" not in err
