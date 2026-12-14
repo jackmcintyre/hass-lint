@@ -456,10 +456,12 @@ def t102(model: Model, _config) -> list[Finding]:
     for c in model.conversions:
         written = f"`| {c.name}`" if c.form == "filter" else f"`{c.name}(...)`"
         example = f"`| {c.name}(0)`" if c.form == "filter" else f"`{c.name}(value, 0)`"
-        msg = (f"{written} has no default: when its value is unavailable, unknown or none, the template stops "
+        origin = f"`{c.read}`" + (f" (through `{{% set {' -> '.join(c.via)} %}}`)" if c.via else "")
+        msg = (f"{written} has no default and converts a value read from state, {origin}: when the entity "
+               f"is unavailable or unknown, or the attribute is missing, the template stops "
                f"with \"{c.name} got invalid input ... but no default was specified\". Give it a default, such "
-               f"as {example}, or check the value first (`has_value` for an entity's state). If the value can "
-               f"never be missing, add `{{# hass-lint: ignore[T102] <reason> #}}` on the line above"
+               f"as {example}, or check the value first (`has_value` for an entity's state). If the value is "
+               f"checked before this line, add `{{# hass-lint: ignore[T102] <reason> #}}` on the line above"
                ' (HA docs, Templating, "Common template errors")')
         out.append(Finding(c.file, c.line, c.col, "T102", "conversion-needs-default", msg))
     return out

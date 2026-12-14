@@ -57,13 +57,27 @@ def test_macro_opt_out_in_a_jinja_comment(config, capsys):
     (config / "custom_templates" / "m.jinja").write_text(
         "{% macro m(x) %}\n"
         "{# hass-lint: ignore[T102] x is always a loop index #}\n"
-        "{{ x | int }}\n"
-        "{{ x | float }}\n"
+        "{{ states('light.living_room') | int }}\n"
+        "{{ states('light.living_room') | float }}\n"
         "{% endmacro %}\n"
     )
     code, lines, _ = run(capsys)
     assert code == 1 and len(lines) == 1 and lines[0].startswith("custom_templates/m.jinja:4:")
     assert "`{# hass-lint: ignore[T102] <reason> #}` on the line above" in lines[0]
+
+
+def test_t102_names_the_state_read_and_the_set_chain(config, capsys):
+    (config / "custom_templates").mkdir()
+    (config / "custom_templates" / "m.jinja").write_text(
+        "{% macro m(x) %}\n"
+        "{%- set raw = state_attr('light.living_room', 'brightness') -%}\n"
+        "{%- set t = raw -%}\n"
+        "{{ t | float }} {{ x | float }} {{ (x - 1) | int }}\n"
+        "{% endmacro %}\n"
+    )
+    code, lines, _ = run(capsys)
+    assert code == 1 and len(lines) == 1 and lines[0].startswith("custom_templates/m.jinja:4:")
+    assert "converts a value read from state, `state_attr(...)` (through `{% set t -> raw %}`)" in lines[0]
 
 
 def test_macro_r301_message(config, capsys):
@@ -76,7 +90,7 @@ def test_macro_r301_message(config, capsys):
 
 def test_oversized_macro_file_is_skipped_with_a_note(config, capsys):
     (config / "custom_templates").mkdir()
-    (config / "custom_templates" / "big.jinja").write_text("{{ x | int }}\n" + " " * (5 * 1024 * 1024))
+    (config / "custom_templates" / "big.jinja").write_text("{{ states('light.living_room') | int }}\n" + " " * (5 * 1024 * 1024))
     code, _lines, err = run(capsys)
     assert code == 0 and "over 5 MiB" in err
 
