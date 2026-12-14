@@ -9,7 +9,7 @@ houselint is a static linter for Home Assistant YAML packages. It runs before a 
 ## Install and run
 
 ```bash
-pip install git+https://github.com/jackmcintyre/houselint@v0.1.2
+pip install git+https://github.com/jackmcintyre/houselint@v0.2.0
 houselint check            # reads ./houselint.toml, or ./configuration.yaml
 houselint check config/    # a config folder: read from its configuration.yaml
 houselint check packages/ --inventory entities.txt --format github
