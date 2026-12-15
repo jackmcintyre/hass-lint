@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import beyond
+from . import beyond, macros
 from .loader import LStr
 
 # An automation's, script's or field's `description` is text HA shows and never renders. Under an action's
@@ -48,6 +48,26 @@ class Scanned:
     conversions: list = field(default_factory=list)
     usages: list = field(default_factory=list)  # (code, file, line, col, detail)
     ignores: dict = field(default_factory=dict)  # file -> {line: (codes, reason, comment-only line?)}
+    imports: list = field(default_factory=list)  # macros.Import, placed in the YAML (T105, T106)
+
+
+# An automation, script or trigger-based template block: what its templates can read as variables is the
+# keys of every `variables:` in it and a script's `fields:` (HA docs, Script syntax, Variables; Scripts,
+# Fields). Counted for the whole item: a macro that reads one of these names needs `with context` (T106).
+OWNERS = ("triggers", "trigger", "actions", "action", "sequence")
+
+
+def _variable_keys(data, out=None) -> set:
+    out = set() if out is None else out
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key == "variables" and isinstance(value, dict):
+                out |= {str(k) for k in value}
+            _variable_keys(value, out)
+    elif isinstance(data, list):
+        for value in data:
+            _variable_keys(value, out)
+    return out
 
 
 def _availability_guards(value) -> frozenset:
@@ -61,12 +81,15 @@ def _availability_guards(value) -> frozenset:
     return frozenset(beyond.avail_guards(m.group(1)))
 
 
-def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=False):
-    """(template string, guards from its entity's availability) for each template string under `data`,
-    once (an included file can be reached twice)."""
+def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=False, owner=None):
+    """(template string, guards from its entity's availability, its item's variables) for each template
+    string under `data`, once (an included file can be reached twice)."""
     out = [] if out is None else out
     seen = set() if seen is None else seen
     if isinstance(data, dict):
+        if owner is None and any(k in data for k in OWNERS):
+            fields = data.get("fields")
+            owner = frozenset(_variable_keys(data) | (set(map(str, fields)) if isinstance(fields, dict) else set()))
         gated = gated or data.get("platform") == "template"
         avail = next((_availability_guards(data[k]) for k in AVAILABILITY if k in data), frozenset()) \
             if gated else frozenset()
@@ -75,15 +98,15 @@ def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=F
                 continue  # a blueprint's own metadata, and descriptions HA only shows
             here = outer | avail if key in GUARDED_BY_AVAILABILITY else outer
             inner = (gated or key == "template") and key not in NOT_GATED and data.get("platform") != "mqtt"
-            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner)
+            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner, owner)
     elif isinstance(data, list):
         for value in data:
-            strings(value, out, seen, outer, in_data, gated)
+            strings(value, out, seen, outer, in_data, gated, owner)
     elif isinstance(data, LStr) and ("{{" in data or "{%" in data):
         key = (data.file, data.line, data.col)
         if key not in seen:
             seen.add(key)
-            out.append((data, outer))
+            out.append((data, outer, owner or frozenset()))
     return out
 
 
@@ -165,7 +188,7 @@ def scan(loaded: list, files: dict) -> Scanned:
     for _rel, data in loaded:
         strings(data, found)
     lines_of = {}
-    for s, outer in found:
+    for s, outer, owner in found:
         rel = s.file
         if rel not in lines_of:
             text = files.get(rel, ("", []))[0]
@@ -189,6 +212,11 @@ def scan(loaded: list, files: dict) -> Scanned:
             c.line, c.col = place(c.line, c.col)
             out.conversions.append(c)
         pos = beyond.line_col(text)
+        names = macros.RUN_TIME | owner | macros.template_names(text)
+        for imp in macros.imports(text):
+            imp.file, imp.names = rel, names
+            imp.line, imp.col = place(*pos(imp.offset))
+            out.imports.append(imp)
         for u in beyond.scan_usages(text):
             line, col = place(*pos(u.offset))
             out.usages.append((u.code, rel, line, col, u.detail))

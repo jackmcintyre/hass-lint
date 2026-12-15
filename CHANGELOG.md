@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- T105 macro-import-not-found: `{% from %}`, `{% import %}` or `{% include %}` of a name HA cannot load from `custom_templates/`, in a YAML template or a macro file. HA imports a file by its path under `custom_templates/`, including `.jinja` and any subfolder, and skips files over 5 MiB, so the import fails with TemplateNotFound (HA docs, Custom templates and macros; core `_load_custom_templates`). The message gives the name that would load: `'sub/x.jinja'` for a file in a subfolder, `'x.jinja'` for a name with no extension, or the closest file. It runs when a whole `custom_templates` folder is known: a config folder (with or without one), or `templates` naming a folder. `include ... ignore missing` is left alone.
+- T106 macro-needs-context: a macro imported without `with context` that reads a variable of the template importing it (`trigger`, `this`, `repeat`, `wait`, the template's own `{% set %}`/`{% for %}` names, the automation's or script's `variables:` and a script's `fields:`). Inside the macro the name is undefined: it prints as nothing and reading an attribute of it fails the template (HA docs, Custom templates and macros). Names the macro takes as arguments, sets itself or the file sets at its top level are left alone, and so are names the importer does not have, such as HA's own functions. Macros the imported one calls in the same file are followed. An `include` sees the variables and is never reported.
+- The 5 MiB note for a macro file stays; an import of that file is now a T105 finding.
+
 ## 0.7.0
 
 - Templates inside the YAML: every template string in the checked YAML (value templates, template conditions and triggers, action data, variables, template entities) is now scanned like a macro file. T102 conversion-needs-default runs there, and R301 unknown-entity checks the ids written in their state functions. A value from `trigger`, `this` or the automation's or script's variables is known only at run time and is not reported. Findings point at the line and column inside the YAML, inside `>-` and `|` blocks too.
