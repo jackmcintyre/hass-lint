@@ -782,8 +782,13 @@ CASES += [
 
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
-# T106 reads the importing template's variables, which a macro file that imports does not have.
+# T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
+# docs, `trigger` exists only where a trigger runs (an automation, a trigger-based template entity) and
+# `this` in automations and template entities, not in scripts; `with context` cannot help elsewhere.
 NO_MACRO_FILE = ("macro_file",)
+NO_TRIGGER = ("macro_file", "template_entity", "script")
+NO_THIS = ("macro_file", "script")
+TOP_READ = "\n### custom_templates/top.jinja\n{% set t = trigger.id %}{% macro m() %}x{% endmacro %}"
 
 
 def imp(body: str) -> str:
@@ -797,23 +802,40 @@ CASES += [
          imp("{% from 'sub/deep.jinja' import deep %}{{ deep() }}")),
     Case("T105", "import", "no such file", imp("{% import 'recal.jinja' as r %}{{ r.pure('x.y') }}"),
          imp("{% import 'recall.jinja' as r %}{{ r.pure('x.y') }}")),
+    Case("T105", "import", "custom_templates/ prefix vs a name built at run time",
+         imp("{% from 'custom_templates/recall.jinja' import pure %}{{ pure('x.y') }}"),
+         imp("{% from 'sub/' ~ 'deep' ~ '.jinja' import deep %}{{ deep() }}")),
     Case("T105", "import", "include of a missing file vs ignore missing", imp("{% include 'nothing.jinja' %}"),
          imp("{% include 'nothing.jinja' ignore missing %}")),
     Case("T105", "import", "file over 5 MiB",
          imp("{% from 'big.jinja' import m %}{{ m() }}") + "\n### custom_templates/big.jinja\n!big",
          imp("{% from 'big.jinja' import m %}{{ m() }}") + "\n### custom_templates/big.jinja\n{% macro m() %}{% endmacro %}"),
     Case("T106", "import", "macro reads trigger", imp("{% from 'recall.jinja' import by_trigger %}{{ by_trigger() }}"),
-         imp("{% from 'recall.jinja' import by_trigger with context %}{{ by_trigger() }}"), quiet=NO_MACRO_FILE),
+         imp("{% from 'recall.jinja' import by_trigger with context %}{{ by_trigger() }}"), quiet=NO_TRIGGER),
     Case("T106", "import", "macro reads this; one that takes it as an argument",
          imp("{% from 'recall.jinja' import by_this %}{{ by_this() }}"),
-         imp("{% from 'recall.jinja' import by_arg %}{{ by_arg(trigger) }}"), quiet=NO_MACRO_FILE),
+         imp("{% from 'recall.jinja' import by_arg %}{{ by_arg(trigger) }}"), quiet=NO_THIS),
     Case("T106", "import", "macro reads a {% set %} of the importer; the file sets it itself",
          imp("{% set level = 1 %}{% from 'recall.jinja' import by_set %}{{ by_set() }}"),
          imp("{% set mode = 1 %}{% from 'recall.jinja' import by_top %}{{ by_top() }}"), quiet=NO_MACRO_FILE),
+    Case("T106", "import", "macro reads a {% for %} name of the importer",
+         imp("{% for level in [1] %}{% from 'recall.jinja' import by_set %}{{ by_set() }}{% endfor %}"),
+         imp("{% for level in [1] %}{% from 'recall.jinja' import by_set with context %}{{ by_set() }}{% endfor %}"),
+         quiet=NO_MACRO_FILE),
     Case("T106", "import", "through a macro it calls, via import as",
          imp("{% import 'recall.jinja' as r %}{{ r.via_call() }}"),
-         imp("{% import 'recall.jinja' as r with context %}{{ r.via_call() }}"), quiet=NO_MACRO_FILE),
-    Case("T106", "import", "include sees the variables; HA's globals are not the importer's",
-         imp("{% from 'recall.jinja' import via_call %}{{ via_call() }}"),
-         imp("{% include 'recall.jinja' %}{% from 'recall.jinja' import pure %}{{ pure('x.y') }}"), quiet=NO_MACRO_FILE),
+         imp("{% import 'recall.jinja' as r with context %}{{ r.via_call() }}"), quiet=NO_TRIGGER),
+    Case("T106", "import", "an aliased from-import",
+         imp("{% set level = 1 %}{% from 'recall.jinja' import by_set as bs %}{{ bs() }}"),
+         imp("{% set level = 1 %}{% from 'recall.jinja' import by_set as bs with context %}{{ bs() }}"),
+         quiet=NO_MACRO_FILE),
+    Case("T106", "import", "a from-import misses the importer's set; an include sees it",
+         imp("{% set level = 1 %}{% import 'recall.jinja' as r %}{{ r.by_set() }}"),
+         imp("{% set level = 1 %}{% include 'recall.jinja' %}"), quiet=NO_MACRO_FILE),
+    Case("T106", "import", "a set that shadows a function the macro calls; HA's functions alone are not the importer's",
+         imp("{% set now = 1 %}{% from 'recall.jinja' import pure %}{{ pure('x.y') }}"),
+         imp("{% from 'recall.jinja' import pure %}{{ pure('x.y') }}"), quiet=NO_MACRO_FILE),
+    Case("T106", "import", "the file's top level reads trigger",
+         imp("{% from 'top.jinja' import m %}{{ m() }}") + TOP_READ,
+         imp("{% from 'top.jinja' import m with context %}{{ m() }}") + TOP_READ, quiet=NO_TRIGGER),
 ]

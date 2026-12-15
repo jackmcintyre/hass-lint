@@ -205,8 +205,8 @@ BASE_INTEGRATION = {
 
 
 # Macro imports (kind "import", T105/T106): the item is one template string, written as a YAML scalar. It is
-# planted as action data, a template condition, a template entity's state, a script step's variables, in a
-# package, and (as plain Jinja) in a macro file that imports. MACRO_LIBRARY is written on every run. Lines
+# planted as action data, a template condition, a state-based and a trigger-based template entity's state, a
+# script step's variables, in a package, and (as plain Jinja) in a macro file that imports. MACRO_LIBRARY is written on every run. Lines
 # after `### <file>` add or replace files; a body of `!big` is a file over HA's 5 MiB cap.
 MACRO_LIBRARY = {
     "custom_templates/recall.jinja": (
@@ -226,13 +226,15 @@ def _import(place: str, item: str) -> dict[str, str]:
     files = dict(MACRO_LIBRARY)
     for chunk in extra:
         name, body = chunk.split("\n", 1)
-        files[name.strip()] = "{# " + "x" * (5 * 1024 * 1024) + " #}\n" if body.strip() == "!big" else body
+        files[name.strip()] = body.strip() if body.strip() == "!big" else body
     action = f"- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    brightness: {value}\n"
     body = {
         "action_data": "automation:\n" + ind("- id: recall\n" + ind(automation(actions=action), 2), 2),
         "condition": "automation:\n" + ind("- id: recall\n" + ind(automation(
             conditions=f"- condition: template\n  value_template: {value}\n"), 2), 2),
         "template_entity": "template:\n" + ind(f"- sensor:\n    - name: Recall level\n      state: {value}\n", 2),
+        "trigger_template": "template:\n" + ind("- triggers:\n" + ind(TRIGGER_OK, 4)
+                                                 + f"  sensor:\n    - name: Recall level\n      state: {value}\n", 2),
         "script": "script:\n" + ind("recall:\n" + ind(script(f"- variables:\n    out: {value}\n" + ACTION_OK), 2), 2),
     }
     if place == "macro_file":
@@ -258,7 +260,8 @@ PLACEMENTS = {
     "template": (lambda _p, item: ("template", item), ["template"], []),
     "macro": (_macro, ["custom_templates", "subfolder", "templates_key"], []),
     "integration": (_integration, ["custom_components", "integrations_key", "hacs_repo"], []),
-    "import": (_import, ["action_data", "condition", "template_entity", "script", "package", "macro_file"], []),
+    "import": (_import, ["action_data", "condition", "template_entity", "trigger_template", "script", "package",
+                         "macro_file"], []),
     "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
                      "dashboards_key"], []),
 }
@@ -326,6 +329,10 @@ def codes(files: dict[str, str]) -> list[str]:
         for name, body in files.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
+            if body == "!big":  # a sparse file just over HA's 5 MiB cap: only its size is read
+                with path.open("wb") as f:
+                    f.truncate(5 * 1024 * 1024 + 1)
+                continue
             path.write_text(body)
         here = os.getcwd()
         out, err = io.StringIO(), io.StringIO()

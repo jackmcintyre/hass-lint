@@ -32,19 +32,40 @@ def _entry(base: Path) -> Path | None:
     return None
 
 
-def _library(roots) -> dict | None:
-    """The names HA can import: each `*.jinja` file's path under its custom_templates folder, as HA's
-    loader keys them (core helpers/template/__init__.py, `_load_custom_templates`), -> (path, over 5
-    MiB?). None when no whole folder is known (only single files were named): then a missing name
-    is not reported. A config folder with no custom_templates/ is a known, empty library."""
-    library, whole = {}, False
-    for root, is_folder in roots:
-        whole = whole or is_folder
-        found = beyond.macro_files(root) if is_folder else [root]
-        for f in found:
-            name = f.relative_to(root).as_posix() if is_folder else f.name
-            library.setdefault(name, (f.resolve(), f.stat().st_size > beyond.MAX_MACRO_BYTES))
-    return library if whole else None
+def _names(folder: Path) -> dict:
+    """HA's import name of each `*.jinja` file under a custom_templates folder, as its loader keys them
+    (core helpers/template/__init__.py, `_load_custom_templates`: the path under the folder) -> (path,
+    over 5 MiB?)."""
+    return {f.relative_to(folder).as_posix(): (f.resolve(), f.stat().st_size > beyond.MAX_MACRO_BYTES)
+            for f in beyond.macro_files(folder)}
+
+
+def _library(cfg, config_dirs) -> dict | None:
+    """Where each import is looked up: {config folder, relative to the project root ("" for every file):
+    its names}. HA reads only its own config folder's custom_templates/, so with config folders those are
+    the libraries, one each, and `templates` adds files to lint but no names. Without one, each folder in
+    `templates` is a custom_templates folder (or holds one), and together they are the library. Single
+    files named in `templates` are not a whole library. None when no library is known: then a missing
+    name is not reported."""
+    if config_dirs:
+        folders = [folder for folder, _data in config_dirs]
+        if len(folders) == 1:
+            return {"": _names(folders[0] / "custom_templates")}
+        out = {}
+        for folder in folders:
+            try:
+                key = folder.resolve().relative_to(cfg.root.resolve()).as_posix()
+            except ValueError:
+                key = folder.as_posix()
+            out[key] = _names(folder / "custom_templates")
+        return out
+    found = None
+    for p in cfg.templates:
+        base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
+        if base.is_dir():
+            folder = base / "custom_templates" if (base / "custom_templates").is_dir() else base
+            found = {**_names(folder), **(found or {})}
+    return None if found is None else {"": found}
 
 
 def _extras(cfg, paths, config_dirs, notes):
@@ -56,13 +77,12 @@ def _extras(cfg, paths, config_dirs, notes):
 
     # Each file with the folder it must stay inside (after symlinks): the config folder it was found
     # in, or the `templates`/`dashboards` path it came from.
-    macros, dashboards, roots = [], [], []
+    macros, dashboards = [], []
     for p in cfg.templates:
         base = resolve(p)
         if not base.exists():
             raise config_mod.ConfigError(f"templates path not found: {p}")
         bound = base.parent if base.is_file() else base
-        roots.append((base, base.is_dir()))
         macros += [(f, bound) for f in ([base] if base.is_file() else beyond.macro_files(base))]
     for p in cfg.dashboards:
         base = resolve(p)
@@ -75,7 +95,6 @@ def _extras(cfg, paths, config_dirs, notes):
                            and (x.suffix in (".yaml", ".yml") or beyond.is_storage_dashboard(x))]
     for folder, data in config_dirs:
         macros += [(f, folder) for f in beyond.macro_files(folder / "custom_templates")]
-        roots.append((folder / "custom_templates", True))
         storage = folder / ".storage"
         if storage.is_dir():
             dashboards += [(x, folder) for x in sorted(storage.iterdir()) if x.is_file() and beyond.is_storage_dashboard(x)]
@@ -104,7 +123,7 @@ def _extras(cfg, paths, config_dirs, notes):
         notes.extend(f"{_shown(f)}: {why}; not read" for f, why in refused if f.resolve() not in out)
         return list(dict.fromkeys(out))
 
-    return kept(macros), kept(dashboards), _library(roots)
+    return kept(macros), kept(dashboards), _library(cfg, config_dirs)
 
 
 def _shown(f: Path) -> str:
@@ -135,11 +154,11 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
     the conversions without a default go to model.conversions (T102); what each macro reads and
     each file imports go to model.library and model.imports (T105, T106)."""
     tree = loader.Tree(root=cfg.root, boundary=cfg.root)
-    read = {}  # resolved path -> macros.MacroFile
+    read, big = {}, []  # resolved path -> macros.MacroFile; files over HA's cap
     for f in macro_paths:
         rel = tree.rel(f)
         if f.stat().st_size > beyond.MAX_MACRO_BYTES:
-            notes.append(f"{rel}: over 5 MiB, so HA skips it; not checked")
+            big.append((f, rel))
             continue
         try:
             text = f.read_text(encoding="utf-8")
@@ -158,7 +177,12 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
             imp.line, imp.col = pos(imp.offset)
             model.imports.append(imp)
     if library is not None:
-        model.library = {name: (path, big, read.get(path)) for name, (path, big) in library.items()}
+        model.library = {scope: {name: (path, over, read.get(path)) for name, (path, over) in names.items()}
+                         for scope, names in library.items()}
+    # A file over the cap that something imports is a T105 finding at the import; the rest get a note.
+    imported = {entry[0] for imp in model.imports
+                if (entry := (model.library_of(imp.file) or {}).get(imp.name)) is not None}
+    notes += [f"{rel}: over 5 MiB, so HA skips it; not checked" for f, rel in big if f not in imported]
 
     def pos(node, fallback):
         if isinstance(node, loader.Node) and node.line:

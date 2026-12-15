@@ -1,7 +1,8 @@
 """Imports of macro files, and what an imported macro reads (T105, T106).
 
 HA's docs, Templating, "Custom templates and macros" (home-assistant.io
-source/_docs/templating/custom-templates.markdown):
+source/_docs/templating/custom-templates.markdown,
+`current` branch read 15 Dec 2026; line numbers as of that read):
 - "To import a file, use its full file name, including `.jinja`" (:21); "To import a file from a
   subfolder, include the subfolder in the name, such as `formatting/entities.jinja`" (:33).
 - "A file can be up to 5 MiB. Home Assistant skips larger files, so importing them fails" (:35).
@@ -31,10 +32,6 @@ from dataclasses import dataclass, field
 
 from .beyond import _blocks, _mask_strings
 
-# Names a YAML template can have that a macro file never does: what the automation, script or template
-# entity passes in (HA docs, Automation templating and Script syntax: `trigger`, `this`, `repeat`, `wait`).
-RUN_TIME = frozenset({"trigger", "this", "repeat", "wait"})
-
 _KEYWORDS = frozenset({
     "and", "or", "not", "in", "is", "if", "else", "elif", "true", "false", "none", "True", "False", "None",
     "with", "without", "context", "as", "import", "from", "recursive", "ignore", "missing",
@@ -44,8 +41,9 @@ _MACRO_SPECIAL = frozenset({"loop", "caller", "varargs", "kwargs"})
 
 _NAME = re.compile(r"(?<![\w.])([A-Za-z_]\w*)")
 _HEAD = re.compile(r"\s*-?\s*([a-z_]+)\b")
-_FROM = re.compile(r"\s*-?\s*from\s+(['\"])(.*?)\1\s+import\s+(.*?)\s*-?\s*$", re.DOTALL)
-_IMPORT = re.compile(r"\s*-?\s*import\s+(['\"])(.*?)\1\s+as\s+([A-Za-z_]\w*)(.*?)\s*-?\s*$", re.DOTALL)
+# A literal name has no quote inside, so a name built at run time (`'sub/' ~ x ~ '.jinja'`) never matches.
+_FROM = re.compile(r"\s*-?\s*from\s+(['\"])([^'\"]*)\1\s+import\s+(.*?)\s*-?\s*$", re.DOTALL)
+_IMPORT = re.compile(r"\s*-?\s*import\s+(['\"])([^'\"]*)\1\s+as\s+([A-Za-z_]\w*)(.*?)\s*-?\s*$", re.DOTALL)
 _INCLUDE = re.compile(r"\s*-?\s*include\s+(.*?)\s*-?\s*$", re.DOTALL)
 _CONTEXT = re.compile(r"\b(with|without)\s+context\s*$")
 
@@ -64,6 +62,8 @@ class Import:
     line: int = 0
     col: int = 0
     names: frozenset | None = None  # the importing template's variables (YAML); None in a macro file
+    clause: str = ""  # `from`: what follows `import`, as written (`a, b as c`); `import`: the alias
+    every: bool = False  # `import ... as m` with `m` used whole (`m['x']`, passed on): every macro counts
 
 
 @dataclass
@@ -94,16 +94,17 @@ def imports(text: str) -> list[Import]:
                 continue
             rest, ctx = _context(m.group(3), False)
             names = [part.split()[0] for part in rest.strip("() ").split(",") if part.split()]
-            out.append(Import("from", m.group(2), a + m.start(2), tuple(names), ctx))
+            out.append(Import("from", m.group(2), a + m.start(2), tuple(names), ctx, clause=rest.strip()))
         elif word == "import":
             m = _IMPORT.match(block)
             if not m:
                 continue
             _rest, ctx = _context(m.group(4), False)
             alias = m.group(3)
-            used = tuple(dict.fromkeys(re.findall(r"(?<![\w.])" + alias + r"\s*\.\s*([A-Za-z_]\w*)",
-                                                  _mask_strings(text[b:]))))
-            out.append(Import("import", m.group(2), a + m.start(2), used, ctx))
+            later = _mask_strings(text[b:])
+            used = tuple(dict.fromkeys(re.findall(r"(?<![\w.])" + alias + r"\s*\.\s*([A-Za-z_]\w*)", later)))
+            bare = re.search(r"(?<![\w.])" + alias + r"\b(?!\s*\.\s*[A-Za-z_])", later)
+            out.append(Import("import", m.group(2), a + m.start(2), used, ctx, clause=alias, every=bool(bare)))
         elif word == "include":
             m = _INCLUDE.match(block)
             if not m:
@@ -111,7 +112,7 @@ def imports(text: str) -> list[Import]:
             rest, ctx = _context(m.group(1), True)
             missing = bool(re.search(r"\bignore\s+missing\s*$", rest))
             rest = re.sub(r"\bignore\s+missing\s*$", "", rest).strip()
-            single = re.fullmatch(r"(['\"])(.*?)\1", rest)
+            single = re.fullmatch(r"(['\"])([^'\"]*)\1", rest)
             if single:  # a list (`include ['a.jinja', 'b.jinja']`) falls back to the next name: not read
                 out.append(Import("include", single.group(2), a + m.start(1) + 1, (), ctx, missing))
     return out
@@ -204,15 +205,18 @@ def _statement(word: str, body: str) -> tuple[set, set]:
 
 def macro_file(text: str) -> MacroFile:
     """For each macro of a macro file, the names it reads that neither it nor the file binds,
-    including those of the file's macros it calls."""
+    including those of the file's macros it calls. Order inside a macro is not followed: a name the
+    macro sets anywhere counts as its own (README, Known limits)."""
     top_bound, top_read = set(), set()
+    visible = set()  # what the file's top level binds that its macros see: sets, imports, macro names
     macros: dict[str, tuple[set, set]] = {}  # name -> (bound, read)
-    current = None
+    stack: list[str] = []  # the macro being read, innermost last (a macro can define another)
     for a, b in _blocks(text):
         raw = text[a:b]
         masked = _mask_strings(raw)
         expression = text[a - 2 : a] == "{{"
         bound, read = (set(), reads(masked)) if expression else (set(), set())
+        word = ""
         if not expression:
             head = _HEAD.match(masked)
             word = head.group(1) if head else ""
@@ -220,18 +224,24 @@ def macro_file(text: str) -> MacroFile:
             if word == "macro":
                 m = re.match(r"\s*([A-Za-z_]\w*)\s*\((.*)\)\s*$", body, re.DOTALL)
                 if m:
-                    current = m.group(1)
                     params, defaults = set(), set()
                     for p in _depth0_split(m.group(2)):
                         name, _eq, default = p.partition("=")
                         if name.strip():
                             params.add(name.strip())
                         defaults |= reads(default)
-                    macros[current] = (params | _MACRO_SPECIAL, defaults)
-                    top_bound.add(current)
+                    if stack:
+                        outer_bound, outer_read = macros[stack[-1]]
+                        macros[stack[-1]] = (outer_bound | {m.group(1)}, outer_read)
+                    else:
+                        top_bound.add(m.group(1))
+                        visible.add(m.group(1))
+                    stack.append(m.group(1))
+                    macros[m.group(1)] = (params | _MACRO_SPECIAL, defaults)
                 continue
             if word == "endmacro":
-                current = None
+                if stack:
+                    stack.pop()
                 continue
             if word == "import":
                 m = _IMPORT.match(raw)
@@ -241,20 +251,23 @@ def macro_file(text: str) -> MacroFile:
                 bound = _from_bound(m.group(3)) if m else set()
             else:
                 bound, read = _statement(word, body)
-        if current is None:
+        if not stack:
             top_bound |= bound
             top_read |= read
+            if word != "for":  # a top-level loop's names end with the loop: macros do not see them
+                visible |= bound
         else:
-            mb, mr = macros[current]
-            macros[current] = (mb | bound, mr | read)
-    own = {name: read - bound - top_bound for name, (bound, read) in macros.items()}
-    calls = {name: {m for m in macros if m != name and m in read} for name, (bound, read) in macros.items()}
+            mb, mr = macros[stack[-1]]
+            macros[stack[-1]] = (mb | bound, mr | read)
+    own = {name: read - bound - visible for name, (bound, read) in macros.items()}
+    # A call to another macro of the file, unless the macro binds that name itself (a parameter shadows it).
+    calls = {name: {m for m in macros if m != name and m in read - bound} for name, (bound, read) in macros.items()}
     free = {}
     for name in macros:
         seen, todo, names = {name}, [name], set()
         while todo:
             m = todo.pop()
-            names |= own[m]
+            names |= own[m] - set(macros)
             for c in calls[m] - seen:
                 seen.add(c)
                 todo.append(c)

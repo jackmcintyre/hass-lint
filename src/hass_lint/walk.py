@@ -78,8 +78,16 @@ class Model:
     usages: list = field(default_factory=list)  # (code, file, line, col, detail): T103 and T104, from every template
     integrations: list = field(default_factory=list)  # integrations.Integration (Q rules)
     imports: list = field(default_factory=list)  # macros.Import, from YAML templates and macro files (T105, T106)
-    # HA's import name -> (path, over 5 MiB?, macros.MacroFile or None if not read); None when unknown
+    # {config folder ("" for every file): {HA's import name: (path, over 5 MiB?, macros.MacroFile or None
+    # if not read)}}; None when no library is known
     library: dict | None = None
+
+    def library_of(self, file: str) -> dict | None:
+        """The macro files an import in `file` can load: its own config folder's."""
+        if self.library is None:
+            return None
+        scopes = [k for k in self.library if k == "" or file == k or file.startswith(k + "/")]
+        return self.library[max(scopes, key=len)] if scopes else None
 
     def of(self, kind):
         return [i for i in self.items if i.kind == kind]
