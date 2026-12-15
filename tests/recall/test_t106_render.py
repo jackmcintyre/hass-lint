@@ -69,6 +69,11 @@ PROVIDED = {
     "script": frozenset({"this"}),
     "package": AUTOMATION,
     "macro_file": frozenset(),
+    # A trigger's own template, rendered when the trigger is set up: an automation's gets `this` (core
+    # components/automation/entity.py, _async_attach_triggers), a template block's gets neither
+    # (components/template/coordinator.py, only its trigger_variables).
+    "automation_trigger": frozenset({"this"}),
+    "block_trigger": frozenset(),
 }
 
 
@@ -94,9 +99,16 @@ class Shows:
 
 
 @dataclass(frozen=True)
+class Handles:
+    """The render prints exactly `output` without error: the macro handles the missing variable itself (an
+    `is defined` guard), so there is no value to show."""
+    output: str
+
+
+@dataclass(frozen=True)
 class Declared:
     bad: Raises | Lacks
-    twin: Shows
+    twin: Shows | Handles
 
 
 UNDEFINED = "UndefinedError"
@@ -129,6 +141,14 @@ DECLARED = {
     # The file's top level prints nothing; `x` shows the import completed and m() ran.
     "the file's top level reads trigger":
         Declared(bad=Raises(UNDEFINED, "'trigger' is undefined"), twin=Shows("x", value="x")),
+    # The guarded read sits inside `{% if trigger is defined %}`: without context the guard is false.
+    "a read beside an is-defined guard vs one inside it":
+        Declared(bad=Raises(UNDEFINED, "'trigger' is undefined"), twin=Handles("")),
+    "a read in the else of is defined vs the else of is not defined":
+        Declared(bad=Raises(UNDEFINED, "'trigger' is undefined"), twin=Shows("x", value="x")),
+    # The twin's bare `m` is the loop variable (1), not the alias; `m.pure` after the loop is the alias again.
+    "an import-as alias passed on whole vs the name reused as a loop variable":
+        Declared(bad=Raises(UNDEFINED, "'this' is undefined"), twin=Shows("1" + STATE_OF_XY + NOW + "0", value=NOW)),
 }
 
 T106 = [c for c in CASES if c.rule == "T106"]
@@ -195,7 +215,7 @@ def test_render(case, which, place):
     if which == "bad":
         assert isinstance(want, (Raises, Lacks)), f"{label}: a planted variant must be declared Raises or Lacks"
     else:
-        assert isinstance(want, Shows), f"{label}: a twin must be declared Shows"
+        assert isinstance(want, (Shows, Handles)), f"{label}: a twin must be declared Shows or Handles"
     try:
         out, raised = _render(getattr(case, which), _stand_ins(place)), None
     except Exception as e:  # noqa: BLE001 - compared with the declaration below, naming the case
@@ -207,6 +227,8 @@ def test_render(case, which, place):
         return
     assert raised is None, f"{label}: raised {raised}, declared {want}"
     assert out == want.output, f"{label}: printed {out!r}, declared {want.output!r}"
+    if isinstance(want, Handles):
+        return
     if isinstance(want, Lacks):
         assert want.value not in out, f"{label}: shows the importer's {want.value!r}, so it does not show the bug"
     else:
