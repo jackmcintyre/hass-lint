@@ -92,7 +92,8 @@ class Import:
 class MacroFile:
     """What each macro of one file reads that it does not bind, and which of the file's macros it calls.
     No macro's full closure is stored: `reads` follows the calls per import, keeping only the names that
-    importer has, so a long chain of macros each reading its own name stays linear in memory."""
+    importer has, so memory stays small for a typical importer. An importer with a variable for every name a long
+    chain reads still grows with the square of the chain (README, Known limits)."""
 
     own: dict = field(default_factory=dict)  # macro -> names it reads itself
     calls: dict = field(default_factory=dict)  # macro -> the file's macros it calls
