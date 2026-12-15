@@ -216,7 +216,8 @@ MACRO_LIBRARY = {
         "{% macro via_call() %}{{ by_trigger() }}{% endmacro %}\n"
         "{% macro by_arg(trigger) %}{{ trigger.id }}{% endmacro %}\n"
         "{% set mode = 2 %}{% macro by_top() %}{{ mode }}{% endmacro %}\n"
-        "{% macro pure(x) %}{{ states(x) }}{{ now() }}{{ x | float(0) }}{% endmacro %}\n"),
+        "{% macro pure(x) %}{{ states(x) }}{{ now() }}{{ x | float(0) }}{% endmacro %}\n"
+        "{% macro by_value() %}{{ distance }}{% endmacro %}\n"),
     "custom_templates/sub/deep.jinja": "{% macro deep() %}x{% endmacro %}\n",
 }
 

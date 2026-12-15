@@ -783,11 +783,11 @@ CASES += [
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
-# docs, `trigger` exists only where a trigger runs (an automation, a trigger-based template entity) and
-# `this` in automations and template entities, not in scripts; `with context` cannot help elsewhere.
+# docs, `trigger` exists only where a trigger runs (an automation, a trigger-based template entity), and
+# `this` in automations, template entities and (HA core) scripts; `with context` cannot help elsewhere.
 NO_MACRO_FILE = ("macro_file",)
 NO_TRIGGER = ("macro_file", "template_entity", "script")
-NO_THIS = ("macro_file", "script")
+NO_THIS = ("macro_file",)
 TOP_READ = "\n### custom_templates/top.jinja\n{% set t = trigger.id %}{% macro m() %}x{% endmacro %}"
 
 
@@ -832,9 +832,21 @@ CASES += [
     Case("T106", "import", "a from-import misses the importer's set; an include sees it",
          imp("{% set level = 1 %}{% import 'recall.jinja' as r %}{{ r.by_set() }}"),
          imp("{% set level = 1 %}{% include 'recall.jinja' %}"), quiet=NO_MACRO_FILE),
-    Case("T106", "import", "a set that shadows a function the macro calls; HA's functions alone are not the importer's",
-         imp("{% set now = 1 %}{% from 'recall.jinja' import pure %}{{ pure('x.y') }}"),
-         imp("{% from 'recall.jinja' import pure %}{{ pure('x.y') }}"), quiet=NO_MACRO_FILE),
+    # The macro only calls `now()`, HA's function: an importer variable named `now` is not what it reads, and
+    # `with context` would hand it that variable instead (TypeError in HA's environment, probed 15 Dec 2026).
+    Case("T106", "import", "a value the macro reads vs a function it only calls, both named like importer variables",
+         imp("{% set distance = 1 %}{% from 'recall.jinja' import by_value %}{{ by_value() }}"),
+         imp("{% set now = 1 %}{% from 'recall.jinja' import pure %}{{ pure('x.y') }}"), quiet=NO_MACRO_FILE),
+    # `with context` passes what is set when the import runs: a later set or an enclosing-loop-less import is
+    # still unseen, so the fix applied is still reported.
+    Case("T106", "import", "with context before a later set vs after it",
+         imp("{% from 'recall.jinja' import by_set with context %}{% set level = 1 %}{{ by_set() }}"),
+         imp("{% set level = 1 %}{% from 'recall.jinja' import by_set with context %}{{ by_set() }}"),
+         quiet=NO_MACRO_FILE),
+    Case("T106", "import", "with context outside the loop vs inside it",
+         imp("{% from 'recall.jinja' import by_set with context %}{% for level in [1] %}{{ by_set() }}{% endfor %}"),
+         imp("{% for level in [1] %}{% from 'recall.jinja' import by_set with context %}{{ by_set() }}{% endfor %}"),
+         quiet=NO_MACRO_FILE),
     Case("T106", "import", "the file's top level reads trigger",
          imp("{% from 'top.jinja' import m %}{{ m() }}") + TOP_READ,
          imp("{% from 'top.jinja' import m with context %}{{ m() }}") + TOP_READ, quiet=NO_TRIGGER),

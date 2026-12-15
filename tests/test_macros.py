@@ -106,7 +106,9 @@ def test_an_import_in_a_macro_file_can_be_ignored(repo, capsys):
 
 
 def test_reads_skips_attributes_filters_tests_and_keywords():
-    assert macros.reads("a.b | float(c) is number and d(k=e) if f else g.h") == {"a", "c", "d", "e", "f", "g"}
+    assert macros.reads("a.b | float(c) is number and d(k=e) if f else g.h") == {"a", "c", "e", "f", "g"}
+    used = macros.scan("now() ~ x is defined ~ y is not undefined ~ z")
+    assert (used.values, used.calls, used.tested) == ({"z"}, {"now"}, {"x", "y"})
 
 
 def test_macro_free_names_follow_calls_and_skip_what_the_file_binds():
@@ -225,7 +227,7 @@ def test_variables_passed_to_another_script_are_not_the_importers(repo, capsys):
     assert [line for line in lines(capsys, ".")[0] if " T106 " in line] == []
 
 
-def test_a_script_has_no_trigger_or_this_but_has_repeat_inside_a_repeat(repo, capsys):
+def test_a_script_has_this_but_no_trigger_and_repeat_only_inside_a_repeat(repo, capsys):
     repo({"configuration.yaml": """
         script:
           s:
@@ -240,8 +242,11 @@ def test_a_script_has_no_trigger_or_this_but_has_repeat_inside_a_repeat(repo, ca
               - variables:
                   c: "{% from 'names.jinja' import rnd %}{{ rnd() }}"
         """, "custom_templates/names.jinja": MORE})
+    # HA core gives a script `this` (components/script/entity.py: `script_vars = {"this": this, ...}`).
     t106 = [line for line in lines(capsys, ".")[0] if " T106 " in line]
-    assert len(t106) == 1 and ":10:" in t106[0] and "`rnd` reads `repeat`" in t106[0]
+    assert len(t106) == 2
+    assert ":5:" in t106[0] and "`by_this` reads `this`" in t106[0] and "`by_trigger` reads" not in t106[0]
+    assert ":10:" in t106[1] and "`rnd` reads `repeat`" in t106[1]
 
 
 def test_a_templates_file_beside_a_config_folder_adds_no_names(repo, capsys):
@@ -290,3 +295,90 @@ def test_macro_scope_nested_macros_top_level_loops_and_shadowed_calls():
         "{% macro c(b) %}{{ b() }}{% endmacro %}{% macro b() %}{{ trigger }}{% endmacro %}"
         "{% macro d() %}{{ b() }}{% endmacro %}")
     assert info.free == {"a": {"lv", "after"}, "inner": {"x"}, "c": set(), "b": {"trigger"}, "d": {"trigger"}}
+
+
+# --- second review (fix brief, 15 Dec 2026) ----------------------------------------------------
+
+
+def test_a_function_the_macro_only_calls_is_not_the_importers(repo, capsys):
+    # A trigger-based template with `variables: now: ...` importing a macro that calls `now()`: the macro
+    # works without context, and `with context` would break it.
+    repo({"configuration.yaml": TEMPLATE_BLOCK.replace("floor: one", "now: x").replace(
+        "import room_name, floor_name %}{{ room_name() ~ floor_name() }}", "import ago %}{{ ago() }}"),
+        "custom_templates/names.jinja": MORE + "{% macro ago() %}{{ now() - now() }}{% endmacro %}\n"})
+    assert [line for line in lines(capsys, ".")[0] if "ago" in line] == []
+
+
+def test_a_loop_name_gets_argument_advice_not_with_context(repo, capsys):
+    repo({"configuration.yaml": importing(
+        "{% from 'names.jinja' import room_name %}{% for room in [1] %}{{ room_name() }}{% endfor %}").replace(
+        "room: kitchen", "other: 1"), "custom_templates/names.jinja": LIB})
+    msg = one(capsys, "T106", ".")
+    assert "Pass it as an argument. `with context` does not help here" in msg and "with context %}`" not in msg
+
+
+def test_with_context_before_a_later_set_is_still_reported(repo, capsys):
+    repo({"configuration.yaml": importing(
+        "{% from 'names.jinja' import room_name with context %}{% set room = 1 %}{{ room_name() }}").replace(
+        "room: kitchen", "other: 1"), "custom_templates/names.jinja": LIB})
+    assert "`room` is set after it" in one(capsys, "T106", ".")
+
+
+def test_a_trigger_template_has_only_trigger_variables(repo, capsys):
+    repo({"configuration.yaml": AUTOMATION.replace(
+        "      - trigger: state\n        entity_id: light.lamp\n",
+        "      - trigger: template\n        value_template: \"{% from 'names.jinja' import room_name %}{{ room_name() }}\"\n"
+    ).replace("          brightness: \"{% from 'names.jinja' import room_name %}{{ room_name() }}\"\n", "          brightness: 1\n"),
+        "custom_templates/names.jinja": LIB})
+    assert [line for line in lines(capsys, ".")[0] if " T106 " in line] == []
+
+
+def test_a_state_based_template_entity_has_its_variables(repo, capsys):
+    repo({"configuration.yaml": """
+        template:
+          - variables:
+              room: kitchen
+            sensor:
+              - name: x
+                state: "{% from 'names.jinja' import room_name %}{{ room_name() }}"
+        """, "custom_templates/names.jinja": LIB})
+    assert "`room_name` reads `room`" in one(capsys, "T106", ".")
+
+
+def test_a_macro_that_tests_is_defined_handles_a_missing_variable():
+    assert macros.macro_file("{% macro m() %}{{ trigger.id if trigger is defined else 'manual' }}{% endmacro %}").free == {
+        "m": set()}
+
+
+def test_whitespace_control_plus_is_read():
+    found = macros.imports("{%+ from 'a.jinja' import m with context +%}{%+ include 'b.jinja' +%}")
+    assert [(i.name, i.context) for i in found] == [("a.jinja", True), ("b.jinja", True)]
+
+
+def test_templates_naming_a_subfolder_keys_from_custom_templates(repo, capsys):
+    repo({"packages/a.yaml": importing("{% from 'sub/x.jinja' import z %}"),
+          "custom_templates/sub/x.jinja": "{% macro z() %}{% endmacro %}",
+          "hass-lint.toml": 'paths = ["packages"]\ntemplates = ["custom_templates/sub"]\n'})
+    assert [line for line in lines(capsys)[0] if " T105 " in line] == []
+
+
+def test_a_config_folder_without_custom_templates_says_why_once(repo, capsys):
+    repo({"configuration.yaml": AUTOMATION})
+    out, err = lines(capsys, ".")
+    assert [line.split()[1] for line in out] == ["T105"]
+    assert err.count("custom_templates: no macro files, so every macro import there is reported") == 1
+
+
+@pytest.mark.parametrize("text", [
+    "\n".join(f"{{% macro m{i}() %}}{{{{ m{i + 1}() ~ v{i} }}}}{{% endmacro %}}" for i in range(4000)),
+    "\n".join(f"{{% import 'x{i}.jinja' as a{i} %}}{{{{ a{i}.f() }}}}" for i in range(4000)),
+    "{% macro q() %}{{ " + " ~ ".join(f"n{i}" for i in range(20000)) + " }}{% endmacro %}",
+    "{% from 'x.jinja' import a" + " " * 20000 + "%}",
+])
+def test_macro_analysis_stays_fast(text):
+    # Generous bound: each took 5 to 50 s before (second review, M3, L7); now well under a second.
+    import time
+    start = time.perf_counter()
+    macros.macro_file(text)
+    macros.imports(text)
+    assert time.perf_counter() - start < 3

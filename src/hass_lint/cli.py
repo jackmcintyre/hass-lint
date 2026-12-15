@@ -63,7 +63,10 @@ def _library(cfg, config_dirs) -> dict | None:
     for p in cfg.templates:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if base.is_dir():
-            folder = base / "custom_templates" if (base / "custom_templates").is_dir() else base
+            # The folder HA reads is custom_templates/: names are paths under it, so a subfolder of it is
+            # keyed from custom_templates/, and a folder holding one uses it.
+            up = next((parent for parent in [base, *base.parents] if parent.name == "custom_templates"), None)
+            folder = up or (base / "custom_templates" if (base / "custom_templates").is_dir() else base)
             found = {**_names(folder), **(found or {})}
     return None if found is None else {"": found}
 
@@ -183,6 +186,14 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
     imported = {entry[0] for imp in model.imports
                 if (entry := (model.library_of(imp.file) or {}).get(imp.name)) is not None}
     notes += [f"{rel}: over 5 MiB, so HA skips it; not checked" for f, rel in big if f not in imported]
+    # A checkout without custom_templates/ (macro files installed on the host, by HACS or by hand) has every
+    # import reported: say why once.
+    if model.library is not None and model.imports:
+        for scope, names in model.library.items():
+            if not names and any(model.library_of(imp.file) is names for imp in model.imports):
+                where = f"{scope}/custom_templates" if scope else "custom_templates"
+                notes.append(f"{where}: no macro files, so every macro import there is reported (T105); if they "
+                             f"are installed on the host instead, opt out with `ignore = [\"T105\"]`")
 
     def pos(node, fallback):
         if isinstance(node, loader.Node) and node.line:
