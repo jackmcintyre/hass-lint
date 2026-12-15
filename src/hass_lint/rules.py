@@ -523,7 +523,8 @@ def t104(model: Model, _config) -> list[Finding]:
 
 # --- T105 macro-import-not-found, T106 macro-needs-context ------------------------------------
 # Official: HA docs, Templating, "Custom templates and macros" (home-assistant.io
-# source/_docs/templating/custom-templates.markdown): a file is imported by "its full file name,
+# source/_docs/templating/custom-templates.markdown,
+# `current` branch read 15 Dec 2026; line numbers as of that read): a file is imported by "its full file name,
 # including `.jinja`" (:21) and "include the subfolder in the name" (:33); "Home Assistant skips larger
 # files [over 5 MiB], so importing them fails" (:35); "An imported macro doesn't see the variables of the
 # template that imports it, such as `trigger`, `this`, or variables you set with `{% set %}` ... add
@@ -534,14 +535,14 @@ _MACROS_PAGE = 'HA docs, "Custom templates and macros", https://www.home-assista
 
 
 def _not_found(name: str, library: dict) -> str:
-    """Why `name` is not one of HA's macro files, and the name that would load."""
+    """Why `name` is not one of HA's macro files, and a name that would load."""
     if name in library:  # over 5 MiB
-        return (f"`custom_templates/{name}` is over 5 MiB, so HA skips it when it loads custom templates and "
-                f"the import fails with TemplateNotFound. Split the file, or move what this template needs "
-                f"into a smaller one")
+        return (f"`{name}` is over 5 MiB, so HA skips it when it loads custom templates and the import fails "
+                f"with TemplateNotFound. Split the file, or move what this template needs into a smaller one")
+    loadable = sorted(n for n, (_path, big, _info) in library.items() if not big)
     want = name if name.endswith(".jinja") else name + ".jinja"
     base = want.rsplit("/", 1)[-1]
-    same = sorted(n for n in library if n == want or n.rsplit("/", 1)[-1] == base)
+    same = [n for n in loadable if n.rsplit("/", 1)[-1] == base]
     if not name.endswith(".jinja"):
         why = "HA loads only `.jinja` files and imports them by their full file name, including `.jinja`"
     else:
@@ -549,24 +550,23 @@ def _not_found(name: str, library: dict) -> str:
     if same:
         fix = f"Use `'{same[0]}'`" + (f" (also found: {', '.join(same[1:])})" if same[1:] else "")
     else:
-        stems = {n[: -len(".jinja")]: n for n in library}
-        close = difflib.get_close_matches(want[: -len(".jinja")], sorted(stems), n=1)
+        stems = {n.removesuffix(".jinja"): n for n in loadable}
+        close = difflib.get_close_matches(want.removesuffix(".jinja"), sorted(stems), n=1)
         fix = (f"The closest file is `'{stems[close[0]]}'`" if close else
                "No file of that name is in custom_templates/" if library else "custom_templates/ holds no `.jinja` files")
     return f"`'{name}'` is not a macro file HA loads, so the template fails with TemplateNotFound: {why}. {fix}"
 
 
 def t105(model: Model, _config) -> list[Finding]:
-    if model.library is None:
-        return []  # no whole custom_templates folder is known
     out = []
     for imp in model.imports:
-        if imp.ignore_missing:
-            continue
-        entry = model.library.get(imp.name)
+        library = model.library_of(imp.file)
+        if library is None or imp.ignore_missing:
+            continue  # no whole custom_templates folder is known for this file
+        entry = library.get(imp.name)
         if entry is not None and not entry[1]:
             continue
-        msg = (f"{_not_found(imp.name, model.library)}. To keep it, add {_template_ignore('T105', imp.file)} "
+        msg = (f"{_not_found(imp.name, library)}. To keep it, add {_template_ignore('T105', imp.file)} "
                f"({_MACROS_PAGE})")
         out.append(Finding(imp.file, imp.line, imp.col, "T105", "macro-import-not-found", msg))
     return out
@@ -575,26 +575,28 @@ def t105(model: Model, _config) -> list[Finding]:
 def t106(model: Model, _config) -> list[Finding]:
     out = []
     for imp in model.imports:
-        if imp.context or imp.names is None or imp.kind == "include" or not model.library:
+        if imp.context or imp.names is None or imp.kind == "include":
             continue
-        entry = model.library.get(imp.name)
+        entry = (model.library_of(imp.file) or {}).get(imp.name)
         info = entry[2] if entry else None
         if info is None:
             continue
-        hits = {}
-        for m in imp.macros:
-            got = (info.free.get(m, set()) | info.top) & imp.names
+        hits = []
+        if info.top & imp.names:  # read when the file is imported, whichever macro is used
+            hits.append(("the file's top level", sorted(info.top & imp.names)))
+        for m in (sorted(info.free) if imp.every else imp.macros):
+            got = info.free.get(m, set()) & imp.names
             if got:
-                hits[m] = sorted(got)
+                hits.append((f"`{m}`", sorted(got)))
         if not hits:
             continue
-        what = "; ".join(f"`{m}` reads {', '.join(f'`{n}`' for n in names)}" for m, names in hits.items())
-        first = next(iter(hits.values()))[0]
-        fix = (f"`{{% from '{imp.name}' import {', '.join(imp.macros)} with context %}}`" if imp.kind == "from"
-               else f"`{{% import '{imp.name}' as ... with context %}}`")
-        msg = (f"{what} from `{imp.name}`, but an imported macro does not see the variables of the template that "
-               f"imports it, so inside the macro `{first}` is undefined: it prints as nothing, and reading an "
-               f"attribute of it (`{first}.id`) fails the template. Pass it as an argument, or import with context: "
+        what = "; ".join(f"{who} reads {', '.join(f'`{n}`' for n in names)}" for who, names in hits)
+        first = hits[0][1][0]
+        fix = (f"`{{% from '{imp.name}' import {imp.clause} with context %}}`" if imp.kind == "from"
+               else f"`{{% import '{imp.name}' as {imp.clause} with context %}}`")
+        msg = (f"In `{imp.name}`, {what}, but an imported macro file does not see the variables of the template "
+               f"that imports it, so there `{first}` is undefined: it prints as nothing, and reading an attribute "
+               f"of it (`{first}.id`) fails the template. Pass it as an argument, or import with context: "
                f"{fix}. To keep it, add {_template_ignore('T106', imp.file)} ({_MACROS_PAGE})")
         out.append(Finding(imp.file, imp.line, imp.col, "T106", "macro-needs-context", msg))
     return out

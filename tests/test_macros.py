@@ -4,6 +4,7 @@ the Jinja reading behind both."""
 from __future__ import annotations
 
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -121,3 +122,171 @@ def test_imports_read_context_and_the_names_used():
                            "{{ lib.go() }}{% include 'c.jinja' without context %}{% include name %}")
     assert [(i.kind, i.name, i.macros, i.context) for i in found] == [
         ("from", "a.jinja", ("m", "n"), True), ("import", "b.jinja", ("go",), False), ("include", "c.jinja", (), False)]
+
+
+# --- review fixes (PR #7) ---------------------------------------------------------------------
+
+
+def lines(capsys, *args):
+    code = main(["check", *args])
+    out = capsys.readouterr()
+    assert code in (0, 1), out.err
+    return out.out.splitlines(), out.err
+
+
+def one(capsys, code, *args):
+    found = [line for line in lines(capsys, *args)[0] if f" {code} " in line]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def importing(expr: str) -> str:
+    return AUTOMATION.replace("{% from 'names.jinja' import room_name %}{{ room_name() }}", expr)
+
+
+@pytest.mark.parametrize("expr, says", [
+    ("{% from 'names' import who %}", "Use `'names.jinja'`"),
+    ("{% from 'deep.jinja' import who %}", "Use `'sub/deep.jinja'`"),
+    ("{% from 'nmes.jinja' import who %}", "The closest file is `'names.jinja'`"),
+    ("{% from 'big.jinja' import who %}", "`big.jinja` is over 5 MiB, so HA skips it"),
+    ("{% from 'zzzz.jinja' import who %}", "No file of that name is in custom_templates/"),
+])
+def test_t105_message_gives_a_name_that_loads(repo, capsys, expr, says):
+    repo({"configuration.yaml": importing(expr), "custom_templates/names.jinja": LIB,
+          "custom_templates/sub/deep.jinja": LIB})
+    with Path("custom_templates/big.jinja").open("wb") as f:
+        f.truncate(5 * 1024 * 1024 + 1)
+    assert says in one(capsys, "T105", ".")
+
+
+def test_t105_does_not_suggest_a_file_over_the_cap(repo, capsys):
+    repo({"configuration.yaml": importing("{% from 'big' import who %}"), "custom_templates/names.jinja": LIB})
+    with Path("custom_templates/big.jinja").open("wb") as f:
+        f.truncate(5 * 1024 * 1024 + 1)
+    assert "big.jinja`'" not in one(capsys, "T105", ".")
+
+
+def test_t106_fix_keeps_the_alias(repo, capsys):
+    repo({"configuration.yaml": importing("{% from 'names.jinja' import room_name as rn %}{{ rn() }}"),
+          "custom_templates/names.jinja": LIB})
+    assert "`{% from 'names.jinja' import room_name as rn with context %}`" in one(capsys, "T106", ".")
+
+
+def test_t106_fix_for_import_as_names_the_alias_and_a_bare_use_counts_every_macro(repo, capsys):
+    repo({"configuration.yaml": importing("{% import 'names.jinja' as n %}{{ n['room_name']() }}"),
+          "custom_templates/names.jinja": LIB})
+    msg = one(capsys, "T106", ".")
+    assert "`{% import 'names.jinja' as n with context %}`" in msg and "`room_name` reads `room`" in msg
+
+
+def test_t106_names_the_files_top_level(repo, capsys):
+    repo({"configuration.yaml": importing("{% from 'top.jinja' import m %}{{ m() }}"),
+          "custom_templates/top.jinja": "{% set t = room %}{% macro m() %}x{% endmacro %}"})
+    assert "the file's top level reads `room`" in one(capsys, "T106", ".")
+
+
+TEMPLATE_BLOCK = """
+template:
+  - triggers:
+      - trigger: state
+        entity_id: light.lamp
+    trigger_variables:
+      floor: one
+    variables:
+      room: kitchen
+    sensor:
+      - name: x
+        state: "{% from 'names.jinja' import room_name, floor_name %}{{ room_name() ~ floor_name() }}"
+  - sensor:
+      - name: y
+        state: "{% from 'names.jinja' import by_trigger, by_this %}{{ by_trigger() ~ by_this() }}"
+"""
+MORE = LIB + "{% macro floor_name() %}{{ floor }}{% endmacro %}\n" \
+    "{% macro by_trigger() %}{{ trigger.id }}{% endmacro %}{% macro by_this() %}{{ this.state }}{% endmacro %}\n" \
+    "{% macro rnd() %}{{ repeat.index }}{% endmacro %}\n"
+
+
+def test_trigger_based_block_variables_and_trigger_variables_count(repo, capsys):
+    repo({"configuration.yaml": TEMPLATE_BLOCK, "custom_templates/names.jinja": MORE})
+    found = lines(capsys, ".")[0]
+    t106 = [line for line in found if " T106 " in line]
+    assert len(t106) == 2
+    assert "`room_name` reads `room`; `floor_name` reads `floor`" in t106[0]
+    # A state-based entity has `this` but no `trigger` (HA docs, Template, `this`).
+    assert "`by_this` reads `this`" in t106[1] and "`by_trigger` reads" not in t106[1]
+
+
+def test_variables_passed_to_another_script_are_not_the_importers(repo, capsys):
+    repo({"configuration.yaml": AUTOMATION.replace("    variables:\n      room: kitchen\n", "").replace(
+        "      - action: light.turn_on\n",
+        "      - action: script.turn_on\n        target:\n          entity_id: script.s\n"
+        "        data:\n          variables:\n            room: k\n      - action: light.turn_on\n", 1),
+        "custom_templates/names.jinja": LIB})
+    assert [line for line in lines(capsys, ".")[0] if " T106 " in line] == []
+
+
+def test_a_script_has_no_trigger_or_this_but_has_repeat_inside_a_repeat(repo, capsys):
+    repo({"configuration.yaml": """
+        script:
+          s:
+            sequence:
+              - variables:
+                  a: "{% from 'names.jinja' import by_trigger, by_this %}{{ by_trigger() ~ by_this() }}"
+              - repeat:
+                  count: 2
+                  sequence:
+                    - variables:
+                        b: "{% from 'names.jinja' import rnd %}{{ rnd() }}"
+              - variables:
+                  c: "{% from 'names.jinja' import rnd %}{{ rnd() }}"
+        """, "custom_templates/names.jinja": MORE})
+    t106 = [line for line in lines(capsys, ".")[0] if " T106 " in line]
+    assert len(t106) == 1 and ":10:" in t106[0] and "`rnd` reads `repeat`" in t106[0]
+
+
+def test_a_templates_file_beside_a_config_folder_adds_no_names(repo, capsys):
+    repo({"configuration.yaml": importing("{% from 'only.jinja' import z %}"), "custom_templates/names.jinja": LIB,
+          "lib/only.jinja": "{% macro z() %}{% endmacro %}", "hass-lint.toml": 'paths = ["."]\ntemplates = ["lib/only.jinja"]\n'})
+    assert "'only.jinja'" in one(capsys, "T105")
+
+
+def test_a_templates_folder_beside_a_config_folder_adds_no_names(repo, capsys):
+    repo({"configuration.yaml": importing("{% from 'only.jinja' import z %}"), "custom_templates/names.jinja": LIB,
+          "lib/only.jinja": "{% macro z() %}{% endmacro %}", "hass-lint.toml": 'paths = ["."]\ntemplates = ["lib"]\n'})
+    assert "'only.jinja'" in one(capsys, "T105")
+
+
+def test_templates_naming_a_config_folder_uses_its_custom_templates(repo, capsys):
+    repo({"packages/a.yaml": AUTOMATION, "ha/custom_templates/names.jinja": LIB,
+          "hass-lint.toml": 'paths = ["packages"]\ntemplates = ["ha"]\n'})
+    assert [line.split()[1] for line in lines(capsys)[0]] == ["T106"]
+
+
+def test_each_config_folder_has_its_own_library(repo, capsys):
+    repo({"a/configuration.yaml": importing("{% from 'b_only.jinja' import z %}"),
+          "b/configuration.yaml": "default_config:\n", "b/custom_templates/b_only.jinja": "{% macro z() %}{% endmacro %}"})
+    found = lines(capsys, "a", "b")[0]
+    assert [line.split()[0].split(":")[0] + " " + line.split()[1] for line in found] == ["a/configuration.yaml T105"]
+
+
+def test_over_cap_note_only_for_a_file_nothing_imports(repo, capsys):
+    repo({"configuration.yaml": importing("{% from 'big.jinja' import who %}"), "custom_templates/names.jinja": LIB})
+    for name in ("big.jinja", "unused.jinja"):
+        with Path("custom_templates", name).open("wb") as f:
+            f.truncate(5 * 1024 * 1024 + 1)
+    out, err = lines(capsys, ".")
+    assert any(" T105 " in line for line in out)
+    assert "unused.jinja: over 5 MiB" in err and "big.jinja: over 5 MiB" not in err
+
+
+def test_names_built_at_run_time_are_not_read():
+    assert macros.imports("{% from 'sub/' ~ x ~ '.jinja' import q %}{% include 'a' ~ x %}") == []
+
+
+def test_macro_scope_nested_macros_top_level_loops_and_shadowed_calls():
+    info = macros.macro_file(
+        "{% for lv in [1] %}{% endfor %}"
+        "{% macro a() %}{% macro inner() %}{{ x }}{% endmacro %}{{ lv ~ after }}{% endmacro %}"
+        "{% macro c(b) %}{{ b() }}{% endmacro %}{% macro b() %}{{ trigger }}{% endmacro %}"
+        "{% macro d() %}{{ b() }}{% endmacro %}")
+    assert info.free == {"a": {"lv", "after"}, "inner": {"x"}, "c": set(), "b": {"trigger"}, "d": {"trigger"}}
