@@ -60,7 +60,10 @@ class Scanned:
 # - `trigger` and `this` where a trigger runs: an automation (Automation trigger data: "`this`: The state
 #   of the automation itself") and a trigger-based template block;
 # - `this` in every template entity (Template: "State-based and trigger-based template entities have the
-#   special template variable `this`"). The script docs give scripts no `this`, so a script gets none;
+#   special template variable `this`") and in a script (core components/script/entity.py: `script_vars =
+#   {"this": this, ...}`; the script docs do not say);
+# - a template block's or entity's own `variables:`, state-based too (core components/template/config.py);
+# - in a trigger's own templates, only `trigger_variables:` (rendered before any trigger has run);
 # - `repeat` inside a repeat (Repeat: "the `repeat` variable shows which round is running") and `wait` in
 #   an action sequence (Wait for a template: "the `wait` variable shows the result").
 OWNERS = ("triggers", "trigger", "actions", "action", "sequence")
@@ -87,7 +90,14 @@ def _item_names(data: dict) -> frozenset:
     names = _variable_keys(data) | (set(map(str, fields)) if isinstance(fields, dict) else set())
     if "triggers" in data or "trigger" in data:
         names |= {"trigger", "this"}
+    if "sequence" in data:  # a script
+        names.add("this")
     return frozenset(names)
+
+
+def _trigger_names(data: dict) -> frozenset:
+    tv = data.get("trigger_variables")
+    return frozenset(map(str, tv)) if isinstance(tv, dict) else frozenset()
 
 
 def _availability_guards(value) -> frozenset:
@@ -109,8 +119,11 @@ def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=F
     out = [] if out is None else out
     seen = set() if seen is None else seen
     if isinstance(data, dict):
-        if not owned and any(k in data for k in OWNERS):
+        owner = not owned and any(k in data for k in OWNERS)
+        if owner:
             names, owned = names | _item_names(data), True
+        if gated and isinstance(data.get("variables"), dict):  # a template block's or entity's own
+            names = names | frozenset(map(str, data["variables"]))
         gated = gated or data.get("platform") == "template"
         avail = next((_availability_guards(data[k]) for k in AVAILABILITY if k in data), frozenset()) \
             if gated else frozenset()
@@ -121,7 +134,8 @@ def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=F
             inner = (gated or key == "template") and key not in NOT_GATED and data.get("platform") != "mqtt"
             extra = ({"this"} if inner else set()) | ({"repeat"} if key == "repeat" else set()) \
                 | ({"wait"} if key in SEQUENCES and owned else set())
-            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner, names | extra, owned)
+            child = _trigger_names(data) if owner and key in ("triggers", "trigger") else names | extra
+            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner, child, owned)
     elif isinstance(data, list):
         for value in data:
             strings(value, out, seen, outer, in_data, gated, names, owned)
@@ -235,9 +249,11 @@ def scan(loaded: list, files: dict) -> Scanned:
             c.line, c.col = place(c.line, c.col)
             out.conversions.append(c)
         pos = beyond.line_col(text)
-        names = owner | macros.template_names(text)
+        sets = macros.template_names(text)
+        names = owner | {n for n, _a, _b in sets}
         for imp in macros.imports(text):
             imp.file, imp.names = rel, names
+            imp.at_import = owner | {n for n, a, b in sets if a < imp.offset < b}
             imp.line, imp.col = place(*pos(imp.offset))
             out.imports.append(imp)
         for u in beyond.scan_usages(text):

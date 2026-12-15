@@ -575,29 +575,42 @@ def t105(model: Model, _config) -> list[Finding]:
 def t106(model: Model, _config) -> list[Finding]:
     out = []
     for imp in model.imports:
-        if imp.context or imp.names is None or imp.kind == "include":
+        if imp.names is None or imp.kind == "include":
             continue
         entry = (model.library_of(imp.file) or {}).get(imp.name)
         info = entry[2] if entry else None
         if info is None:
             continue
+        # With context, Jinja passes the variables set when the import runs; one set later (a `{% set %}`
+        # after the import, a loop the import is not inside) is still unseen. Real Jinja, probed 15 Dec 2026.
+        wanted = imp.names - imp.at_import if imp.context else imp.names
         hits = []
-        if info.top & imp.names:  # read when the file is imported, whichever macro is used
-            hits.append(("the file's top level", sorted(info.top & imp.names)))
+        if info.top & wanted:  # read when the file is imported, whichever macro is used
+            hits.append(("the file's top level", sorted(info.top & wanted)))
         for m in (sorted(info.free) if imp.every else imp.macros):
-            got = info.free.get(m, set()) & imp.names
+            got = info.free.get(m, set()) & wanted
             if got:
                 hits.append((f"`{m}`", sorted(got)))
         if not hits:
             continue
+        found = sorted({n for _who, names in hits for n in names})
+        late = [n for n in found if n not in imp.at_import]
+        first = found[0]
         what = "; ".join(f"{who} reads {', '.join(f'`{n}`' for n in names)}" for who, names in hits)
-        first = hits[0][1][0]
-        fix = (f"`{{% from '{imp.name}' import {imp.clause} with context %}}`" if imp.kind == "from"
-               else f"`{{% import '{imp.name}' as {imp.clause} with context %}}`")
+        clause = imp.clause if imp.kind == "from" else f"as {imp.clause}"
+        verb = "import" if imp.kind == "from" else ""
+        fixed = f"`{{% {'from' if imp.kind == 'from' else 'import'} '{imp.name}' {verb + ' ' if verb else ''}{clause} with context %}}`"
+        if late:
+            names = ", ".join(f"`{n}`" for n in late)
+            how = (f"Pass it as an argument. `with context` does not help here: Jinja passes the template's "
+                   f"variables when the import runs, and {names} is set after it (a later `{{% set %}}`, or a loop "
+                   f"the import is not inside); importing after the set or inside the loop with context also works")
+        else:
+            how = f"Pass it as an argument, or import with context: {fixed}"
         msg = (f"In `{imp.name}`, {what}, but an imported macro file does not see the variables of the template "
                f"that imports it, so there `{first}` is undefined: it prints as nothing, and reading an attribute "
-               f"of it (`{first}.id`) fails the template. Pass it as an argument, or import with context: "
-               f"{fix}. To keep it, add {_template_ignore('T106', imp.file)} ({_MACROS_PAGE})")
+               f"of it (`{first}.id`) fails the template. {how}. To keep it, add "
+               f"{_template_ignore('T106', imp.file)} ({_MACROS_PAGE})")
         out.append(Finding(imp.file, imp.line, imp.col, "T106", "macro-needs-context", msg))
     return out
 
