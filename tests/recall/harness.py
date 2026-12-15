@@ -204,6 +204,48 @@ BASE_INTEGRATION = {
 }
 
 
+# Macro imports (kind "import", T105/T106): the item is one template string, written as a YAML scalar. It is
+# planted as action data, a template condition, a template entity's state, a script step's variables, in a
+# package, and (as plain Jinja) in a macro file that imports. MACRO_LIBRARY is written on every run. Lines
+# after `### <file>` add or replace files; a body of `!big` is a file over HA's 5 MiB cap.
+MACRO_LIBRARY = {
+    "custom_templates/recall.jinja": (
+        "{% macro by_trigger() %}{{ trigger.id }}{% endmacro %}\n"
+        "{% macro by_this() %}{{ this.state }}{% endmacro %}\n"
+        "{% macro by_set() %}{{ level }}{% endmacro %}\n"
+        "{% macro via_call() %}{{ by_trigger() }}{% endmacro %}\n"
+        "{% macro by_arg(trigger) %}{{ trigger.id }}{% endmacro %}\n"
+        "{% set mode = 2 %}{% macro by_top() %}{{ mode }}{% endmacro %}\n"
+        "{% macro pure(x) %}{{ states(x) }}{{ now() }}{{ x | float(0) }}{% endmacro %}\n"),
+    "custom_templates/sub/deep.jinja": "{% macro deep() %}x{% endmacro %}\n",
+}
+
+
+def _import(place: str, item: str) -> dict[str, str]:
+    value, *extra = item.split("\n### ")
+    files = dict(MACRO_LIBRARY)
+    for chunk in extra:
+        name, body = chunk.split("\n", 1)
+        files[name.strip()] = "{# " + "x" * (5 * 1024 * 1024) + " #}\n" if body.strip() == "!big" else body
+    action = f"- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    brightness: {value}\n"
+    body = {
+        "action_data": "automation:\n" + ind("- id: recall\n" + ind(automation(actions=action), 2), 2),
+        "condition": "automation:\n" + ind("- id: recall\n" + ind(automation(
+            conditions=f"- condition: template\n  value_template: {value}\n"), 2), 2),
+        "template_entity": "template:\n" + ind(f"- sensor:\n    - name: Recall level\n      state: {value}\n", 2),
+        "script": "script:\n" + ind("recall:\n" + ind(script(f"- variables:\n    out: {value}\n" + ACTION_OK), 2), 2),
+    }
+    if place == "macro_file":
+        files["custom_templates/importer.jinja"] = yaml.safe_load(value)
+        files["configuration.yaml"] = "default_config:\n"
+    elif place == "package":
+        files["configuration.yaml"] = "homeassistant:\n  packages: !include_dir_named packages\n"
+        files["packages/recall.yaml"] = body["action_data"]
+    else:
+        files["configuration.yaml"] = body[place]
+    return files
+
+
 LOVELACE = ("default_config:\nlovelace:\n  dashboards:\n    recall-board:\n      mode: yaml\n"
             "      filename: boards/recall.yaml\n      title: Recall\n")
 
@@ -216,10 +258,11 @@ PLACEMENTS = {
     "template": (lambda _p, item: ("template", item), ["template"], []),
     "macro": (_macro, ["custom_templates", "subfolder", "templates_key"], []),
     "integration": (_integration, ["custom_components", "integrations_key", "hacs_repo"], []),
+    "import": (_import, ["action_data", "condition", "template_entity", "script", "package", "macro_file"], []),
     "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
                      "dashboards_key"], []),
 }
-FILE_KINDS = {"macro", "card", "integration"}  # planted as files of their own, not inside a container
+FILE_KINDS = {"macro", "card", "integration", "import"}  # planted as files of their own, not inside a container
 STEP_PLACES = {"condition_step", "repeat_sequence", "script"}
 CONTAINERS = ["include", "inline", "package", "blueprint"]
 
@@ -249,6 +292,8 @@ def is_quiet(case, place: str, container: str) -> bool:
 def files_for(case, item: str, place: str, container: str) -> dict[str, str]:
     if case.kind == "integration" and place == "hacs_repo":
         return PLACEMENTS[case.kind][0](place, item)  # no configuration.yaml: the repo root is the integration repo
+    if case.kind == "import":
+        return _import(place, item)
     if case.kind in FILE_KINDS:
         return {"configuration.yaml": "default_config:\n", **PLACEMENTS[case.kind][0](place, item)}
     kind, text = PLACEMENTS[case.kind][0](place, item)
