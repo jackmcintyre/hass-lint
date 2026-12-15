@@ -814,7 +814,9 @@ CASES += [
          imp("{% from 'recall.jinja' import by_trigger with context %}{{ by_trigger() }}"), quiet=NO_TRIGGER),
     Case("T106", "import", "macro reads this; one that takes it as an argument",
          imp("{% from 'recall.jinja' import by_this %}{{ by_this() }}"),
-         imp("{% from 'recall.jinja' import by_arg %}{{ by_arg(trigger) }}"), quiet=NO_THIS),
+         imp("{% from 'arg.jinja' import by_this_arg %}{{ by_this_arg(this) }}")
+         + "\n### custom_templates/arg.jinja\n{% macro by_this_arg(this) %}{{ this.state }}{% endmacro %}",
+         quiet=NO_THIS),
     Case("T106", "import", "macro reads a {% set %} of the importer; the file sets it itself",
          imp("{% set level = 1 %}{% from 'recall.jinja' import by_set %}{{ by_set() }}"),
          imp("{% set mode = 1 %}{% from 'recall.jinja' import by_top %}{{ by_top() }}"), quiet=NO_MACRO_FILE),
@@ -831,7 +833,8 @@ CASES += [
          quiet=NO_MACRO_FILE),
     Case("T106", "import", "a from-import misses the importer's set; an include sees it",
          imp("{% set level = 1 %}{% import 'recall.jinja' as r %}{{ r.by_set() }}"),
-         imp("{% set level = 1 %}{% include 'recall.jinja' %}"), quiet=NO_MACRO_FILE),
+         imp("{% set level = 1 %}{% include 'show_level.jinja' %}") + "\n### custom_templates/show_level.jinja\n{{ level }}",
+         quiet=NO_MACRO_FILE),
     # The macro only calls `now()`, HA's function: an importer variable named `now` is not what it reads, and
     # `with context` would hand it that variable instead (TypeError in HA's environment, probed 15 Dec 2026).
     Case("T106", "import", "a value the macro reads vs a function it only calls, both named like importer variables",
