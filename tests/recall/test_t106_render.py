@@ -15,7 +15,10 @@ extends, with a loader holding the case's macro library (HA's loader is rooted a
 so an imported macro sees them without `with context`. The run-time variables HA gives the
 importing template (`trigger`, `this`) are passed as render variables instead, only those HA gives
 that placement (PROVIDED), so only `with context` hands them on. HA's full environment (its
-extensions, filters and `Undefined` class) is not emulated.
+extensions, filters and `Undefined` class) is not emulated. One known difference: only `states` and `now`
+are given as globals, so a macro reading another HA global as a value (the `distance` case reads
+`distance`) prints nothing here, where HA prints its function. The case's claim, that the importer's
+value is not seen, holds either way.
 
 Scope of the proof: the stand-ins prove Jinja's scoping only, not that HA provides the variable in
 that place. Which variables HA provides where is sourced from HA core and the HA docs, as cited in
