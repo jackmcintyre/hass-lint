@@ -206,7 +206,8 @@ BASE_INTEGRATION = {
 
 # Macro imports (kind "import", T105/T106): the item is one template string, written as a YAML scalar. It is
 # planted as action data, a template condition, a state-based and a trigger-based template entity's state, a
-# script step's variables, in a package, and (as plain Jinja) in a macro file that imports. MACRO_LIBRARY is written on every run. Lines
+# script step's variables, in a package, as a template trigger of an automation and of a template block, and
+# (as plain Jinja) in a macro file that imports. MACRO_LIBRARY is written on every run. Lines
 # after `### <file>` add or replace files; a body of `!big` is a file over HA's 5 MiB cap.
 MACRO_LIBRARY = {
     "custom_templates/recall.jinja": (
@@ -217,7 +218,11 @@ MACRO_LIBRARY = {
         "{% macro by_arg(trigger) %}{{ trigger.id }}{% endmacro %}\n"
         "{% set mode = 2 %}{% macro by_top() %}{{ mode }}{% endmacro %}\n"
         "{% macro pure(x) %}{{ states(x) }}{{ now() }}{{ x | float(0) }}{% endmacro %}\n"
-        "{% macro by_value() %}{{ distance }}{% endmacro %}\n"),
+        "{% macro by_value() %}{{ distance }}{% endmacro %}\n"
+        "{% macro guard_beside() %}{{ trigger.id }}{% if trigger is defined %}x{% endif %}{% endmacro %}\n"
+        "{% macro guard_inside() %}{% if trigger is defined %}{{ trigger.id }}{% endif %}{% endmacro %}\n"
+        "{% macro guard_else() %}{% if trigger is defined %}x{% else %}{{ trigger.id }}{% endif %}{% endmacro %}\n"
+        "{% macro guard_not_else() %}{% if trigger is not defined %}x{% else %}{{ trigger.id }}{% endif %}{% endmacro %}\n"),
     "custom_templates/sub/deep.jinja": "{% macro deep() %}x{% endmacro %}\n",
 }
 
@@ -237,6 +242,10 @@ def _import(place: str, item: str) -> dict[str, str]:
         "trigger_template": "template:\n" + ind("- triggers:\n" + ind(TRIGGER_OK, 4)
                                                  + f"  sensor:\n    - name: Recall level\n      state: {value}\n", 2),
         "script": "script:\n" + ind("recall:\n" + ind(script(f"- variables:\n    out: {value}\n" + ACTION_OK), 2), 2),
+        "automation_trigger": "automation:\n" + ind("- id: recall\n" + ind(automation(
+            triggers=f"- trigger: template\n  value_template: {value}\n"), 2), 2),
+        "block_trigger": "template:\n" + ind("- triggers:\n" + ind(f"- trigger: template\n  value_template: {value}\n", 4)
+                                              + '  sensor:\n    - name: Recall level\n      state: "{{ 1 }}"\n', 2),
     }
     if place == "macro_file":
         files["custom_templates/importer.jinja"] = yaml.safe_load(value)
@@ -262,7 +271,7 @@ PLACEMENTS = {
     "macro": (_macro, ["custom_templates", "subfolder", "templates_key"], []),
     "integration": (_integration, ["custom_components", "integrations_key", "hacs_repo"], []),
     "import": (_import, ["action_data", "condition", "template_entity", "trigger_template", "script", "package",
-                         "macro_file"], []),
+                         "macro_file", "automation_trigger", "block_trigger"], []),
     "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
                      "dashboards_key"], []),
 }
