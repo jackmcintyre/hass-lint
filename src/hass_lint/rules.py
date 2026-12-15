@@ -587,8 +587,10 @@ def t106(model: Model, _config) -> list[Finding]:
         hits = []
         if info.top & wanted:  # read when the file is imported, whichever macro is used
             hits.append(("the file's top level", sorted(info.top & wanted)))
-        for m in (sorted(info.free) if imp.every else imp.macros):
-            got = info.free.get(m, set()) & wanted
+        used = sorted(info.own) if imp.every else imp.macros
+        read = info.reads(used, wanted)  # only the names this importer has, through the macros each calls
+        for m in used:
+            got = read.get(m)
             if got:
                 hits.append((f"`{m}`", sorted(got)))
         if not hits:

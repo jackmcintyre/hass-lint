@@ -63,7 +63,13 @@ class Scanned:
 #   special template variable `this`") and in a script (core components/script/entity.py: `script_vars =
 #   {"this": this, ...}`; the script docs do not say);
 # - a template block's or entity's own `variables:`, state-based too (core components/template/config.py);
-# - in a trigger's own templates, only `trigger_variables:` (rendered before any trigger has run);
+# - in a trigger's own templates (rendered before any trigger has run): in an automation, `this` and the
+#   `trigger_variables:` (core components/automation/entity.py:840-859 renders trigger_variables over
+#   `{"this": this}`, and helpers/script_variables.py:42-47 keeps those run variables); in a trigger-based
+#   template block, the `trigger_variables:` only (components/template/coordinator.py:140-156 renders them
+#   with no variables at all). Not followed: a state trigger's `for:` renders with `trigger` too
+#   (components/homeassistant/triggers/state.py:243-247), and a trigger's own `variables:` render with the run
+#   variables, `trigger` among them (helpers/trigger/__init__.py:568, :581);
 # - `repeat` inside a repeat (Repeat: "the `repeat` variable shows which round is running") and `wait` in
 #   an action sequence (Wait for a template: "the `wait` variable shows the result").
 OWNERS = ("triggers", "trigger", "actions", "action", "sequence")
@@ -112,10 +118,13 @@ def _availability_guards(value) -> frozenset:
 
 
 def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=False, names=frozenset(),
-            owned=False):
+            owned=False, trigger=False):
     """(template string, guards from its entity's availability, the variables it can read) for each
     template string under `data`, once (an included file can be reached twice). `owned`: the walk is inside
-    an automation, script or trigger-based template block, whose variables are already in `names`."""
+    an automation, script or trigger-based template block, whose variables are already in `names`.
+    `trigger`: the walk is inside the item's triggers, where `names` is what a trigger's templates see when
+    it is set up. A state trigger's `for:` and a trigger's own `variables:` render later, with `trigger` too
+    (README, Known limits)."""
     out = [] if out is None else out
     seen = set() if seen is None else seen
     if isinstance(data, dict):
@@ -134,11 +143,15 @@ def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=F
             inner = (gated or key == "template") and key not in NOT_GATED and data.get("platform") != "mqtt"
             extra = ({"this"} if inner else set()) | ({"repeat"} if key == "repeat" else set()) \
                 | ({"wait"} if key in SEQUENCES and owned else set())
-            child = _trigger_names(data) if owner and key in ("triggers", "trigger") else names | extra
-            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner, child, owned)
+            starts = owner and key in ("triggers", "trigger")
+            if starts:  # `gated`: under `template:`, so a trigger-based template block
+                child = _trigger_names(data) if gated else _trigger_names(data) | {"this"}
+            else:
+                child = names if trigger else names | extra
+            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner, child, owned, trigger or starts)
     elif isinstance(data, list):
         for value in data:
-            strings(value, out, seen, outer, in_data, gated, names, owned)
+            strings(value, out, seen, outer, in_data, gated, names, owned, trigger)
     elif isinstance(data, LStr) and ("{{" in data or "{%" in data):
         key = (data.file, data.line, data.col)
         if key not in seen:
