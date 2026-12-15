@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, beyond, integrations, loader, templates
+from . import __version__, beyond, integrations, loader, macros, templates
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import walk
@@ -32,8 +32,47 @@ def _entry(base: Path) -> Path | None:
     return None
 
 
+def _names(folder: Path) -> dict:
+    """HA's import name of each `*.jinja` file under a custom_templates folder, as its loader keys them
+    (core helpers/template/__init__.py, `_load_custom_templates`: the path under the folder) -> (path,
+    over 5 MiB?)."""
+    return {f.relative_to(folder).as_posix(): (f.resolve(), f.stat().st_size > beyond.MAX_MACRO_BYTES)
+            for f in beyond.macro_files(folder)}
+
+
+def _library(cfg, config_dirs) -> dict | None:
+    """Where each import is looked up: {config folder, relative to the project root ("" for every file):
+    its names}. HA reads only its own config folder's custom_templates/, so with config folders those are
+    the libraries, one each, and `templates` adds files to lint but no names. Without one, each folder in
+    `templates` is a custom_templates folder (or holds one), and together they are the library. Single
+    files named in `templates` are not a whole library. None when no library is known: then a missing
+    name is not reported."""
+    if config_dirs:
+        folders = [folder for folder, _data in config_dirs]
+        if len(folders) == 1:
+            return {"": _names(folders[0] / "custom_templates")}
+        out = {}
+        for folder in folders:
+            try:
+                key = folder.resolve().relative_to(cfg.root.resolve()).as_posix()
+            except ValueError:
+                key = folder.as_posix()
+            out[key] = _names(folder / "custom_templates")
+        return out
+    found = None
+    for p in cfg.templates:
+        base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
+        if base.is_dir():
+            # The folder HA reads is custom_templates/: names are paths under it, so a subfolder of it is
+            # keyed from custom_templates/, and a folder holding one uses it.
+            up = next((parent for parent in [base, *base.parents] if parent.name == "custom_templates"), None)
+            folder = up or (base / "custom_templates" if (base / "custom_templates").is_dir() else base)
+            found = {**_names(folder), **(found or {})}
+    return None if found is None else {"": found}
+
+
 def _extras(cfg, paths, config_dirs, notes):
-    """(macro files, dashboard files): from `templates` and `dashboards` in the config, plus each
+    """(macro files, dashboard files, macro library): from `templates` and `dashboards` in the config, plus each
     config folder's custom_templates/, its storage-mode dashboards (.storage/lovelace and
     .storage/lovelace.*), ui-lovelace.yaml, and the files named under `lovelace: dashboards:`."""
     def resolve(p):
@@ -87,7 +126,7 @@ def _extras(cfg, paths, config_dirs, notes):
         notes.extend(f"{_shown(f)}: {why}; not read" for f, why in refused if f.resolve() not in out)
         return list(dict.fromkeys(out))
 
-    return kept(macros), kept(dashboards)
+    return kept(macros), kept(dashboards), _library(cfg, config_dirs)
 
 
 def _shown(f: Path) -> str:
@@ -113,14 +152,16 @@ def _boundary(real: Path, root: Path) -> str | None:
     return None
 
 
-def _beyond(cfg, macros, dashboards, model, files, notes):
+def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
     """Read macro files and dashboards into the model: their entity ids join model.refs and
-    the conversions without a default go to model.conversions (T102)."""
+    the conversions without a default go to model.conversions (T102); what each macro reads and
+    each file imports go to model.library and model.imports (T105, T106)."""
     tree = loader.Tree(root=cfg.root, boundary=cfg.root)
-    for f in macros:
+    read, big = {}, []  # resolved path -> macros.MacroFile; files over HA's cap
+    for f in macro_paths:
         rel = tree.rel(f)
         if f.stat().st_size > beyond.MAX_MACRO_BYTES:
-            notes.append(f"{rel}: over 5 MiB, so HA skips it; not checked")
+            big.append((f, rel))
             continue
         try:
             text = f.read_text(encoding="utf-8")
@@ -133,6 +174,26 @@ def _beyond(cfg, macros, dashboards, model, files, notes):
         model.conversions += conversions
         pos = beyond.line_col(text)
         model.usages += [(u.code, rel, *pos(u.offset), u.detail) for u in beyond.scan_usages(text)]
+        read[f] = macros.macro_file(text)
+        for imp in macros.imports(text):
+            imp.file = rel
+            imp.line, imp.col = pos(imp.offset)
+            model.imports.append(imp)
+    if library is not None:
+        model.library = {scope: {name: (path, over, read.get(path)) for name, (path, over) in names.items()}
+                         for scope, names in library.items()}
+    # A file over the cap that something imports is a T105 finding at the import; the rest get a note.
+    imported = {entry[0] for imp in model.imports
+                if (entry := (model.library_of(imp.file) or {}).get(imp.name)) is not None}
+    notes += [f"{rel}: over 5 MiB, so HA skips it; not checked" for f, rel in big if f not in imported]
+    # A checkout without custom_templates/ (macro files installed on the host, by HACS or by hand) has every
+    # import reported: say why once.
+    if model.library is not None and model.imports:
+        for scope, names in model.library.items():
+            if not names and any(model.library_of(imp.file) is names for imp in model.imports):
+                where = f"{scope}/custom_templates" if scope else "custom_templates"
+                notes.append(f"{where}: no macro files, so every macro import there is reported (T105); if they "
+                             f"are installed on the host instead, opt out with `ignore = [\"T105\"]`")
 
     def pos(node, fallback):
         if isinstance(node, loader.Node) and node.line:
@@ -318,6 +379,7 @@ def run(cfg, paths) -> list[Finding]:
     model.refs += scanned.refs
     model.conversions += scanned.conversions
     model.usages += scanned.usages
+    model.imports += scanned.imports
     _beyond(cfg, *_extras(cfg, paths, config_dirs, extra_notes), model, files, extra_notes)
     _integrations(cfg, config_dirs, integ_dirs, model, files, extra_notes, meta)
     for rel, (text, spans) in sorted(files.items()):

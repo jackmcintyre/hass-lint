@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import beyond
+from . import beyond, macros
 from .loader import LStr
 
 # An automation's, script's or field's `description` is text HA shows and never renders. Under an action's
@@ -48,6 +48,56 @@ class Scanned:
     conversions: list = field(default_factory=list)
     usages: list = field(default_factory=list)  # (code, file, line, col, detail)
     ignores: dict = field(default_factory=dict)  # file -> {line: (codes, reason, comment-only line?)}
+    imports: list = field(default_factory=list)  # macros.Import, placed in the YAML (T105, T106)
+
+
+# What a template can read as variables (T106: a macro that reads one needs `with context`). HA docs:
+# - an automation, script or trigger-based template block: the keys of its `variables:` and
+#   `trigger_variables:` (template.markdown "Trigger variables": "also available in `variables`,
+#   `conditions`, `actions`, and entity templates") and a script's `fields:`. Counted for the whole item,
+#   wherever in it they are set. A `variables:` under an action's `data:` is passed to another script, so
+#   it is not this item's;
+# - `trigger` and `this` where a trigger runs: an automation (Automation trigger data: "`this`: The state
+#   of the automation itself") and a trigger-based template block;
+# - `this` in every template entity (Template: "State-based and trigger-based template entities have the
+#   special template variable `this`") and in a script (core components/script/entity.py: `script_vars =
+#   {"this": this, ...}`; the script docs do not say);
+# - a template block's or entity's own `variables:`, state-based too (core components/template/config.py);
+# - in a trigger's own templates, only `trigger_variables:` (rendered before any trigger has run);
+# - `repeat` inside a repeat (Repeat: "the `repeat` variable shows which round is running") and `wait` in
+#   an action sequence (Wait for a template: "the `wait` variable shows the result").
+OWNERS = ("triggers", "trigger", "actions", "action", "sequence")
+SEQUENCES = ("actions", "action", "sequence")
+
+
+def _variable_keys(data, out=None) -> set:
+    out = set() if out is None else out
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key in DATA_KEYS:
+                continue  # passed on to the action it calls
+            if key in ("variables", "trigger_variables") and isinstance(value, dict):
+                out |= {str(k) for k in value}
+            _variable_keys(value, out)
+    elif isinstance(data, list):
+        for value in data:
+            _variable_keys(value, out)
+    return out
+
+
+def _item_names(data: dict) -> frozenset:
+    fields = data.get("fields")
+    names = _variable_keys(data) | (set(map(str, fields)) if isinstance(fields, dict) else set())
+    if "triggers" in data or "trigger" in data:
+        names |= {"trigger", "this"}
+    if "sequence" in data:  # a script
+        names.add("this")
+    return frozenset(names)
+
+
+def _trigger_names(data: dict) -> frozenset:
+    tv = data.get("trigger_variables")
+    return frozenset(map(str, tv)) if isinstance(tv, dict) else frozenset()
 
 
 def _availability_guards(value) -> frozenset:
@@ -61,12 +111,19 @@ def _availability_guards(value) -> frozenset:
     return frozenset(beyond.avail_guards(m.group(1)))
 
 
-def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=False):
-    """(template string, guards from its entity's availability) for each template string under `data`,
-    once (an included file can be reached twice)."""
+def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=False, names=frozenset(),
+            owned=False):
+    """(template string, guards from its entity's availability, the variables it can read) for each
+    template string under `data`, once (an included file can be reached twice). `owned`: the walk is inside
+    an automation, script or trigger-based template block, whose variables are already in `names`."""
     out = [] if out is None else out
     seen = set() if seen is None else seen
     if isinstance(data, dict):
+        owner = not owned and any(k in data for k in OWNERS)
+        if owner:
+            names, owned = names | _item_names(data), True
+        if gated and isinstance(data.get("variables"), dict):  # a template block's or entity's own
+            names = names | frozenset(map(str, data["variables"]))
         gated = gated or data.get("platform") == "template"
         avail = next((_availability_guards(data[k]) for k in AVAILABILITY if k in data), frozenset()) \
             if gated else frozenset()
@@ -75,15 +132,18 @@ def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=F
                 continue  # a blueprint's own metadata, and descriptions HA only shows
             here = outer | avail if key in GUARDED_BY_AVAILABILITY else outer
             inner = (gated or key == "template") and key not in NOT_GATED and data.get("platform") != "mqtt"
-            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner)
+            extra = ({"this"} if inner else set()) | ({"repeat"} if key == "repeat" else set()) \
+                | ({"wait"} if key in SEQUENCES and owned else set())
+            child = _trigger_names(data) if owner and key in ("triggers", "trigger") else names | extra
+            strings(value, out, seen, here, in_data or key in DATA_KEYS, inner, child, owned)
     elif isinstance(data, list):
         for value in data:
-            strings(value, out, seen, outer, in_data, gated)
+            strings(value, out, seen, outer, in_data, gated, names, owned)
     elif isinstance(data, LStr) and ("{{" in data or "{%" in data):
         key = (data.file, data.line, data.col)
         if key not in seen:
             seen.add(key)
-            out.append((data, outer))
+            out.append((data, outer, names))
     return out
 
 
@@ -165,7 +225,7 @@ def scan(loaded: list, files: dict) -> Scanned:
     for _rel, data in loaded:
         strings(data, found)
     lines_of = {}
-    for s, outer in found:
+    for s, outer, owner in found:
         rel = s.file
         if rel not in lines_of:
             text = files.get(rel, ("", []))[0]
@@ -189,6 +249,13 @@ def scan(loaded: list, files: dict) -> Scanned:
             c.line, c.col = place(c.line, c.col)
             out.conversions.append(c)
         pos = beyond.line_col(text)
+        sets = macros.template_names(text)
+        names = owner | {n for n, _a, _b in sets}
+        for imp in macros.imports(text):
+            imp.file, imp.names = rel, names
+            imp.at_import = owner | {n for n, a, b in sets if a < imp.offset < b}
+            imp.line, imp.col = place(*pos(imp.offset))
+            out.imports.append(imp)
         for u in beyond.scan_usages(text):
             line, col = place(*pos(u.offset))
             out.usages.append((u.code, rel, line, col, u.detail))

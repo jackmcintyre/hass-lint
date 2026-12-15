@@ -521,6 +521,100 @@ def t104(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- T105 macro-import-not-found, T106 macro-needs-context ------------------------------------
+# Official: HA docs, Templating, "Custom templates and macros" (home-assistant.io
+# source/_docs/templating/custom-templates.markdown,
+# `current` branch read 15 Dec 2026; line numbers as of that read): a file is imported by "its full file name,
+# including `.jinja`" (:21) and "include the subfolder in the name" (:33); "Home Assistant skips larger
+# files [over 5 MiB], so importing them fails" (:35); "An imported macro doesn't see the variables of the
+# template that imports it, such as `trigger`, `this`, or variables you set with `{% set %}` ... add
+# `with context` to the import" (:81). Core's loader keys files by their path under custom_templates/
+# and raises TemplateNotFound for any other name (helpers/template/__init__.py). See macros.py.
+
+_MACROS_PAGE = 'HA docs, "Custom templates and macros", https://www.home-assistant.io/docs/templating/custom-templates/'
+
+
+def _not_found(name: str, library: dict) -> str:
+    """Why `name` is not one of HA's macro files, and a name that would load."""
+    if name in library:  # over 5 MiB
+        return (f"`{name}` is over 5 MiB, so HA skips it when it loads custom templates and the import fails "
+                f"with TemplateNotFound. Split the file, or move what this template needs into a smaller one")
+    loadable = sorted(n for n, (_path, big, _info) in library.items() if not big)
+    want = name if name.endswith(".jinja") else name + ".jinja"
+    base = want.rsplit("/", 1)[-1]
+    same = [n for n in loadable if n.rsplit("/", 1)[-1] == base]
+    if not name.endswith(".jinja"):
+        why = "HA loads only `.jinja` files and imports them by their full file name, including `.jinja`"
+    else:
+        why = "HA imports a macro file by its path under custom_templates/, including any subfolder"
+    if same:
+        fix = f"Use `'{same[0]}'`" + (f" (also found: {', '.join(same[1:])})" if same[1:] else "")
+    else:
+        stems = {n.removesuffix(".jinja"): n for n in loadable}
+        close = difflib.get_close_matches(want.removesuffix(".jinja"), sorted(stems), n=1)
+        fix = (f"The closest file is `'{stems[close[0]]}'`" if close else
+               "No file of that name is in custom_templates/" if library else "custom_templates/ holds no `.jinja` files")
+    return f"`'{name}'` is not a macro file HA loads, so the template fails with TemplateNotFound: {why}. {fix}"
+
+
+def t105(model: Model, _config) -> list[Finding]:
+    out = []
+    for imp in model.imports:
+        library = model.library_of(imp.file)
+        if library is None or imp.ignore_missing:
+            continue  # no whole custom_templates folder is known for this file
+        entry = library.get(imp.name)
+        if entry is not None and not entry[1]:
+            continue
+        msg = (f"{_not_found(imp.name, library)}. To keep it, add {_template_ignore('T105', imp.file)} "
+               f"({_MACROS_PAGE})")
+        out.append(Finding(imp.file, imp.line, imp.col, "T105", "macro-import-not-found", msg))
+    return out
+
+
+def t106(model: Model, _config) -> list[Finding]:
+    out = []
+    for imp in model.imports:
+        if imp.names is None or imp.kind == "include":
+            continue
+        entry = (model.library_of(imp.file) or {}).get(imp.name)
+        info = entry[2] if entry else None
+        if info is None:
+            continue
+        # With context, Jinja passes the variables set when the import runs; one set later (a `{% set %}`
+        # after the import, a loop the import is not inside) is still unseen. Real Jinja, probed 15 Dec 2026.
+        wanted = imp.names - imp.at_import if imp.context else imp.names
+        hits = []
+        if info.top & wanted:  # read when the file is imported, whichever macro is used
+            hits.append(("the file's top level", sorted(info.top & wanted)))
+        for m in (sorted(info.free) if imp.every else imp.macros):
+            got = info.free.get(m, set()) & wanted
+            if got:
+                hits.append((f"`{m}`", sorted(got)))
+        if not hits:
+            continue
+        found = sorted({n for _who, names in hits for n in names})
+        late = [n for n in found if n not in imp.at_import]
+        first = found[0]
+        what = "; ".join(f"{who} reads {', '.join(f'`{n}`' for n in names)}" for who, names in hits)
+        clause = imp.clause if imp.kind == "from" else f"as {imp.clause}"
+        verb = "import" if imp.kind == "from" else ""
+        fixed = f"`{{% {'from' if imp.kind == 'from' else 'import'} '{imp.name}' {verb + ' ' if verb else ''}{clause} with context %}}`"
+        if late:
+            names = ", ".join(f"`{n}`" for n in late)
+            how = (f"Pass it as an argument. `with context` does not help here: Jinja passes the template's "
+                   f"variables when the import runs, and {names} is set after it (a later `{{% set %}}`, or a loop "
+                   f"the import is not inside); importing after the set or inside the loop with context also works")
+        else:
+            how = f"Pass it as an argument, or import with context: {fixed}"
+        msg = (f"In `{imp.name}`, {what}, but an imported macro file does not see the variables of the template "
+               f"that imports it, so there `{first}` is undefined: it prints as nothing, and reading an attribute "
+               f"of it (`{first}.id`) fails the template. {how}. To keep it, add "
+               f"{_template_ignore('T106', imp.file)} ({_MACROS_PAGE})")
+        out.append(Finding(imp.file, imp.line, imp.col, "T106", "macro-needs-context", msg))
+    return out
+
+
 # --- K201 mixed-keys, K202 legacy-keys ----------------------------------------------
 # Official: HA docs, Automation YAML, "Older YAML syntax": "`service:` in an action is now
 # `action:`" (2024.8), "`platform:` in a trigger is now `trigger:`" and the top-level keys are
@@ -694,6 +788,8 @@ REGISTRY = (
     ("T102", "conversion-needs-default", "official", t102),
     ("T103", "states-dot-state", "official", t103),
     ("T104", "template-mutation", "official", t104),
+    ("T105", "macro-import-not-found", "official", t105),
+    ("T106", "macro-needs-context", "official", t106),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
     ("D101", "deprecated-trigger-behavior", "official", d101),
