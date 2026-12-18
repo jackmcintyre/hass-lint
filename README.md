@@ -177,7 +177,7 @@ Secrets are never read. `!secret`, `!input` and `!env_var` stay placeholders, an
 
 ## How this was built
 
-hass-lint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
+hass-lint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. Rules added since were re-sampled by hand at 0.8.0: T101 60 of 60 real, T102 57 of 60. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
 
 ## Development
 
