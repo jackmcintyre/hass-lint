@@ -182,7 +182,7 @@ hass-lint was largely built by AI agents, working under human direction: a perso
 ## Development
 
 ```bash
-uv run --no-project --python 3.12 --with pyyaml --with pytest pytest
+uv run --no-project --python 3.12 --with pyyaml --with pytest --with jinja2==3.1.6 pytest
 ```
 
 Tests run in one process. `tests/recall/` plants a known mistake for every rule in each place real configs put it (included, inline, in a package or a blueprint; in choose, if, repeat and scripts), each with a near-miss twin that must stay quiet. `python tests/recall/report.py` prints recall per rule, counting the shapes a rule does not yet cover as misses. Releases are described in [docs/release.md](docs/release.md).

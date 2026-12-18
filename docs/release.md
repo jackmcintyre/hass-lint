@@ -64,7 +64,9 @@ Do these in order. Each step depends on the one before it.
 ## Each release
 
 1. Set the same version in `pyproject.toml` and `src/hass_lint/__init__.py`, for example `0.4.1`.
-2. Run the tests (`pytest -q`). `tests/test_version.py` fails if the two versions differ.
+2. Run the tests
+   (`uv run --no-project --python 3.12 --with pyyaml --with pytest --with jinja2==3.1.6 pytest -q`).
+   `tests/test_version.py` fails if the two versions differ.
 3. Commit, then tag `v0.4.1` on that commit and run the tests again: with the tag on HEAD,
    `tests/test_version.py` also fails if the tag and the version differ.
 4. Push the commit and the tag. The workflow checks the tag against the version again, runs the
