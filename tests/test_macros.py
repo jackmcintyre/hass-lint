@@ -27,6 +27,11 @@ def repo(tmp_path, monkeypatch):
     return write
 
 
+def free(info: macros.MacroFile) -> dict:
+    """Every macro's names, through the macros it calls."""
+    return info.reads(info.own)
+
+
 def codes(capsys, *args):
     code = main(["check", *args])
     out = capsys.readouterr()
@@ -116,7 +121,7 @@ def test_macro_free_names_follow_calls_and_skip_what_the_file_binds():
         "{% set top = 1 %}{% from 'x.jinja' import y as z %}"
         "{% macro a(p, q=top) %}{% for i in p %}{{ i ~ b() ~ z ~ loop.index }}{% endfor %}{% endmacro %}"
         "{% macro b() %}{% set own = trigger.id %}{{ own ~ ns.v }}{% endmacro %}")
-    assert info.free == {"a": {"trigger", "ns"}, "b": {"trigger", "ns"}}
+    assert free(info) == {"a": {"trigger", "ns"}, "b": {"trigger", "ns"}}
 
 
 def test_imports_read_context_and_the_names_used():
@@ -294,7 +299,7 @@ def test_macro_scope_nested_macros_top_level_loops_and_shadowed_calls():
         "{% macro a() %}{% macro inner() %}{{ x }}{% endmacro %}{{ lv ~ after }}{% endmacro %}"
         "{% macro c(b) %}{{ b() }}{% endmacro %}{% macro b() %}{{ trigger }}{% endmacro %}"
         "{% macro d() %}{{ b() }}{% endmacro %}")
-    assert info.free == {"a": {"lv", "after"}, "inner": {"x"}, "c": set(), "b": {"trigger"}, "d": {"trigger"}}
+    assert free(info) == {"a": {"lv", "after"}, "inner": {"x"}, "c": set(), "b": {"trigger"}, "d": {"trigger"}}
 
 
 # --- second review (fix brief, 15 Dec 2026) ----------------------------------------------------
@@ -346,7 +351,7 @@ def test_a_state_based_template_entity_has_its_variables(repo, capsys):
 
 
 def test_a_macro_that_tests_is_defined_handles_a_missing_variable():
-    assert macros.macro_file("{% macro m() %}{{ trigger.id if trigger is defined else 'manual' }}{% endmacro %}").free == {
+    assert free(macros.macro_file("{% macro m() %}{{ trigger.id if trigger is defined else 'manual' }}{% endmacro %}")) == {
         "m": set()}
 
 
@@ -382,3 +387,174 @@ def test_macro_analysis_stays_fast(text):
     macros.macro_file(text)
     macros.imports(text)
     assert time.perf_counter() - start < 3
+
+
+# --- third review (fix round 3, 15 Dec 2026) ---------------------------------------------------
+
+THIS_LIB = "{% macro state() %}{{ this.state }}{% endmacro %}\n{% macro tv() %}{{ room }}{% endmacro %}\n"
+TRIGGER_IMPORT = "{% from 'names.jinja' import state, tv %}{{ state() ~ tv() }}"
+
+
+def test_an_automation_template_trigger_has_this_and_trigger_variables(repo, capsys):
+    # Core components/automation/entity.py:840-859: trigger_variables are rendered over {"this": this}.
+    repo({"configuration.yaml": f"""
+        automation:
+          - id: a
+            trigger_variables:
+              room: kitchen
+            triggers:
+              - trigger: template
+                value_template: "{TRIGGER_IMPORT}"
+            actions: []
+        """, "custom_templates/names.jinja": THIS_LIB})
+    assert "`state` reads `this`; `tv` reads `room`" in one(capsys, "T106", ".")
+
+
+def test_a_template_block_trigger_has_only_trigger_variables(repo, capsys):
+    # Core components/template/coordinator.py:140-156: trigger_variables are rendered with no variables.
+    repo({"configuration.yaml": f"""
+        template:
+          - trigger_variables:
+              room: kitchen
+            triggers:
+              - trigger: template
+                value_template: "{TRIGGER_IMPORT}"
+            sensor:
+              - name: x
+                state: "{{{{ 1 }}}}"
+        """, "custom_templates/names.jinja": THIS_LIB})
+    assert "In `names.jinja`, `tv` reads `room`, but" in one(capsys, "T106", ".")
+
+
+@pytest.mark.parametrize(("body", "read"), [
+    ("{{ trigger.id }}{% if trigger is defined %}x{% endif %}", {"trigger"}),
+    ("{% if trigger is defined %}{{ trigger.id }}{% endif %}", set()),
+    ("{% if x %}{% elif trigger is defined %}{{ trigger.id }}{% endif %}", {"x"}),
+    ("{{ trigger.id if trigger is defined else 'manual' }}", set()),
+    ("{{ trigger is defined and trigger.id }}", set()),
+    ("{{ trigger.id and trigger is defined }}", {"trigger"}),
+    ("{{ trigger is undefined or trigger.id }}", set()),
+    ("{{ not trigger is defined or trigger.id }}", set()),
+    ("{% if trigger is not defined %}x{% else %}{{ trigger.id }}{% endif %}", set()),
+    ("{% if trigger is defined %}x{% else %}{{ trigger.id }}{% endif %}", {"trigger"}),
+    ("{% if trigger is defined %}x{% elif y %}{{ trigger.id }}{% endif %}", {"trigger", "y"}),
+    ("{% if trigger is defined or this is defined %}{{ trigger.id ~ this.x }}{% endif %}", {"trigger", "this"}),
+    ("{% if trigger is defined and this is defined %}{{ trigger.id ~ this.x }}{% endif %}", set()),
+    ("{% if trigger is defined %}{% for i in [1] %}{{ trigger.id }}{% else %}{{ trigger.id }}{% endfor %}{% endif %}",
+     set()),
+    ("{% set v = trigger.id if trigger is defined else 0 %}{{ v }}", set()),
+    ("{{ (trigger is defined and trigger.id) }}", {"trigger"}),  # brackets are not split (Known limits)
+    ("{% if trigger is defined %}{% set t = trigger.id %}{{ t }}{% endif %}", set()),
+    ("{% if trigger is defined %}{% for i in trigger.ids %}{{ i }}{% endfor %}{% endif %}", set()),
+    ("{{ p if x is defined else q if y is not defined else y.z }}", {"p", "q"}),
+    ("{% if x is not defined %}{% elif y %}{{ x.a }}{% else %}{{ x.b }}{% endif %}", {"y"}),
+    # A loop's iterable is read before its `if` filter, which is a test like any other.
+    ("{% for t in trigger.ids if trigger is defined %}{{ t }}{% endfor %}", {"trigger"}),
+    ("{% for i in xs if x is defined and x.y %}{{ i }}{% endfor %}", {"xs"}),
+])
+def test_an_is_defined_guard_covers_only_what_it_guards(body, read):
+    # Rendered in jinja2 3.1.6 without context (15 Dec 2026): each read listed raises or prints nothing; the
+    # others never run.
+    assert free(macros.macro_file("{% macro g() %}" + body + "{% endmacro %}")) == {"g": read}
+
+
+@pytest.mark.parametrize(("text", "top"), [
+    ("{% if trigger is defined %}{% set t = trigger.id %}{% endif %}", set()),
+    ("{% set t = trigger.id %}{% if trigger is defined %}{% endif %}", {"trigger"}),
+])
+def test_a_guard_at_the_top_level_of_the_file(text, top):
+    assert macros.macro_file(text).top == top
+
+
+def test_reads_settles_a_cycle_and_keeps_only_the_wanted_names():
+    info = macros.macro_file("{% macro a() %}{{ b() ~ x }}{% endmacro %}{% macro b() %}{{ a() ~ y }}{% endmacro %}")
+    assert info.reads(["a", "b"], frozenset({"y", "z"})) == {"a": {"y"}, "b": {"y"}}
+    assert info.reads(["a"]) == {"a": {"x", "y"}}
+
+
+def test_a_repo_under_a_folder_named_custom_templates_keeps_its_own_library(repo, capsys, tmp_path, monkeypatch):
+    inner = tmp_path / "custom_templates" / "repo"
+    inner.mkdir(parents=True)
+    monkeypatch.chdir(inner)
+    repo({"custom_templates/repo/packages/a.yaml": importing("{% from 'x.jinja' import z %}"),
+          "custom_templates/repo/macros/x.jinja": "{% macro z() %}{% endmacro %}",
+          "custom_templates/repo/hass-lint.toml": 'paths = ["packages"]\ntemplates = ["macros"]\n'})
+    assert [line for line in lines(capsys)[0] if " T105 " in line] == []
+
+
+def test_a_repo_under_a_folder_named_custom_templates_still_reports_a_missing_name(repo, capsys, tmp_path,
+                                                                                    monkeypatch):
+    inner = tmp_path / "custom_templates" / "repo"
+    inner.mkdir(parents=True)
+    monkeypatch.chdir(inner)
+    repo({"custom_templates/repo/packages/a.yaml": importing("{% from 'gone.jinja' import z %}"),
+          "custom_templates/repo/macros/x.jinja": "{% macro z() %}{% endmacro %}",
+          "custom_templates/repo/hass-lint.toml": 'paths = ["packages"]\ntemplates = ["macros"]\n'})
+    assert len([line for line in lines(capsys)[0] if " T105 " in line]) == 1
+
+
+def test_a_templates_path_outside_the_project_keys_from_its_custom_templates(repo, capsys, tmp_path, monkeypatch):
+    (tmp_path / "repo").mkdir()
+    monkeypatch.chdir(tmp_path / "repo")
+    repo({"repo/packages/a.yaml": importing("{% from 'sub/x.jinja' import z %}"),
+          "ha/custom_templates/sub/x.jinja": "{% macro z() %}{% endmacro %}",
+          "repo/hass-lint.toml": 'paths = ["packages"]\ntemplates = ["../ha/custom_templates/sub"]\n'})
+    assert [line for line in lines(capsys)[0] if " T105 " in line] == []
+
+
+@pytest.mark.parametrize(("text", "used", "every"), [
+    ("{% import 'f.jinja' as m %}{% for m in [1] %}{{ m }}{% endfor %}{{ m.f() }}", ("f",), False),
+    ("{% import 'f.jinja' as m %}{% for m in [m] %}{{ m }}{% endfor %}", (), True),  # the loop's `in` sees it
+    ("{% import 'f.jinja' as m %}{% for m in [] %}{% else %}{{ m }}{% endfor %}", (), True),  # so does its else
+    ("{% import 'f.jinja' as m %}{% set m = 5 %}{{ m }}", (), False),
+    ("{% import 'f.jinja' as m %}{% if 1 %}{% set m = 5 %}{% endif %}{{ m }}", (), False),  # an if is no scope
+    ("{% import 'f.jinja' as m %}{% for i in [1] %}{% set m = 5 %}{{ m }}{% endfor %}{{ m }}", (), True),
+    ("{% import 'f.jinja' as m %}{% macro x(m) %}{{ m }}{% endmacro %}{{ m.f() }}", ("f",), False),
+    # Each import owns the uses up to the next import that binds the same alias.
+    ("{% import 'f.jinja' as m %}{% set m = 1 %}{% import 'f.jinja' as m %}{{ m.g() }}", (), False),
+    ("{% import 'f.jinja' as m %}{% import 'g.jinja' as m %}{{ m.g() }}", (), False),
+    ("{% import 'f.jinja' as m %}{% for m in xs if m %}{{ m }}{% endfor %}", (), False),  # the filter sees the loop's m
+    ("{% import 'f.jinja' as m %}{% set m %}x{% endset %}{{ m }}", (), False),
+    ("{% import 'f.jinja' as m %}{% from 'g.jinja' import m %}{{ m() }}", (), False),
+])
+def test_an_alias_rebound_by_for_or_set_is_another_variable(text, used, every):
+    # Rendered in jinja2 3.1.6 (15 Dec 2026): a bare use while the alias is rebound reads the other value.
+    first = macros.imports(text)[0]
+    assert (first.macros, first.every) == (used, every)
+
+
+def test_a_long_macro_chain_stays_linear_in_memory():
+    # Each macro calls the next and reads its own name: storing every macro's full closure took 3.3 GB at
+    # 12,000 macros (third review). Only the importer's names are followed now; peak is about 20 MB.
+    import time
+    import tracemalloc
+    n = 12000
+    text = "\n".join(f"{{% macro m{i}() %}}{{{{ m{i + 1}() ~ v{i} }}}}{{% endmacro %}}" for i in range(n))
+    tracemalloc.start()
+    start = time.perf_counter()
+    try:
+        info = macros.macro_file(text)
+        got = info.reads(["m0"], frozenset({"v5", f"v{n - 1}", "trigger"}))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert got == {"m0": {"v5", f"v{n - 1}"}}
+    assert peak < 64 * 1024 * 1024
+    assert time.perf_counter() - start < 15
+
+
+def test_a_long_macro_chain_imported_whole_stays_linear_through_t106(repo, capsys):
+    import tracemalloc
+    n = 12000
+    chain = "\n".join(f"{{% macro m{i}() %}}{{{{ m{i + 1}() ~ v{i} }}}}{{% endmacro %}}" for i in range(n))
+    repo({"configuration.yaml": AUTOMATION.replace("room: kitchen", "v5: 1").replace(
+        "{% from 'names.jinja' import room_name %}{{ room_name() }}", "{% import 'chain.jinja' as c %}{{ c }}"),
+        "custom_templates/chain.jinja": chain})
+    tracemalloc.start()
+    try:
+        found = [line for line in lines(capsys, ".")[0] if " T106 " in line]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(found) == 1 and "`m5` reads `v5`" in found[0]
+    assert peak < 64 * 1024 * 1024

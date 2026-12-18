@@ -784,10 +784,13 @@ CASES += [
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
 # docs, `trigger` exists only where a trigger runs (an automation, a trigger-based template entity), and
-# `this` in automations, template entities and (HA core) scripts; `with context` cannot help elsewhere.
+# `this` in automations, template entities and (HA core) scripts; `with context` cannot help elsewhere. A
+# template trigger renders before any trigger has run: in an automation it has `this` and the trigger_variables
+# (core components/automation/entity.py:840-859), in a template block the trigger_variables only
+# (components/template/coordinator.py:140-156).
 NO_MACRO_FILE = ("macro_file",)
-NO_TRIGGER = ("macro_file", "template_entity", "script")
-NO_THIS = ("macro_file",)
+NO_TRIGGER = ("macro_file", "template_entity", "script", "automation_trigger", "block_trigger")
+NO_THIS = ("macro_file", "block_trigger")
 TOP_READ = "\n### custom_templates/top.jinja\n{% set t = trigger.id %}{% macro m() %}x{% endmacro %}"
 
 
@@ -850,4 +853,19 @@ CASES += [
     Case("T106", "import", "the file's top level reads trigger",
          imp("{% from 'top.jinja' import m %}{{ m() }}") + TOP_READ,
          imp("{% from 'top.jinja' import m with context %}{{ m() }}") + TOP_READ, quiet=NO_TRIGGER),
+    # An `is defined` guard covers only the reads it guards (jinja2 3.1.6, probed 15 Dec 2026: without context
+    # the read beside the guard, or in the `else` of `is defined`, raises UndefinedError; the read inside the
+    # guard, or in the `else` of `is not defined`, never runs).
+    Case("T106", "import", "a read beside an is-defined guard vs one inside it",
+         imp("{% from 'recall.jinja' import guard_beside %}{{ guard_beside() }}"),
+         imp("{% from 'recall.jinja' import guard_inside %}{{ guard_inside() }}"), quiet=NO_TRIGGER),
+    Case("T106", "import", "a read in the else of is defined vs the else of is not defined",
+         imp("{% from 'recall.jinja' import guard_else %}{{ guard_else() }}"),
+         imp("{% from 'recall.jinja' import guard_not_else %}{{ guard_not_else() }}"), quiet=NO_TRIGGER),
+    # An alias passed on whole counts every macro; the same name bound by a loop is another variable, and then
+    # only the macros used through the alias count (jinja2 3.1.6, probed 15 Dec 2026).
+    Case("T106", "import", "an import-as alias passed on whole vs the name reused as a loop variable",
+         imp("{% import 'recall.jinja' as m %}{% for x in [m] %}{{ x.by_this() }}{% endfor %}"),
+         imp("{% import 'recall.jinja' as m %}{% for m in [1] %}{{ m }}{% endfor %}{{ m.pure('x.y') }}"),
+         quiet=NO_THIS),
 ]

@@ -64,8 +64,14 @@ def _library(cfg, config_dirs) -> dict | None:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if base.is_dir():
             # The folder HA reads is custom_templates/: names are paths under it, so a subfolder of it is
-            # keyed from custom_templates/, and a folder holding one uses it.
-            up = next((parent for parent in [base, *base.parents] if parent.name == "custom_templates"), None)
+            # keyed from custom_templates/, and a folder holding one uses it. Only the project's own folders
+            # are looked at: a checkout that happens to sit under a folder named custom_templates is not one.
+            # A path outside the project (`../ha/custom_templates/sub`) is walked up as before.
+            root = cfg.root.resolve()
+            chain = [base, *base.parents]
+            if base.resolve().is_relative_to(root):
+                chain = [d for d in chain if d.resolve().is_relative_to(root)]
+            up = next((parent for parent in chain if parent.name == "custom_templates"), None)
             folder = up or (base / "custom_templates" if (base / "custom_templates").is_dir() else base)
             found = {**_names(folder), **(found or {})}
     return None if found is None else {"": found}
