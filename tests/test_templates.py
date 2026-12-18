@@ -17,7 +17,7 @@ A = "packages/a.yaml"
 def repo(tmp_path, monkeypatch):
     (tmp_path / "packages").mkdir()
     (tmp_path / "hass-lint.toml").write_text('paths = ["packages"]\ninventory = "entities.txt"\n')
-    (tmp_path / "entities.txt").write_text("sensor.power\nlight.lamp\n")
+    (tmp_path / "entities.txt").write_text("sensor.power\nlight.lamp\nsun.sun\n")
     monkeypatch.chdir(tmp_path)
 
     def write(body, name="a.yaml"):
@@ -206,6 +206,90 @@ def test_mqtt_availability_does_not_gate_value_template(repo, capsys):
                 value_template: "{{{{ {P} | float }}}}"
         """)
     assert found(capsys) == [at(A, 6, "float", "T102")]
+
+
+SR = "state_attr('sun.sun', 'next_rising')"
+SS = "state_attr('sun.sun', 'next_setting')"
+
+
+def _avail(repo, avail, state=f"{{{{ as_timestamp({SR}) | timestamp_custom('%H:%M') }}}}", mqtt=False):
+    """A template sensor (or an MQTT one) whose availability is `avail` and whose state reads `state`."""
+    if mqtt:
+        repo(f"mqtt:\n  sensor:\n    - name: Example\n      state_topic: x\n      availability_template: >\n"
+             f"        {avail}\n      value_template: >\n        {state}\n")
+    else:
+        repo(f"template:\n  - sensor:\n      - name: Example\n        availability: >\n          {avail}\n"
+             f"        state: >\n          {state}\n")
+
+
+@pytest.mark.parametrize("test", [
+    f"{{{{ {SR} is not none }}}}",
+    f"{{{{ {SR} != none }}}}",
+    f"{{{{ {SR} is not none and {SS} is not none }}}}",
+    f"{{{{ {SR} is not none or {SR} != none }}}}",
+    f"{{{{ ({SR} is not none) }}}}",
+])
+def test_availability_is_not_none_guards_the_same_attribute(repo, capsys, test):
+    _avail(repo, test)
+    assert found(capsys) == []
+
+
+@pytest.mark.parametrize("test", [
+    f"{{{{ {SS} is not none }}}}",  # another attribute
+    f"{{{{ state_attr('sensor.power', 'next_rising') is not none }}}}",  # another entity
+    f"{{{{ {SR} is none }}}}",
+    f"{{{{ {SR} == none }}}}",
+    f"{{{{ not ({SR} is not none) }}}}",
+    f"{{{{ not {SR} is not none }}}}",
+    f"{{{{ {SR} is not none or {SS} is not none }}}}",  # `or` guards only what every side guards
+    f"{{{{ {SR} is not none or true }}}}",
+    f"{{{{ states('sun.sun') is not none }}}}",  # a state is never none: not a guard of the attribute
+    f"{{{{ true }}}}",
+])
+def test_availability_tests_that_do_not_guard_the_attribute(repo, capsys, test):
+    _avail(repo, test)
+    assert len(found(capsys)) == 1
+
+
+def test_availability_is_not_none_on_an_attribute_does_not_guard_the_state(repo, capsys):
+    _avail(repo, f"{{{{ {SR} is not none }}}}", state="{{ states('sun.sun') | float }}")
+    assert len(found(capsys)) == 1
+
+
+def test_availability_state_not_in_unknown_unavailable_guards_the_state(repo, capsys):
+    _avail(repo, f"{{{{ {P} not in ['unknown', 'unavailable'] }}}}", state=f"{{{{ {P} | float }}}}")
+    assert found(capsys) == []
+
+
+def test_mqtt_availability_template_is_not_none_stays_non_guarding(repo, capsys):
+    _avail(repo, f"{{{{ {SR} is not none }}}}", mqtt=True)
+    assert len(found(capsys)) == 1
+
+
+def test_not_none_guards_in_if_and_inline_if(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: a
+                state: "{{% if {SR} is not none %}}{{{{ as_timestamp({SR}) }}}}{{% endif %}}"
+              - name: b
+                state: "{{{{ as_timestamp({SR}) if {SR} != none else 0 }}}}"
+              - name: c
+                state: "{{% if {SR} is none %}}0{{% else %}}{{{{ as_timestamp({SR}) }}}}{{% endif %}}"
+              - name: d
+                state: "{{{{ {SR} is not none and as_timestamp({SR}) > 0 }}}}"
+              - name: e
+                state: "{{% if {SS} is not none %}}{{{{ as_timestamp({SR}) }}}}{{% endif %}}"
+              - name: f
+                state: "{{% if {SR} is none %}}{{{{ as_timestamp({SR}) }}}}{{% endif %}}"
+              - name: g
+                state: "{{% if {SR} is not none %}}{{{{ as_timestamp(states('sun.sun')) }}}}{{% endif %}}"
+              - name: h
+                state: "{{{{ as_timestamp({SR}) if {SR} is not none or true else 0 }}}}"
+        """)
+    # a, b, c, d are guarded; e (another attribute), f (the `is none` branch), g (a state, not the attribute)
+    # and h (`or true`) are not.
+    assert found(capsys) == [at(A, n, "as_timestamp", "T102") for n in (12, 14, 16, 18)]
 
 
 def test_strptime_is_blamed_not_as_timestamp(repo, capsys):

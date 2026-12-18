@@ -780,6 +780,41 @@ CASES += [
 ]
 
 
+# 0.8.1: `is not none` / `!= none` on an attribute is a guard, where the availability test is one `{{ ... }}`.
+# Each bad case is the nearest shape that is not a guard; the twin is the guard.
+AX = "state_attr('sensor.recall_power', 'x')"
+AY = "state_attr('sensor.recall_power', 'y')"
+CASES += [
+    Case("T102", "template", "availability is not none on another attribute",
+         avail_entity("{{ " + AY + " is not none }}", "{{ " + AX + " | float }}", key="attributes"),
+         avail_entity("{{ " + AX + " is not none }}", "{{ " + AX + " | float }}", key="attributes")),
+    Case("T102", "template", "availability is not none on another entity",
+         avail_entity("{{ state_attr('sensor.recall_other', 'x') is not none }}", "{{ " + AX + " | float }}"),
+         avail_entity("{{ " + AX + " != none }}", "{{ " + AX + " | float }}")),
+    Case("T102", "template", "availability is none is not a guard, != none is",
+         avail_entity("{{ " + AX + " is none }}", "{{ as_timestamp(" + AX + ") | int }}"),
+         avail_entity("{{ " + AX + " != none }}", "{{ as_timestamp(" + AX + ") | int }}")),
+    Case("T102", "template", "availability not (is not none) is not a guard",
+         avail_entity("{{ not (" + AX + " is not none) }}", "{{ " + AX + " | float }}"),
+         avail_entity("{{ (" + AX + " is not none) }}", "{{ " + AX + " | float }}")),
+    Case("T102", "template", "availability is not none joined by or with another attribute",
+         avail_entity("{{ " + AY + " is not none or " + AX + " is not none }}", "{{ " + AX + " | float }}"),
+         avail_entity("{{ " + AY + " is not none and " + AX + " is not none }}", "{{ " + AX + " | float }}")),
+    Case("T102", "template", "availability is not none on the attribute does not guard the state",
+         avail_entity("{{ " + AX + " is not none }}", "{{ " + P + " | float }}"),
+         avail_entity("{{ " + AX + " is not none and has_value('sensor.recall_power') }}", "{{ " + P + " | float }}")),
+    Case("T102", "macro", "if is none: the body is not guarded, the else is",
+         macro("{% if " + AX + " is none %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% if " + AX + " is none %}0{% else %}{{ " + AX + " | float }}{% endif %}")),
+    Case("T102", "macro", "inline if is not none on another attribute",
+         macro("{{ " + AX + " | float if " + AY + " is not none else 0 }}"),
+         macro("{{ " + AX + " | float if " + AX + " is not none else 0 }}")),
+    Case("T102", "macro", "states() is not none is always true, not a guard",
+         macro("{% if " + P + " is not none %}{{ " + P + " | float }}{% endif %}"),
+         macro("{% if has_value('sensor.recall_power') %}{{ " + P + " | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
