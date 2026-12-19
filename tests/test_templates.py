@@ -225,6 +225,7 @@ def _avail(repo, avail, state=f"{{{{ as_timestamp({SR}) | timestamp_custom('%H:%
 @pytest.mark.parametrize("test", [
     f"{{{{ {SR} is not none }}}}",
     f"{{{{ {SR} != none }}}}",
+    f"{{{{ {SR} != None }}}}",  # None is a Jinja literal
     f"{{{{ {SR} is not none and {SS} is not none }}}}",
     f"{{{{ {SR} is not none or {SR} != none }}}}",
     f"{{{{ ({SR} is not none) }}}}",
@@ -243,6 +244,9 @@ def test_availability_is_not_none_guards_the_same_attribute(repo, capsys, test):
     f"{{{{ not {SR} is not none }}}}",
     f"{{{{ {SR} is not none or {SS} is not none }}}}",  # `or` guards only what every side guards
     f"{{{{ {SR} is not none or true }}}}",
+    f"{{{{ {SR} is not None }}}}",  # Jinja has no test named None: the template does not compile
+    f"{{{{ {SR} is not NONE }}}}",
+    f"{{{{ {SR} != NONE }}}}",  # NONE is an undefined name, so this is always true
     f"{{{{ states('sun.sun') is not none }}}}",  # a state is never none: not a guard of the attribute
     f"{{{{ true }}}}",
 ])
@@ -264,6 +268,20 @@ def test_availability_state_not_in_unknown_unavailable_guards_the_state(repo, ca
 def test_mqtt_availability_template_is_not_none_stays_non_guarding(repo, capsys):
     _avail(repo, f"{{{{ {SR} is not none }}}}", mqtt=True)
     assert len(found(capsys)) == 1
+
+
+def test_not_none_spelled_with_a_capital_is_not_a_guard_in_an_if(repo, capsys):
+    repo(f"""
+        template:
+          - sensor:
+              - name: a
+                state: "{{% if {SR} is not None %}}{{{{ as_timestamp({SR}) }}}}{{% endif %}}"
+              - name: b
+                state: "{{{{ as_timestamp({SR}) if {SR} != NONE else 0 }}}}"
+              - name: c
+                state: "{{{{ as_timestamp({SR}) if {SR} != None else 0 }}}}"
+        """)
+    assert found(capsys) == [at(A, n, "as_timestamp", "T102") for n in (4, 6)]
 
 
 def test_not_none_guards_in_if_and_inline_if(repo, capsys):

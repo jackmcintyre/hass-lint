@@ -350,8 +350,10 @@ _NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 # `state_attr(x, 'a') is not none` and `!= none`: an attribute is None when it is missing, so this guards it. A
 # state is never None (`states(x)` is 'unknown'), so `states(x) is not none` is always true and guards nothing.
-_ATTR = (r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+")
-_NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r")\s*(?:is\s+not\s+none|!=\s*none)\b", re.IGNORECASE)
+_ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
+# Case matters: Jinja's only test is `none` (`is not None` raises "No test named 'None'"), `None` is a literal
+# (`!= None` works), and `NONE` is an undefined name, so `!= NONE` is always true.
+_NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
 _ATTR_ID = re.compile(
     r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
     r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)",
@@ -458,8 +460,8 @@ def _false_guards(raw: str) -> set[str]:
     # `x == 'unavailable'` false is `x != 'unavailable'`; `x in [...]` false is `x not in [...]`
     # (a `not in` test false means x IS in the list: no guard)
     flipped = re.sub(r"==", "!=", part, count=1) if _flat(m).count("==") == 1 else \
-        re.sub(r"\bis\s+none\b", "is not none", part, count=1, flags=re.IGNORECASE) \
-        if len(re.findall(r"\bis\s+none\b", _flat(m), re.IGNORECASE)) == 1 else \
+        re.sub(r"\bis\s+none\b", "is not none", part, count=1) \
+        if len(re.findall(r"\bis\s+none\b", _flat(m))) == 1 else \
         re.sub(r"(?<!not)\s+in\b", " not in", part, count=1) \
         if len(re.findall(r"\bin\b", _flat(m))) == 1 and not re.search(r"\bnot\s+in\b", m) else None
     return _test_guards(flipped) if flipped and flipped != part else set()
