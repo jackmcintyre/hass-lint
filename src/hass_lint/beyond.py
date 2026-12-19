@@ -348,6 +348,17 @@ _GUARD_FILTER = re.compile(r"(?:(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|" + _SUBJECT +
 _NEGATED_AFTER = re.compile(r"[\s)]*(?:==\s*(?:false|False|0)\b|is\s+false\b|is\s+not\s+true\b|!=\s*(?:true|True)\b)")
 _NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
+# `state_attr(x, 'a') is not none` and `!= none`: an attribute is None when it is missing, so this guards it. A
+# state is never None (`states(x)` is 'unknown'), so `states(x) is not none` is always true and guards nothing.
+_ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
+# Case matters: Jinja's only test is `none` (`is not None` raises "No test named 'None'"), `None` is a literal
+# (`!= None` works), and `NONE` is an undefined name, so `!= NONE` is always true.
+_NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
+_ATTR_ID = re.compile(
+    r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
+    r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)",
+    re.IGNORECASE,
+)
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
 _BREAK = re.compile(r"\b(?:or|if|else)\b")
 _AND = re.compile(r"\band\b")
@@ -360,6 +371,8 @@ def _keys(expr: str) -> set[str]:
     out = set()
     for m in _ID_IN.finditer(expr):
         out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
+    for m in _ATTR_ID.finditer(expr):  # one attribute of an entity: what `x is not none` guards
+        out.add(f"a:{(m.group('ai') or m.group('di')).lower()}:{m.group('an') or m.group('dn')}")
     if _NAME.fullmatch(expr.strip()):
         out.add("n:" + expr.strip())
     for m in _VAR_ID.finditer(expr):  # `states(x)`, `state_attr(x, ...)`: the entity id is in variable x
@@ -422,7 +435,8 @@ def avail_guards(raw: str) -> set[str]:
     if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
         return avail_guards(part[1:-1])
     entities = _test_guards(part)
-    return {k for k in avail_keys(part) if "e:" + k.split(":")[1] in entities}
+    return {k for k in avail_keys(part) if "e:" + k.split(":")[1] in entities
+            or (k.count(":") == 2 and "a:" + k[3:] in entities)}
 
 
 def _false_guards(raw: str) -> set[str]:
@@ -446,6 +460,8 @@ def _false_guards(raw: str) -> set[str]:
     # `x == 'unavailable'` false is `x != 'unavailable'`; `x in [...]` false is `x not in [...]`
     # (a `not in` test false means x IS in the list: no guard)
     flipped = re.sub(r"==", "!=", part, count=1) if _flat(m).count("==") == 1 else \
+        re.sub(r"\bis\s+none\b", "is not none", part, count=1) \
+        if len(re.findall(r"\bis\s+none\b", _flat(m))) == 1 else \
         re.sub(r"(?<!not)\s+in\b", " not in", part, count=1) \
         if len(re.findall(r"\bin\b", _flat(m))) == 1 and not re.search(r"\bnot\s+in\b", m) else None
     return _test_guards(flipped) if flipped and flipped != part else set()
@@ -471,6 +487,10 @@ def _guard_subjects(raw: str) -> set[str]:
             out |= _keys(m.group(1))
     for m in _NOT_EQ.finditer(raw):
         out |= _keys(m.group(1))
+    for m in _NOT_NONE.finditer(raw):
+        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]) or _NEGATED_AFTER.match(raw, m.end()):
+            continue  # `not state_attr(x, 'a') is not none`, `... is not none == false`: not a guard
+        out |= {k for k in _keys(m.group(1)) if k.startswith("a:")}
     return out
 
 

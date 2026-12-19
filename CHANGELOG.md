@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- T102: `is not none` and `!= none` on an attribute are guards. In a template entity's `availability`, written as one `{{ ... }}` test, `state_attr('x.y', 'a') is not none` (also `!= none`, and `states.x.y.attributes.a`) guards reads of that attribute in the entity's state and attributes, per attribute: a guard on another attribute, on another entity or on the state does not count. `and` guards every side; `or` guards only what every side guards; `is none`, `== none` and `not (... is not none)` do not guard; MQTT's `availability_template` still does not gate `value_template`. The same form guards in the test of an `{% if %}`/`{% elif %}`, an inline `... if ...` and earlier in an `and` chain, and the `{% else %}` of `{% if state_attr(...) is none %}` is guarded. `states(x) is not none` is not a guard: a state is `'unknown'`, never none. Each change only removes false alarms. Found in a hand-triage of 60 T102 hits on a public corpus (2 of the 3 false ones).
+- README, Known limits: a `condition: template` that already converts a value does not guard a later conversion of it in a later step.
+
 ## 0.8.0
 
 - T105 macro-import-not-found: `{% from %}`, `{% import %}` or `{% include %}` of a name HA cannot load from `custom_templates/`, in a YAML template or a macro file. HA imports a file by its path under `custom_templates/`, including `.jinja` and any subfolder, and skips files over 5 MiB, so the import fails with TemplateNotFound (HA docs, Custom templates and macros; core `_load_custom_templates`). The message gives the name that would load: `'sub/x.jinja'` for a file in a subfolder, `'x.jinja'` for a name with no extension, or the closest file. It runs when a whole `custom_templates` folder is known: a config folder (with or without one), or `templates` naming a folder. `include ... ignore missing` is left alone.
