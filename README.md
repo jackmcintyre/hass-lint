@@ -167,7 +167,7 @@ In macro files and dashboards:
 - Not checked yet: a raw state used in arithmetic or an ordering comparison (`states('x') + 5`, `states('x') > 20`), which raises a TypeError (HA docs, Troubleshooting template errors), and the other functions that raise without a default (`log`, `sqrt`, `timestamp_custom`, `strptime`, ...).
 - Templates inside the YAML are every string with `{{` or `{%` in the checked YAML, except an automation's, script's or field's `description:` and a blueprint's own `blueprint:` block, which HA does not render (a `description` in an action's `data:` is rendered and checked). A finding points at its line and column in the file, inside block scalars too. A string written with an escape hass-lint cannot map back to the file (such as `\u00e9` in a double-quoted string) is still checked, and its findings point at the string's start.
 
-Recall is measured per rule by `tests/recall/`: run `python tests/recall/report.py`, or see the table in [docs/corpus-2026-12.md](docs/corpus-2026-12.md#recall-042).
+Recall is measured per rule by `tests/recall/`: run `python tests/recall/report.py`, or see the table in [docs/corpus-2026-12.md](docs/corpus-2026-12.md#recall-080).
 
 ## What it reads
 
@@ -177,7 +177,7 @@ Secrets are never read. `!secret`, `!input` and `!env_var` stay placeholders, an
 
 ## How this was built
 
-hass-lint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
+hass-lint was largely built by AI agents, working under human direction: a person set the scope, the rules' sources and the bar for each release, and reviewed the results. Before release, it was run on 11 public Home Assistant configs, two of them themselves agent-built. Every finding was triaged against the YAML, and the triage was then audited independently by a separate reviewer. The audit found no false alarms, but it corrected the first report in four places, and each correction is now a fix with a test. Rules added since were re-sampled by hand at 0.8.0: T101 60 of 60 real, T102 57 of 60. The method, numbers and corrections are in [docs/corpus-2026-12.md](docs/corpus-2026-12.md).
 
 ## Development
 
