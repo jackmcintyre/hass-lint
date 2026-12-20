@@ -567,3 +567,41 @@ def test_dot_and_subscript_spellings_of_a_sub_item_are_the_same_value(guard, rea
 def test_a_numeric_index_is_not_the_same_as_a_name():
     for text in _shapes(f"is_number({SD}[0])", f"{SD}['0'] | float"):
         assert _conversions(text) == 1, text
+
+
+# --- last round: with/tuple set chains, dict-method names, {%+ ---------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    f"{{% with v = {HV} and {P} | float > 3 %}}{{{{ v }}}}{{% endwith %}}",
+    f"{{% with a = 1, v = {HV} and {P} | float > 3 %}}{{{{ v }}}}{{% endwith %}}",
+    f"{{% set a, b = {HV} and {P} | float > 3, 1 %}}",
+    f"{{% set a, b = 1, {HV} and {P} | float > 3 %}}",
+    f"{{%- set a, b = {HV} and {P} | float > 3, 1 -%}}",
+    f"{{%+ if {HV} %}}{{{{ {P} | float }}}}{{% endif %}}",
+    f"{{%+ set v = {HV} and {P} | float > 3 %}}",
+])
+def test_with_and_tuple_set_chains_and_a_plus_tag_keep_their_guard(text):
+    assert _conversions(text) == 0, text
+
+
+@pytest.mark.parametrize("text", [
+    f"{{% with v = iif({HV}, false, true) and {P} | float > 3 %}}{{{{ v }}}}{{% endwith %}}",
+    f"{{% set a, b = iif({HV}, false, true) and {P} | float > 3, 1 %}}",
+    f"{{% set a, b = 1, {P} | float %}}",
+    f"{{% with v = {P} | float %}}{{{{ v }}}}{{% endwith %}}",
+    f"{{%+ if iif({HV}, false, true) %}}{{{{ {P} | float }}}}{{% endif %}}",
+])
+def test_with_and_tuple_set_chains_without_a_guard_are_still_reported(text):
+    assert _conversions(text) == 1, text
+
+
+@pytest.mark.parametrize("name", ["items", "keys", "values", "get", "pop", "update", "copy", "setdefault"])
+def test_a_dict_method_name_is_not_the_same_value_as_the_key(name):
+    for text in _shapes(f"is_number({SD}['{name}'])", f"{SD}.{name} | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(f"is_number({SD}.{name})", f"{SD}['{name}'] | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(f"is_number({SD}['{name}'])", f"{SD}['{name}'] | float"):
+        assert _conversions(text) == 0, text
+    for text in _shapes(f"is_number({SD}.{name})", f"{SD}.{name} | float"):
+        assert _conversions(text) == 0, text

@@ -195,8 +195,8 @@ _NUMERIC_END = re.compile(
     r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?(?:\s*\|\s*default\s*\([^()]*\))?\s*$"
 )
 _NAME = re.compile(r"[A-Za-z_]\w*")
-_SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
-_MACRO_OPEN = re.compile(r"-?\s*macro\b")
+_SET = re.compile(r"[-+]?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*[-+]?\s*$", re.DOTALL)
+_MACRO_OPEN = re.compile(r"[-+]?\s*macro\b")
 _MACRO_CLOSE = re.compile(r"-?\s*endmacro\b")
 STATE, NUMERIC, UNKNOWN = "state", "numeric", "unknown"
 
@@ -360,9 +360,14 @@ _ATTR_ID = re.compile(
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
 _BREAK = re.compile(r"\b(?:or|if|elif|else)\b")
 _AND = re.compile(r"\band\b")
-_SET_HEAD = re.compile(r"\s*[-+]?\s*set\s+[\w.]+\s*=(?!=)")
+_SET_HEAD = re.compile(r"\s*[-+]?\s*(?:set|with)\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*=(?!=)")
+_ASSIGN = re.compile(r"\s*[\w.]+\s*=(?!=)")  # `b = ` after a comma in `{% set a, b = ... %}` / `{% with a = 1, b = ... %}`
+_ASSIGNING = re.compile(r"\s*[-+]?\s*(?:set|with)\b")
 # What makes `(` a call's bracket: a name (not a keyword such as `and`) or a closing bracket before it.
 _CALLEE = re.compile(r"(?:(?<![\w.])(?!(?:and|or|not|if|else|in|is)\b)[A-Za-z_][\w.]*|[)\]])\s*$")
+
+
+_DICT_METHODS = frozenset(n for n in dir(dict) if not n.startswith("_"))
 
 
 def _attr_tail(expr: str, m) -> tuple[int, str]:
@@ -396,7 +401,9 @@ def _attr_tail(expr: str, m) -> tuple[int, str]:
             break
         end = j
     tail = re.sub(r"\s+", "", expr[attr_end:end]).replace('"', "'")
-    return attr_end, re.sub(r"\[('[A-Za-z_]\w*')\]", lambda t: "." + t.group(1)[1:-1], tail)  # ['t'] is .t
+    # ['t'] is .t, except for a name `.t` would read as a dict method (`d.items` is the method, `d['items']` the key)
+    return attr_end, re.sub(r"\[('[A-Za-z_]\w*')\]",
+                            lambda t: t.group(0) if t.group(1)[1:-1] in _DICT_METHODS else "." + t.group(1)[1:-1], tail)
 
 
 def _keys(expr: str, read: bool = False) -> set[str]:
@@ -602,7 +609,10 @@ def _and_guard(block: str, masked: str, at: int) -> set[str]:
         start = k + 1
         flat = _flat(masked[start:end])
         cut = 0
-        head = _SET_HEAD.match(flat) if start == 0 else None  # `{% set v = G and use %}`: the chain starts after `=`
+        # `{% set v = G and use %}`, `{% with v = G and use %}`, `{% set a, b = G and use, 1 %}`: the chain starts after `=`
+        head = _SET_HEAD.match(flat) if start == 0 else None
+        if not head and _ASSIGNING.match(block):
+            head = _ASSIGN.match(flat)
         if head:
             cut = head.end()
         for m in _BREAK.finditer(flat):
@@ -708,7 +718,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
     # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
     stack, paths, guarded = [], [], []
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
-        inner = text[a:b].strip().lstrip("-").strip()
+        inner = text[a:b].strip().lstrip("-+").strip()
         if _MACRO_OPEN.match(inner):
             scope = a
         word = inner.split(None, 1)[0] if inner else ""
