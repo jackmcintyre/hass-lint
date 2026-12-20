@@ -515,30 +515,27 @@ def test_whitespace_control_in_a_template_entity(repo, capsys):
     assert len(found(capsys)) == 1
 
 
+# `is not none` on a sub-item is not a guard: a missing key reads as Undefined, not None, so `d['t'] is not none` is
+# true and `d['t'] | float` still raises. Only the attribute itself (`state_attr(...)`) is None when it is missing.
 @pytest.mark.parametrize("guard", [f"{SD}['t'] is not none", f"{SD}['t'] != none", f"{SD}.t is not none",
-                                   f"{SD}.t != None", f"{SD} is not none and {SD}['t'] is not none"])
-def test_is_not_none_on_the_sub_item_guards_that_sub_item(guard):
-    for text in _shapes(guard, f"{SD}['t'] | float"):
-        assert _conversions(text) == 0, text
-
-
-@pytest.mark.parametrize("guard", [f"{SD}['u'] is not none", f"{SD}['t']['u'] is not none",
+                                   f"{SD}.t != None", f"{SD} is not none and {SD}['t'] is not none",
+                                   f"{SD}['u'] is not none", f"{SD}['t']['u'] is not none",
                                    f"{SD}['t'] is none", f"not {SD}['t'] is not none", f"{SD}['t'] is not None",
                                    f"iif({SD}['t'] is not none, false, true)", f"[{SD}['t'] is not none]"])
-def test_is_not_none_on_another_sub_item_or_not_as_the_test_does_not_guard(guard):
+def test_is_not_none_on_a_sub_item_is_not_a_guard(guard):
     for text in _shapes(guard, f"{SD}['t'] | float"):
         assert _conversions(text) == 1, text
 
 
-def test_is_not_none_on_the_sub_item_in_a_sub_item_chain_and_the_else_flip():
-    assert _conversions(f"{{% if {SD}['t'] is none %}}0{{% else %}}{{{{ {SD}['t'] | float }}}}{{% endif %}}") == 0
-    assert _conversions(f"{{{{ {SD}['t'] is not none and {SD}['t'] | float > 0 }}}}") == 0
+def test_the_else_of_is_none_on_a_sub_item_is_not_guarded_either():
+    assert _conversions(f"{{% if {SD}['t'] is none %}}0{{% else %}}{{{{ {SD}['t'] | float }}}}{{% endif %}}") == 1
+    assert _conversions(f"{{{{ {SD}['t'] is not none and {SD}['t'] | float > 0 }}}}") == 1
 
 
-def test_availability_is_not_none_on_the_sub_item_guards_it(repo, capsys):
+def test_availability_is_not_none_on_a_sub_item_is_not_a_guard(repo, capsys):
     _avail(repo, f"{{{{ {SD}['t'] is not none }}}}", state=f"{{{{ {SD}['t'] | float }}}}")
-    assert found(capsys) == []
-    _avail(repo, f"{{{{ {SD} is not none and {SD}['u'] is not none }}}}", state=f"{{{{ {SD}['t'] | float }}}}")
+    assert len(found(capsys)) == 1
+    _avail(repo, f"{{{{ {SD} is not none and {SD}['t'] is not none }}}}", state=f"{{{{ {SD}['t'] | float }}}}")
     assert len(found(capsys)) == 1
 
 
@@ -560,7 +557,6 @@ def test_a_guard_through_bool_iif_or_a_number_is_a_known_limit_and_flagged(guard
     (f"is_number({SD}.t)", f"{SD}['t'] | float"),
     (f"is_number({SD}['t'])", f"{SD}.t | float"),
     (f"is_number({SD}[\"t\"])", f"{SD}.t | float"),
-    (f"{SD}.t is not none", f"{SD}['t'] | float"),
     (f"is_number({SD}['t'].u)", f"{SD}.t['u'] | float"),
 ])
 def test_dot_and_subscript_spellings_of_a_sub_item_are_the_same_value(guard, read):

@@ -881,9 +881,10 @@ CASES += [
     Case("T102", "macro", "a guard in a set's and chain counts only when it is a guard",
          macro(R + "{% set v = iif(is_number(r), false, true) and r | float > 3 %}"),
          macro(R + "{% set v = is_number(r) and r | float > 3 %}")),
-    Case("T102", "macro", "is not none on another sub-item does not guard this one",
-         macro("{% if " + AD + "['u'] is not none %}{{ " + AD + "['t'] | float }}{% endif %}"),
-         macro("{% if " + AD + " is not none and " + AD + "['t'] is not none %}{{ " + AD + "['t'] | float }}{% endif %}")),
+    # d['t'] is not none is true when the key is missing (Undefined is not None), so it does not guard d['t'] | float.
+    Case("T102", "macro", "is not none on a sub-item is not a guard",
+         macro("{% if " + AD + " is not none and " + AD + "['t'] is not none %}{{ " + AD + "['t'] | float }}{% endif %}"),
+         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
     Case("T102", "macro", "a sub-item guard written with a dot covers the subscript read",
          macro("{% if is_number(" + AD + "['u']) %}{{ " + AD + "['t'] | float }}{% endif %}"),
          macro("{% if is_number(" + AD + ".t) %}{{ " + AD + "['t'] | float }}{% endif %}")),

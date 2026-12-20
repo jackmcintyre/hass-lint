@@ -351,8 +351,7 @@ _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 _ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
 # Case matters: Jinja's only test is `none` (`is not None` raises "No test named 'None'"), `None` is a literal
 # (`!= None` works), and `NONE` is an undefined name, so `!= NONE` is always true.
-_TAIL = r"(?:\s*\[[^\[\]]*\]|\s*\.\s*\w+(?:\([^()]*\))?)*"  # a sub-item of the attribute: `['t']`, `.t`
-_NOT_NONE = re.compile(r"(?<![\w.])((?:" + _ATTR + r")" + _TAIL + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
+_NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
 _ATTR_ID = re.compile(
     r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
     r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)",
@@ -563,7 +562,7 @@ def _guard_subjects(raw: str) -> set[str]:
         out |= _keys(m.group(1))
     m = _NOT_NONE.match(raw)
     if m and whole(m.end()):
-        out |= {k for k in _keys(m.group(1)) if k.startswith(("a:", "x:"))}
+        out |= {k for k in _keys(m.group(1)) if k.startswith("a:")}
     return out
 
 
