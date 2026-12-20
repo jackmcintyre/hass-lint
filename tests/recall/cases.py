@@ -859,19 +859,19 @@ CASES += [
          avail_entity("{{ is_number(" + AX + ") and true }}", "{{ " + AX + " | float }}")),
     Case("T102", "macro", "an attribute guard does not cover its sub-item (subscript)",
          macro("{% if " + AD + " is not none %}{{ " + AD + "['t'] | float }}{% endif %}"),
-         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+         macro("{% if " + AD + "['t'] is number %}{{ " + AD + "['t'] | float }}{% endif %}")),
     Case("T102", "macro", "an attribute guard does not cover its sub-item (dot)",
          macro("{{ " + AD + ".t | float if " + AD + " != none else 0 }}"),
          macro("{{ " + AD + ".t | float if " + AD + ".t is number else 0 }}")),
     Case("T102", "macro", "is_number on an attribute does not cover its sub-item",
          macro("{% if is_number(" + AD + ") %}{{ " + AD + "['t'] | float }}{% endif %}"),
-         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+         macro("{% if " + AD + "['t'] is number %}{{ " + AD + "['t'] | float }}{% endif %}")),
     Case("T102", "macro", "a guard on one sub-item does not cover another",
          macro("{% if is_number(" + AD + "['u']) %}{{ " + AD + "['t'] | float }}{% endif %}"),
-         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+         macro("{% if " + AD + "['t'] is number %}{{ " + AD + "['t'] | float }}{% endif %}")),
     Case("T102", "template", "availability on an attribute does not cover its sub-item",
          avail_entity("{{ " + AD + " is not none }}", "{{ " + AD + "['t'] | float }}"),
-         avail_entity("{{ is_number(" + AD + "['t']) }}", "{{ " + AD + "['t'] | float }}")),
+         avail_entity("{{ " + AD + "['t'] is number }}", "{{ " + AD + "['t'] | float }}")),
     Case("T102", "macro", "whitespace control does not turn a non-guard into a guard",
          macro(R + "{{- iif(is_number(r), false, true) and r | float > 3 -}}"),
          macro(R + "{{- is_number(r) and r | float > 3 -}}")),
@@ -884,10 +884,10 @@ CASES += [
     # d['t'] is not none is true when the key is missing (Undefined is not None), so it does not guard d['t'] | float.
     Case("T102", "macro", "is not none on a sub-item is not a guard",
          macro("{% if " + AD + " is not none and " + AD + "['t'] is not none %}{{ " + AD + "['t'] | float }}{% endif %}"),
-         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+         macro("{% if " + AD + "['t'] is number %}{{ " + AD + "['t'] | float }}{% endif %}")),
     Case("T102", "macro", "a sub-item guard written with a dot covers the subscript read",
          macro("{% if is_number(" + AD + "['u']) %}{{ " + AD + "['t'] | float }}{% endif %}"),
-         macro("{% if is_number(" + AD + ".t) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+         macro("{% if " + AD + ".t is number %}{{ " + AD + "['t'] | float }}{% endif %}")),
     Case("T102", "macro", "is sameas false is not a guard, is sameas true is",
          macro(R + "{% if is_number(r) is sameas false %}{{ r | float }}{% endif %}"),
          macro(R + "{% if is_number(r) is sameas true %}{{ r | float }}{% endif %}")),
@@ -945,6 +945,193 @@ CASES += [
     Case("T102", "macro", "a guard through get() covers the sub-item written with a subscript",
          macro("{% if is_number(" + AD + ".get('u')) %}{{ " + AD + "['t'] | float }}{% endif %}"),
          macro("{% if is_number(" + AD + ".get('t')) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+]
+
+
+# --- T102: guards that raise or pass for a missing value (0.8.4) --------------------------------------
+# HA's is_number is float(value) and float(Undefined) raises, so is_number() of a sub-item (`d['t']`, `d.t`) raises for
+# a missing key where `d['t'] is number` does not. A missing attribute is none and a missing key is Undefined, and
+# neither is in ['unknown', 'unavailable'], so `not in` and `!=` guard a state and not an attribute. Each was rendered
+# in tests/test_t102_render.py. `is_number(d.get('t'))` is none-safe for a missing key and stays a guard.
+NI = " not in ['unknown', 'unavailable']"
+DOT = "states.sensor.recall_power.attributes.d.t"
+CASES += [
+    Case("T102", "macro", "is_number of a sub-item raises for a missing key",
+         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}"),
+         macro("{% if " + AD + "['t'] is number %}{{ " + AD + "['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a dotted sub-item raises for a missing key",
+         macro("{{ " + AD + ".t | float if is_number(" + AD + ".t) else 0 }}"),
+         macro("{{ " + AD + ".t | float if " + AD + ".t is number else 0 }}")),
+    Case("T102", "macro", "the is_number filter on a sub-item raises for a missing key",
+         macro("{% if " + AD + "['t'] | is_number %}{{ " + AD + "['t'] | float }}{% endif %}"),
+         macro("{% if is_number(" + AD + ".get('t')) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a variable's sub-item raises for a missing key",
+         macro(FD + "{% if is_number(f.t) %}{{ f.t | float }}{% endif %}"),
+         macro(FD + "{% if f.t is number %}{{ f.t | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a variable set from a sub-item raises; one set from get() does not",
+         macro(FD + "{% set g = f['t'] %}{% if is_number(g) %}{{ g | float }}{% endif %}"),
+         macro(FD + "{% set g = f.get('t') %}{% if is_number(g) %}{{ g | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a dotted attribute path raises for a missing key",
+         macro("{% if is_number(" + DOT + ") %}{{ " + DOT + " | float }}{% endif %}"),
+         macro("{% if " + DOT + " is number %}{{ " + DOT + " | float }}{% endif %}")),
+    Case("T102", "template", "availability is_number of a sub-item raises for a missing key",
+         avail_entity("{{ is_number(" + AD + "['t']) }}", "{{ " + AD + "['t'] | float }}"),
+         avail_entity("{{ " + AD + "['t'] is number }}", "{{ " + AD + "['t'] | float }}")),
+    Case("T102", "macro", "not in unavailable on an attribute is not a guard, on a state it is",
+         macro("{% if " + AX + NI + " %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% if " + P + NI + " %}{{ " + P + " | float }}{% endif %}")),
+    Case("T102", "macro", "!= unavailable on an attribute is not a guard, on a state it is",
+         macro("{{ " + AX + " | float if " + AX + " != 'unavailable' else 0 }}"),
+         macro("{{ " + P + " | float if " + P + " != 'unavailable' else 0 }}")),
+    Case("T102", "macro", "not in unavailable on a dotted attribute path is not a guard",
+         macro("{% if " + DOT + NI + " %}{{ " + DOT + " | float }}{% endif %}"),
+         macro("{% if " + DOT + " is number %}{{ " + DOT + " | float }}{% endif %}")),
+    Case("T102", "macro", "not in unavailable on an attribute of an id in a variable is not a guard",
+         macro("{% if state_attr(x, 'a')" + NI + " %}{{ state_attr(x, 'a') | float }}{% endif %}"),
+         macro("{% if state_attr(x, 'a') is not none %}{{ state_attr(x, 'a') | float }}{% endif %}")),
+    Case("T102", "macro", "the else of in unavailable on an attribute is not guarded, on a state it is",
+         macro("{% if " + AX + " in ['unknown', 'unavailable'] %}0{% else %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% if " + P + " in ['unknown', 'unavailable'] %}0{% else %}{{ " + P + " | float }}{% endif %}")),
+    Case("T102", "macro", "not in unavailable on a variable holding an attribute is not a guard",
+         macro("{% set a = " + AX + " %}{% if a" + NI + " %}{{ a | float }}{% endif %}"),
+         macro("{% set a = " + P + " %}{% if a" + NI + " %}{{ a | float }}{% endif %}")),
+    Case("T102", "template", "availability not in unavailable on an attribute is not a guard",
+         avail_entity("{{ " + AX + NI + " }}", "{{ " + AX + " | float }}"),
+         avail_entity("{{ " + P + NI + " }}", "{{ " + P + " | float }}")),
+    Case("T102", "macro", "is not none on a variable holding a state is always true, not a guard",
+         macro("{% set s = " + P + " %}{% if s is not none %}{{ s | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{% if a is not none %}{{ a | float }}{% endif %}")),
+    Case("T102", "macro", "!= none on a variable holding an attribute guards it, not another attribute",
+         macro("{% set a = " + AY + " %}{% if a != none %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{{ a | float if a != none else 0 }}")),
+    Case("T102", "macro", "the else of is none on a variable holding an attribute is guarded, the body is not",
+         macro("{% set a = " + AX + " %}{% if a is none %}{{ a | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{% if a is none %}0{% else %}{{ a | float }}{% endif %}")),
+    Case("T102", "macro", "is not none on a variable does not guard a sub-item of it",
+         macro("{% set a = " + AX + " %}{% if a is not none %}{{ a['t'] | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{% if a is not none and a['t'] is number %}{{ a['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "not in on the state of trigger.to_state guards it, not another object's",
+         macro("{% if trigger.from_state.state" + NI + " %}{{ trigger.to_state.state | float }}{% endif %}"),
+         macro("{% if trigger.to_state.state" + NI + " %}{{ trigger.to_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "not in on the state of trigger.to_state is not a guard for its attributes",
+         macro("{% if trigger.to_state.state" + NI + " %}{{ trigger.to_state.attributes.t | float }}{% endif %}"),
+         macro("{% if trigger.to_state.attributes.t is number %}{{ trigger.to_state.attributes.t | float }}{% endif %}")),
+    Case("T102", "macro", "an id held as ('id') is the literal id, another id is not",
+         macro("{% set i = ('sensor.recall_other') %}{% if " + AX + " is not none %}{{ state_attr(i, 'x') | float }}{% endif %}"),
+         macro("{% set i = ('sensor.recall_power') %}{% if " + AX + " is not none %}{{ state_attr(i, 'x') | float }}{% endif %}")),
+    Case("T102", "macro", "an id held as 'id' | lower is the literal id, another id is not",
+         macro("{% set i = 'sensor.recall_other' | lower %}{% if state_attr(i, 'x') is not none %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% set i = 'sensor.recall_power' | lower %}{% if state_attr(i, 'x') is not none %}{{ " + AX + " | float }}{% endif %}")),
+    Case("T102", "macro", "a guard on the literal id covers a read through an id held in a variable",
+         macro("{% set i = 'sensor.recall_other' %}{% if has_value('sensor.recall_power') %}{{ states(i) | float }}{% endif %}"),
+         macro("{% set i = 'sensor.recall_power' %}{% if has_value('sensor.recall_power') %}{{ states(i) | float }}{% endif %}")),
+]
+
+
+# --- T102: fix round on 0.8.4 -----------------------------------------------------------------------
+SDP = "states.sensor.recall_power.attributes.z"
+CASES += [
+    Case("T102", "macro", "a key named state of a variable is a key, not a state object's state",
+         macro(FD + "{% if f.state != 'unavailable' %}{{ f.state | float }}{% endif %}"),
+         macro(FD + "{% if f.state is number %}{{ f.state | float }}{% endif %}")),
+    Case("T102", "macro", "a key named state after attributes is a key, not the state",
+         macro("{% if this.attributes.state" + NI + " %}{{ this.attributes.state | float }}{% endif %}"),
+         macro("{% if this.state" + NI + " %}{{ this.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a key named state raises for a missing key",
+         macro(FD + "{% if is_number(f['state']) %}{{ f['state'] | float }}{% endif %}"),
+         macro("{% if is_number(trigger.to_state.state) %}{{ trigger.to_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "a string 'none' in the not-in list is not none",
+         macro("{% if " + AX + " not in ['unknown', 'unavailable', 'none'] %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% if " + AX + " not in ['unknown', 'unavailable', none] %}{{ " + AX + " | float }}{% endif %}")),
+    Case("T102", "macro", "none in the not-in list does not guard a sub-item key",
+         macro(FD + "{% if f['t'] not in ['unknown', 'unavailable', none] %}{{ f['t'] | float }}{% endif %}"),
+         macro(FD + "{% if f['t'] is number %}{{ f['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "none in the not-in list does not guard a states. attribute path",
+         macro("{% if " + SDP + " not in ['unknown', 'unavailable', none] %}{{ " + SDP + " | float }}{% endif %}"),
+         macro("{% if state_attr('sensor.recall_power', 'z') not in ['unknown', 'unavailable', none] %}"
+               "{{ state_attr('sensor.recall_power', 'z') | float }}{% endif %}")),
+    Case("T102", "template", "availability none in the not-in list guards state_attr, not a states. path",
+         avail_entity("{{ " + SDP + " not in ['unknown', 'unavailable', none] }}", "{{ " + SDP + " | float }}"),
+         avail_entity("{{ " + AX + " not in ['unknown', 'unavailable', none] }}", "{{ " + AX + " | float }}")),
+    Case("T102", "macro", "is not none on a variable set from a states. attribute path is not a guard",
+         macro("{% set f = " + SDP + " %}{% if f is not none %}{{ f | float }}{% endif %}"),
+         macro("{% set f = " + AX + " %}{% if f is not none %}{{ f | float }}{% endif %}")),
+    Case("T102", "macro", "is not none on a states. attribute path is not a guard",
+         macro("{% if " + SDP + " is not none %}{{ " + SDP + " | float }}{% endif %}"),
+         macro("{% if " + SDP + " is number %}{{ " + SDP + " | float }}{% endif %}")),
+    Case("T102", "template", "availability is not none on a states. attribute path is not a guard",
+         avail_entity("{{ " + SDP + " is not none }}", "{{ " + SDP + " | float }}"),
+         avail_entity("{{ " + AX + " is not none }}", "{{ " + AX + " | float }}")),
+    Case("T102", "macro", "get() after a sub-item raises for a missing key",
+         macro("{% if is_number(" + AD + "['t'].get('u')) %}{{ " + AD + "['t'].get('u') | float }}{% endif %}"),
+         macro("{% if " + AD + "['t'].get('u') is number %}{{ " + AD + "['t'].get('u') | float }}{% endif %}")),
+]
+
+
+# --- T102: fix round 2 on 0.8.4 ----------------------------------------------------------------------
+SDS = "states.sensor.recall_power.state"
+CASES += [
+    Case("T102", "macro", "is not none on a variable set from a filtered attribute is not a guard",
+         macro("{% set a = " + AX + " | replace(',', '.') %}{% if a is not none %}{{ a | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{% if a is not none %}{{ a | float }}{% endif %}")),
+    Case("T102", "macro", "!= none on a variable set from an attribute joined with ~ is not a guard",
+         macro("{% set a = " + AX + " ~ '' %}{{ a | float if a != none else 0 }}"),
+         macro("{% set a = " + AX + " %}{{ a | float if a != none else 0 }}")),
+    Case("T102", "macro", "a variable named *_state is not a state object",
+         macro("{% set battery_state = " + AD + " %}{% if battery_state.state" + NI + " %}{{ battery_state.state | float }}{% endif %}"),
+         macro("{% if trigger.to_state.state" + NI + " %}{{ trigger.to_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of states.x.y.state stays a guard (the entity is assumed to exist)",
+         macro("{% if is_number(states.sensor.recall_other.state) %}{{ " + SDS + " | float }}{% endif %}"),
+         macro("{% if is_number(" + SDS + ") %}{{ " + SDS + " | float }}{% endif %}")),
+    Case("T102", "macro", "the is_number filter on states.x.y.state stays a guard",
+         macro("{% if states.sensor.recall_other.state | is_number %}{{ " + SDS + " | float }}{% endif %}"),
+         macro("{% if " + SDS + " | is_number %}{{ " + SDS + " | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a variable set from states.x.y.state stays a guard",
+         macro("{% set s = " + SDS + " %}{% if is_number(" + AX + ") %}{{ s | float }}{% endif %}"),
+         macro("{% set s = " + SDS + " %}{% if is_number(s) %}{{ s | float }}{% endif %}")),
+]
+
+
+# --- T102: fix round 3 on 0.8.4 ----------------------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "is_number of a variable named *_state holding an attribute raises for a missing key",
+         macro("{% set new_state = " + AD + " %}{% if is_number(new_state.state) %}{{ new_state.state | float }}{% endif %}"),
+         macro("{% if is_number(new_state.state) %}{{ new_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "!= unavailable on a variable named *_state holding an attribute is not a guard",
+         macro("{% set new_state = " + AD + " %}{% if new_state.state != 'unavailable' %}{{ new_state.state | float }}{% endif %}"),
+         macro("{% set new_state = states.sensor.recall_power %}{% if new_state.state != 'unavailable' %}{{ new_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "not in on a variable named *_state set from trigger.to_state is a guard, from an attribute not",
+         macro("{% set new_state = " + AD + " %}{% if new_state.state" + NI + " %}{{ new_state.state | float }}{% endif %}"),
+         macro("{% set new_state = trigger.to_state %}{% if new_state.state" + NI + " %}{{ new_state.state | float }}{% endif %}")),
+]
+
+
+# --- T102: fix round 4 on 0.8.4 ----------------------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "not in on a *_state variable set from an attributes mapping is a key, not a guard",
+         macro("{% set g_state = states.sensor.recall_power.attributes %}{% if g_state.state" + NI + " %}{{ g_state.state | float }}{% endif %}"),
+         macro("{% set g_state = states.sensor.recall_power %}{% if g_state.state" + NI + " %}{{ g_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "!= unavailable on a *_state variable set from a defaulted attribute is not a guard",
+         macro("{% set g_state = " + AD + " | default({}) %}{% if g_state.state != 'unavailable' %}{{ g_state.state | float }}{% endif %}"),
+         macro("{% set g_state = this %}{% if g_state.state != 'unavailable' %}{{ g_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number on a *_state variable set from this.attributes is not a guard",
+         macro("{% set g_state = this.attributes %}{% if is_number(g_state.state) %}{{ g_state.state | float }}{% endif %}"),
+         macro("{% set g_state = trigger.to_state %}{% if is_number(g_state.state) %}{{ g_state.state | float }}{% endif %}")),
+]
+
+
+# --- T102: fix round 5 on 0.8.4 ----------------------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "is_number on a *_state variable set from one element of expand() is a guard, a mapping from it is not",
+         macro("{% set n_state = expand('sensor.recall_power') | map(attribute='attributes') | first %}"
+               "{% if is_number(n_state.state) %}{{ n_state.state | float }}{% endif %}"),
+         macro("{% set n_state = expand('sensor.recall_power') | first %}"
+               "{% if is_number(n_state.state) %}{{ n_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number on a *_state variable set from an inline if: both branches must be state objects",
+         macro("{% set n_state = states.sensor.recall_power if x else " + AD + " %}"
+               "{% if is_number(n_state.state) %}{{ n_state.state | float }}{% endif %}"),
+         macro("{% set n_state = states.sensor.recall_power if x else this %}"
+               "{% if is_number(n_state.state) %}{{ n_state.state | float }}{% endif %}")),
 ]
 
 

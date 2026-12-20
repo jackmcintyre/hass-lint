@@ -401,12 +401,47 @@ def test_a_guard_on_an_attribute_does_not_cover_a_value_derived_from_it(guard, r
         assert _conversions(text) == 1, text
 
 
-@pytest.mark.parametrize("guard", [f"is_number({SD}['t'])", f"is_number( {SD} [ 't' ] )", f"{SD}['t'] is number",
-                                   f"{SD}.t is number", f"is_number({SD}.get('t'))", f"{SD}['t'] | is_number"])
+@pytest.mark.parametrize("guard", [f"{SD}['t'] is number", f"{SD}.t is number", f"{SD}[\"t\"] is number",
+                                   f"{SD}['t'] is number and true", f"is_number({SD}.get('t'))",
+                                   f"{SD}.get('t') is number"])
 @pytest.mark.parametrize("read", [f"{SD}['t'] | float", f"{SD}.t | float", f"{SD}.get('t') | float"])
 def test_a_guard_on_the_derived_value_itself_covers_it_however_the_item_is_written(guard, read):
     for text in _shapes(guard, read):
         assert _conversions(text) == 0, text
+
+
+# --- 0.8.4 (#17): is_number() of a sub-item raises when the key is missing ------------------------------------------
+# HA's is_number is float(value), and float(Undefined) raises, so `is_number(d['t'])` and `d['t'] | is_number` raise
+# before the conversion they guard (tests/test_t102_render.py renders each). `d['t'] is number` is false for Undefined
+# and is the guard. `is_number(d.get('t'))` is false for a missing key, so it stays one.
+
+@pytest.mark.parametrize("guard", [f"is_number({SD}['t'])", f"is_number( {SD} [ 't' ] )", f"is_number({SD}.t)",
+                                   f"is_number({SD}[\"t\"])", f"{SD}['t'] | is_number", f"{SD}.t | is_number",
+                                   f"is_number({SD}['t']) and true", f"is_number(({SD}['t']))"])
+@pytest.mark.parametrize("read", [f"{SD}['t'] | float", f"{SD}.t | float", f"{SD}.get('t') | float"])
+def test_is_number_of_a_sub_item_is_not_a_guard(guard, read):
+    for text in _shapes(guard, read):
+        assert _conversions(text) == 1, text
+
+
+@pytest.mark.parametrize("guard", [f"is_number({SD})", f"{SD} is number", f"{SD} | is_number",
+                                   f"is_number(state_attr('sun.sun', 'x'))", "is_number(states('sun.sun'))",
+                                   "has_value('sun.sun')"])
+def test_is_number_of_a_whole_state_or_attribute_read_stays_a_guard(guard):
+    read = {f"is_number({SD})": SD, f"{SD} is number": SD, f"{SD} | is_number": SD,
+            "is_number(state_attr('sun.sun', 'x'))": "state_attr('sun.sun', 'x')"}.get(guard, "states('sun.sun')")
+    for text in _shapes(guard, f"{read} | float"):
+        assert _conversions(text) == 0, text
+
+
+def test_is_number_of_a_state_object_s_state_stays_a_guard_but_not_of_its_attribute():
+    for path in ("trigger.to_state", "trigger.from_state", "this"):
+        for text in _shapes(f"is_number({path}.state)", f"{path}.state | float"):
+            assert _conversions(text) == 0, text
+        for text in _shapes(f"is_number({path}.attributes.t)", f"{path}.attributes.t | float"):
+            assert _conversions(text) == 1, text
+        for text in _shapes(f"{path}.attributes.t is number", f"{path}.attributes.t | float"):
+            assert _conversions(text) == 0, text
 
 
 def test_a_guard_on_one_derived_value_does_not_cover_another():
@@ -420,8 +455,9 @@ def test_the_dotted_attribute_form_is_derived_too():
     sd = "states.sun.sun.attributes.d"
     for text in _shapes(f"{sd} is not none", f"{sd}['t'] | float"):
         assert _conversions(text) == 1, text
+    # a missing attribute through `states.` is undefined, not none, so `is not none` guards nothing (#20)
     for text in _shapes(f"{sd} is not none", f"{sd} | float"):
-        assert _conversions(text) == 0, text
+        assert _conversions(text) == 1, text
 
 
 @pytest.mark.parametrize("test", [
@@ -449,12 +485,18 @@ def test_availability_on_an_attribute_does_not_guard_a_value_derived_from_it(rep
 
 
 @pytest.mark.parametrize("test", [
-    f"{{{{ is_number({SD}['t']) }}}}",
-    f"{{{{ is_number({SD}['t']) and true }}}}",
+    f"{{{{ {SD}['t'] is number }}}}",
+    f"{{{{ {SD}['t'] is number and true }}}}",
 ])
 def test_availability_on_the_derived_value_guards_it(repo, capsys, test):
     _avail(repo, test, state=f"{{{{ {SD}['t'] | float }}}}")
     assert found(capsys) == []
+
+
+@pytest.mark.parametrize("test", [f"{{{{ is_number({SD}['t']) }}}}", f"{{{{ is_number({SD}['t']) and true }}}}"])
+def test_availability_is_number_on_the_derived_value_raises_for_a_missing_key_so_it_is_not_a_guard(repo, capsys, test):
+    _avail(repo, test, state=f"{{{{ {SD}['t'] | float }}}}")
+    assert len(found(capsys)) == 1
 
 
 # --- review round: whitespace control, set, sub-item is not none, more spellings of true -------------
@@ -555,10 +597,11 @@ def test_a_guard_through_bool_iif_or_a_number_is_a_known_limit_and_flagged(guard
 
 
 @pytest.mark.parametrize(("guard", "read"), [
-    (f"is_number({SD}.t)", f"{SD}['t'] | float"),
-    (f"is_number({SD}['t'])", f"{SD}.t | float"),
-    (f"is_number({SD}[\"t\"])", f"{SD}.t | float"),
-    (f"is_number({SD}['t'].u)", f"{SD}.t['u'] | float"),
+    (f"{SD}.t is number", f"{SD}['t'] | float"),
+    (f"{SD}['t'] is number", f"{SD}.t | float"),
+    (f"{SD}[\"t\"] is number", f"{SD}.t | float"),
+    (f"{SD}['t'].u is number", f"{SD}.t['u'] | float"),
+    (f"is_number({SD}.get('t'))", f"{SD}['t'] | float"),
 ])
 def test_dot_and_subscript_spellings_of_a_sub_item_are_the_same_value(guard, read):
     for text in _shapes(guard, read):
@@ -598,13 +641,13 @@ def test_with_and_tuple_set_chains_without_a_guard_are_still_reported(text):
 
 @pytest.mark.parametrize("name", ["items", "keys", "values", "get", "pop", "update", "copy", "setdefault"])
 def test_a_dict_method_name_is_not_the_same_value_as_the_key(name):
-    for text in _shapes(f"is_number({SD}['{name}'])", f"{SD}.{name} | float"):
+    for text in _shapes(f"{SD}['{name}'] is number", f"{SD}.{name} | float"):
         assert _conversions(text) == 1, text
-    for text in _shapes(f"is_number({SD}.{name})", f"{SD}['{name}'] | float"):
+    for text in _shapes(f"{SD}.{name} is number", f"{SD}['{name}'] | float"):
         assert _conversions(text) == 1, text
-    for text in _shapes(f"is_number({SD}['{name}'])", f"{SD}['{name}'] | float"):
+    for text in _shapes(f"{SD}['{name}'] is number", f"{SD}['{name}'] | float"):
         assert _conversions(text) == 0, text
-    for text in _shapes(f"is_number({SD}.{name})", f"{SD}.{name} | float"):
+    for text in _shapes(f"{SD}.{name} is number", f"{SD}.{name} | float"):
         assert _conversions(text) == 0, text
 
 
@@ -626,8 +669,7 @@ def test_a_guard_on_a_variable_does_not_cover_a_sub_item_of_it(guard, read):
         assert _conversions(F + text) == 1, text
 
 
-@pytest.mark.parametrize("guard", ["f['t'] is number", "f.t is number", "f['t'] | is_number", "is_number(f['t'])",
-                                   "is_number( f [ 't' ] )", "is_number(f.t)", "is_number(f.get('t'))",
+@pytest.mark.parametrize("guard", ["f['t'] is number", "f.t is number", "is_number(f.get('t'))", "f.get('t') is number",
                                    "f['t'] is number and true", "f is not none and f['t'] is number"])
 @pytest.mark.parametrize("read", ["f['t'] | float", "f.t | float", "f.get('t') | float", "float(f['t'])"])
 def test_a_guard_on_the_sub_item_of_a_variable_covers_it_however_it_is_written(guard, read):
@@ -644,6 +686,14 @@ def test_a_guard_on_the_sub_item_of_a_variable_covers_it_however_it_is_written(g
     ("f.t != none", "f['t'] | float"),
 ])
 def test_a_guard_on_another_sub_item_or_one_that_is_not_none_does_not_cover_it(guard, read):
+    for text in _shapes(guard, read):
+        assert _conversions(F + text) == 1, text
+
+
+@pytest.mark.parametrize("guard", ["f['t'] | is_number", "is_number(f['t'])", "is_number( f [ 't' ] )", "is_number(f.t)",
+                                   "is_number(f['t']) and f is not none"])
+@pytest.mark.parametrize("read", _SUB_READS)
+def test_is_number_of_a_sub_item_of_a_variable_is_not_a_guard(guard, read):
     for text in _shapes(guard, read):
         assert _conversions(F + text) == 1, text
 
@@ -669,7 +719,11 @@ def test_a_variable_set_from_a_sub_item_carries_it():
     assert _conversions(g + "{{ g | float }}") == 1
     assert _conversions(g + "{% if is_number(f) %}{{ g | float }}{% endif %}") == 1
     assert _conversions(g + "{% if g is number %}{{ g | float }}{% endif %}") == 0
-    assert _conversions(g + "{% if is_number(g) %}{{ g | float }}{% endif %}") == 0
+    assert _conversions(g + "{% if is_number(g) %}{{ g | float }}{% endif %}") == 1  # g may be Undefined: it raises (#17)
+    assert _conversions(g + "{% if g | is_number %}{{ g | float }}{% endif %}") == 1
+    assert _conversions(F + "{% set g = f.get('t') %}{% if is_number(g) %}{{ g | float }}{% endif %}") == 0
+    assert _conversions(F + "{% set g = f.get('t') %}{% set h = g %}{% if is_number(h) %}{{ h | float }}{% endif %}") == 0
+    assert _conversions(g + "{% set h = g %}{% if is_number(h) %}{{ h | float }}{% endif %}") == 1
     assert _conversions(g + "{% if f['t'] is number %}{{ g | float }}{% endif %}") == 0
     assert _conversions(g + "{% if f['u'] is number %}{{ g | float }}{% endif %}") == 1
     assert _conversions(F + "{% set g = f %}{% if is_number(g) %}{{ f | float }}{% endif %}") == 0
@@ -705,6 +759,7 @@ def test_branches_and_chains_guard_a_sub_item_of_a_variable_only_with_a_guard_on
     ("is_number(state_attr(x, 'e'))", "state_attr(x, 'd') | float"),
     ("has_value(x)", "state_attr(x, 'd') | float"),
     ("is_number(state_attr(x, 'd')['u'])", "state_attr(x, 'd')['t'] | float"),
+    ("is_number(state_attr(x, 'd')['t'])", "state_attr(x, 'd')['t'] | float"),  # raises for a missing key (#17)
 ])
 def test_a_guard_on_an_entity_id_held_in_a_variable_covers_only_what_it_tests(guard, read):
     for text in _shapes(guard, read):
@@ -712,7 +767,7 @@ def test_a_guard_on_an_entity_id_held_in_a_variable_covers_only_what_it_tests(gu
 
 
 @pytest.mark.parametrize(("guard", "read"), [
-    ("is_number(state_attr(x, 'd')['t'])", "state_attr(x, 'd')['t'] | float"),
+    ("state_attr(x, 'd')['t'] is number", "state_attr(x, 'd')['t'] | float"),
     ("state_attr(x, 'd')['t'] is number", "state_attr(x, 'd').t | float"),
     ("is_number(state_attr(x, 'd'))", "state_attr(x, 'd') | float"),
     ("state_attr(x, 'd') is not none", "state_attr(x, 'd') | float"),
@@ -782,20 +837,444 @@ def test_not_in_and_not_equal_on_a_sub_item_are_not_guards(guard, sub):
         assert _conversions(F + text) == 1, text
 
 
-def test_not_in_and_not_equal_still_guard_a_state_and_an_attribute():
-    for guard in ["states('sun.sun') not in ['unknown', 'unavailable']", "states('sun.sun') != 'unavailable'"]:
+def test_not_in_and_not_equal_still_guard_a_state():
+    for guard in ["states('sun.sun') not in ['unknown', 'unavailable']", "states('sun.sun') != 'unavailable'",
+                  "states.sun.sun.state not in ['unknown', 'unavailable']"]:
         for text in _shapes(guard, "states('sun.sun') | float"):
             assert _conversions(text) == 0, text
-    for text in _shapes(f"{SD} not in ['unknown', 'unavailable']", f"{SD} | float"):
-        assert _conversions(text) == 0, text
+    s = "{% set s = states('sun.sun') %}"
+    for guard in ["s not in ['unknown', 'unavailable']", "s != 'unavailable'", "s != 'unknown'"]:
+        for text in _shapes(guard, "s | float"):
+            assert _conversions(s + text) == 0, text
 
 
 def test_a_guard_on_an_attribute_of_an_id_held_in_a_variable_covers_the_same_attribute_written_with_the_id():
     x = "{% set x = 'sun.sun' %}"
     assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'v') | float }}{% endif %}") == 0
-    assert _conversions(x + "{% if is_number(state_attr(x, \"v\")['t']) %}{{ state_attr('sun.sun', 'v')['t'] | float }}{% endif %}") == 0
+    assert _conversions(x + "{% if state_attr(x, \"v\")['t'] is number %}{{ state_attr('sun.sun', 'v')['t'] | float }}{% endif %}") == 0
     assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'w') | float }}{% endif %}") == 1
     assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'v')['t'] | float }}{% endif %}") == 1
     assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ states('sun.sun') | float }}{% endif %}") == 1
     assert _conversions("{% set x = 'moon.moon' %}"
                         "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'v') | float }}{% endif %}") == 1
+
+
+# --- 0.8.4 (#18): not in / != on an attribute, `is not none` on a variable, trigger.to_state.state, alias spellings -
+# `not in ['unknown', 'unavailable']` and `!= 'unavailable'` are state tests: a missing attribute is none and a missing
+# key is Undefined, neither is in the list, so the test passes and `float` raises (rendered in tests/test_t102_render.py).
+
+_NOT_STATE = ["{r} not in ['unknown', 'unavailable']", "{r} != 'unavailable'", "{r} != 'unknown'",
+              "{r} not in ['unknown', 'unavailable', 'none']", "{r} not in ['unknown', 'unavailable'] and true"]
+
+
+@pytest.mark.parametrize("guard", _NOT_STATE)
+@pytest.mark.parametrize("read", ["state_attr('sun.sun', 'x')", "states.sun.sun.attributes.x", "state_attr(x, 'x')",
+                                  "states.sun.sun.attributes.d.t", "state_attr('sun.sun', 'd').t"])
+def test_not_in_and_not_equal_on_an_attribute_read_are_not_guards(guard, read):
+    for text in _shapes(guard.format(r=read), f"{read} | float"):
+        assert _conversions(text) == 1, text
+
+
+@pytest.mark.parametrize("guard", _NOT_STATE)
+def test_not_in_and_not_equal_on_a_state_read_stay_guards(guard):
+    for read in ("states('sun.sun')", "states.sun.sun.state"):
+        for text in _shapes(guard.format(r=read), "states('sun.sun') | float"):
+            assert _conversions(text) == 0, text
+    for text in _shapes(guard.format(r="states(x)"), "states(x) | float"):
+        assert _conversions(text) == 0, text
+
+
+def test_the_else_of_an_in_test_on_an_attribute_is_not_guarded_but_on_a_state_it_is():
+    attr = "{% if state_attr('sun.sun', 'x') in ['unknown', 'unavailable'] %}0{% else %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}"
+    state = "{% if states('sun.sun') in ['unknown', 'unavailable'] %}0{% else %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(attr) == 1
+    assert _conversions(state) == 0
+    attr = "{% if state_attr('sun.sun', 'x') == 'unavailable' %}0{% else %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}"
+    assert _conversions(attr) == 1
+
+
+def test_not_in_on_a_variable_guards_it_when_it_holds_a_state_and_not_an_attribute():
+    for test in ("{v} not in ['unknown', 'unavailable']", "{v} != 'unavailable'"):
+        t = test.format(v="v")
+        for text in _shapes(t, "v | float"):
+            assert _conversions("{% set v = states('sun.sun') %}" + text) == 0, text
+            assert _conversions("{% set v = state_attr('sun.sun', 'x') %}" + text) == 1, text
+            assert _conversions("{% set w = states('sun.sun') %}{% set v = w %}" + text) == 0, text
+            assert _conversions("{% set w = state_attr('sun.sun', 'x') %}{% set v = w %}" + text) == 1, text
+
+
+def test_an_availability_test_with_not_in_on_an_attribute_does_not_guard_it(repo, capsys):
+    _avail(repo, f"{{{{ {SR} not in ['unknown', 'unavailable'] }}}}", state=f"{{{{ {SR} | float }}}}")
+    assert len(found(capsys)) == 1
+
+
+def test_an_availability_test_with_not_in_on_the_state_still_guards_the_state(repo, capsys):
+    _avail(repo, "{{ states('sun.sun') not in ['unknown', 'unavailable'] }}", state="{{ states('sun.sun') | float }}")
+    assert found(capsys) == []
+
+
+@pytest.mark.parametrize("guard", ["f is not none", "f != none", "f != None", "f is not none and true",
+                                   "x and f is not none"])
+def test_is_not_none_on_a_variable_holding_an_attribute_guards_it(guard):
+    f = "{% set f = state_attr('sun.sun', 'x') %}"
+    for text in _shapes(guard, "f | float"):
+        assert _conversions(f + text) == 0, text
+        assert _conversions(f + text.replace("f | float", "float(f)")) == 0, text
+
+
+def test_is_not_none_on_a_variable_is_the_same_as_the_direct_form_and_no_more():
+    f = "{% set f = state_attr('sun.sun', 'x') %}"
+    direct = "{% if state_attr('sun.sun', 'x') is not none %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}"
+    assert _conversions(direct) == 0
+    # the else of `is none`, as for the direct form
+    assert _conversions(f + "{% if f is none %}0{% else %}{{ f | float }}{% endif %}") == 0
+    assert _conversions(f + "{% if f is not none %}{{ f | float }}{% endif %}") == 0
+    # not a guard: a state is never none, a sub-item may be Undefined, `or`, another variable or another attribute
+    assert _conversions("{% set s = states('sun.sun') %}{% if s is not none %}{{ s | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if f is not none %}{{ f['t'] | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if f is not none %}{{ f.t | float }}{% endif %}") == 1
+    assert _conversions("{% set g = state_attr('sun.sun', 'x')['t'] %}{% if g is not none %}{{ g | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if x or f is not none %}{{ f | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if f is none %}{{ f | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if not (f is not none) %}{{ f | float }}{% endif %}") == 1
+    assert _conversions(f + "{% set h = state_attr('sun.sun', 'y') %}{% if h is not none %}{{ f | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if f is not none %}{{ state_attr('sun.sun', 'y') | float }}{% endif %}") == 1
+    assert _conversions(f + "{% if f is not none %}{{ states('sun.sun') | float }}{% endif %}") == 1
+    # a guard on the variable covers the attribute written directly, and the other way round (already so for is_number)
+    assert _conversions(f + "{% if f is not none %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}") == 0
+    assert _conversions(f + "{% if state_attr('sun.sun', 'x') is not none %}{{ f | float }}{% endif %}") == 0
+
+
+@pytest.mark.parametrize("path", ["trigger.to_state", "trigger.from_state", "this"])
+@pytest.mark.parametrize("guard", ["{p}.state not in ['unknown', 'unavailable']", "{p}.state != 'unavailable'",
+                                   "{p}.state != 'unknown'"])
+def test_not_in_on_the_state_of_a_state_object_guards_its_state(path, guard):
+    for text in _shapes(guard.format(p=path), f"{path}.state | float"):
+        assert _conversions(text) == 0, text
+    # near misses: another object, its attributes, an attribute's own not-in
+    other = "trigger.from_state" if path == "trigger.to_state" else "trigger.to_state"
+    for text in _shapes(guard.format(p=other), f"{path}.state | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(guard.format(p=path), f"{path}.attributes.t | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(guard.format(p=f"{path}.attributes.t"), f"{path}.attributes.t | float"):
+        assert _conversions(text) == 1, text
+
+
+def test_a_not_in_test_in_a_trigger_template_entity_s_availability_guards_its_state(repo, capsys):
+    repo("""
+        template:
+          - trigger:
+              - platform: state
+                entity_id: sun.sun
+            sensor:
+              - name: Example
+                availability: "{{ trigger.to_state.state not in ['unknown', 'unavailable'] }}"
+                state: "{{ trigger.to_state.state | float }}"
+    """)
+    assert found(capsys) == []
+
+
+# An id held in a variable and the literal id are the same id, written either way round and spelled `x`, `('x')` or
+# `'x' | lower`. Reassigning the variable between the guard and the read is a known limit, not followed.
+
+@pytest.mark.parametrize("held", ["'sun.sun'", "('sun.sun')", "'sun.sun' | lower", "(\"sun.sun\")", "( 'sun.sun' | lower )"])
+def test_an_id_held_in_a_variable_is_the_literal_id_however_it_is_spelled(held):
+    x = f"{{% set x = {held} %}}"
+    for guard, read in [
+        ("state_attr(x, 'v') is not none", "state_attr('sun.sun', 'v') | float"),
+        ("state_attr('sun.sun', 'v') is not none", "state_attr(x, 'v') | float"),
+        ("is_number(state_attr('sun.sun', 'v'))", "state_attr(x, 'v') | float"),
+        ("state_attr('sun.sun', 'v')['t'] is number", "state_attr(x, 'v')['t'] | float"),
+        ("has_value('sun.sun')", "states(x) | float"),
+        ("has_value(x)", "states('sun.sun') | float"),
+    ]:
+        for text in _shapes(guard, read):
+            assert _conversions(x + text) == 0, (held, text)
+    for guard, read in [  # near misses: another id, another attribute, an attribute is not the state
+        ("state_attr('moon.moon', 'v') is not none", "state_attr(x, 'v') | float"),
+        ("state_attr('sun.sun', 'w') is not none", "state_attr(x, 'v') | float"),
+        ("state_attr('sun.sun', 'v')['t'] is number", "state_attr(x, 'v') | float"),
+        ("state_attr('sun.sun', 'v') is not none", "state_attr(x, 'v')['t'] | float"),
+        ("has_value('moon.moon')", "states(x) | float"),
+        ("has_value('sun.sun')", "state_attr(x, 'v') | float"),
+        ("state_attr(x, 'v') is not none", "state_attr('moon.moon', 'v') | float"),
+    ]:
+        for text in _shapes(guard, read):
+            assert _conversions(x + text) == 1, (held, text)
+
+
+@pytest.mark.parametrize("held", ["'moon.moon' | lower", "('moon.moon')", "'sun.sun' | upper", "'sun.' ~ 'sun'", "y"])
+def test_an_id_held_in_a_variable_that_is_not_the_literal_id_is_not_it(held):
+    x = f"{{% set x = {held} %}}"
+    for guard, read in [("state_attr('sun.sun', 'v') is not none", "state_attr(x, 'v') | float"),
+                        ("state_attr(x, 'v') is not none", "state_attr('sun.sun', 'v') | float"),
+                        ("has_value('sun.sun')", "states(x) | float")]:
+        for text in _shapes(guard, read):
+            assert _conversions(x + text) == 1, (held, text)
+
+
+def test_reassigning_an_id_variable_between_the_guard_and_the_read_is_a_known_limit_and_not_followed():
+    # The guard covers `sun.sun`, then x moves to `moon.moon`: the read of `moon.moon` is hidden (the read's id is the
+    # one x holds when the read runs, not when the guard did). Documented in the README; flow analysis is not built.
+    text = ("{% set x = 'sun.sun' %}{% if state_attr(x, 'v') is not none %}{% set x = 'moon.moon' %}"
+            "{{ state_attr('moon.moon', 'v') | float }}{% endif %}")
+    assert _conversions(text) == 0
+    # and the safe read after a reassignment is still reported
+    text = ("{% set x = 'sun.sun' %}{% if state_attr(x, 'v') is not none %}{% set x = 'moon.moon' %}"
+            "{{ state_attr('sun.sun', 'v') | float }}{% endif %}")
+    assert _conversions(text) == 1
+
+
+# --- 0.8.4 fix round: a key named `state`, `none` in the list, `states.` attribute paths, .get chains ---------------
+# Each claim is rendered in tests/test_t102_render.py.
+
+@pytest.mark.parametrize("guard", ["{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']", "is_number({r})",
+                                   "{r} | is_number"])
+@pytest.mark.parametrize("read", ["f.state", "f['state']", "this.attributes.state", "trigger.to_state.attributes.state",
+                                  "trigger.from_state.attributes.state"])
+def test_a_key_named_state_is_a_sub_item_not_a_state_object_s_state(guard, read):
+    # `.state` is a state object's own and always there; after `.attributes`, or on a variable, it is a key.
+    for text in _shapes(guard.format(r=read), f"{read} | float"):
+        assert _conversions(F + text) == 1, text
+
+
+@pytest.mark.parametrize("path", ["trigger.to_state", "trigger.from_state", "this", "trigger.event.data.new_state"])
+@pytest.mark.parametrize("guard", ["{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']", "is_number({r})",
+                                   "{r} | is_number", "{r} is number"])
+def test_the_state_of_a_state_object_is_a_guard_subject(path, guard):
+    for text in _shapes(guard.format(r=f"{path}.state"), f"{path}.state | float"):
+        assert _conversions(text) == 0, text
+
+
+_NONE_LISTS = ["['unknown', 'unavailable', none]", "['unknown', 'unavailable', None]", "[none, 'unknown', 'unavailable']"]
+
+
+@pytest.mark.parametrize("items", _NONE_LISTS)
+def test_a_list_with_none_guards_a_state_attr_read_as_is_not_none_does(items):
+    a = "state_attr('sun.sun', 'x')"
+    for text in _shapes(f"{a} not in {items}", f"{a} | float"):
+        assert _conversions(text) == 0, text
+    for text in _shapes(f"state_attr(x, 'x') not in {items}", "state_attr(x, 'x') | float"):
+        assert _conversions(text) == 0, text
+    assert _conversions(f"{{% if {a} in {items} %}}0{{% else %}}{{{{ {a} | float }}}}{{% endif %}}") == 0
+    for text in _shapes(f"v not in {items}", "v | float"):
+        assert _conversions(f"{{% set v = {a} %}}" + text) == 0, text
+        assert _conversions("{% set v = states('sun.sun') %}" + text) == 0, text
+
+
+@pytest.mark.parametrize("items", _NONE_LISTS)
+def test_a_list_with_none_does_not_guard_what_is_undefined_when_missing(items):
+    for read in ("states.sun.sun.attributes.x", "states.sun.sun.attributes.d.t", "state_attr('sun.sun', 'd').t"):
+        if "state_attr" in read:
+            continue  # not a subject the not-in test reads
+        for text in _shapes(f"{read} not in {items}", f"{read} | float"):
+            assert _conversions(text) == 1, text
+    for text in _shapes(f"f['t'] not in {items}", "f['t'] | float"):
+        assert _conversions(F + text) == 1, text
+    for text in _shapes(f"f.t not in {items}", "f.t | float"):
+        assert _conversions(F + text) == 1, text
+    for text in _shapes(f"v not in {items}", "v | float"):
+        assert _conversions("{% set v = states.sun.sun.attributes.x %}" + text) == 1, text
+        assert _conversions(F + "{% set v = f['t'] %}" + text) == 1, text
+
+
+def test_a_string_none_in_the_list_is_not_none():
+    a = "state_attr('sun.sun', 'x')"
+    for text in _shapes(f"{a} not in ['unknown', 'unavailable', 'none']", f"{a} | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(f"{a} not in ['unknown', 'unavailable', NONE]", f"{a} | float"):  # an undefined name
+        assert _conversions(text) == 1, text
+
+
+def test_a_list_with_none_in_a_template_entity_s_availability_guards_the_attribute(repo, capsys):
+    _avail(repo, f"{{{{ {SR} not in ['unknown', 'unavailable', none] }}}}", state=f"{{{{ {SR} | float }}}}")
+    assert found(capsys) == []
+
+
+def test_availability_with_none_in_the_list_does_not_guard_a_states_attribute_path(repo, capsys):
+    path = "states.sun.sun.attributes.next_rising"
+    _avail(repo, f"{{{{ {path} not in ['unknown', 'unavailable', none] }}}}", state=f"{{{{ {path} | float }}}}")
+    assert len(found(capsys)) == 1
+
+
+@pytest.mark.parametrize("guard", ["{v} is not none", "{v} != none", "{v} not in ['unknown', 'unavailable', none]"])
+def test_a_variable_set_from_a_states_attribute_path_is_not_guarded_by_is_not_none(guard):
+    # `states.x.y.attributes.a` is undefined when missing: not none, and not in the list
+    for text in _shapes(guard.format(v="f"), "f | float"):
+        assert _conversions("{% set f = states.sun.sun.attributes.a %}" + text) == 1, text
+        assert _conversions("{% set f = state_attr('sun.sun', 'a') %}" + text) == 0, text
+
+
+@pytest.mark.parametrize("path", ["states.sun.sun.attributes.z", "states.sun.sun.attributes.d.t"])
+@pytest.mark.parametrize("guard", ["{r} is not none", "{r} != none", "{r} != None", "is_number({r})", "{r} | is_number"])
+def test_an_attribute_path_through_states_is_not_guarded_by_none_or_is_number(path, guard):
+    # #20: it is undefined, not none, when missing; `is number` is false for it
+    for text in _shapes(guard.format(r=path), f"{path} | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(f"{path} is number", f"{path} | float"):
+        assert _conversions(text) == 0, text
+
+
+def test_availability_is_not_none_on_a_states_attribute_path_is_not_a_guard(repo, capsys):
+    path = "states.sun.sun.attributes.next_rising"
+    _avail(repo, f"{{{{ {path} is not none }}}}", state=f"{{{{ {path} | float }}}}")
+    assert len(found(capsys)) == 1
+    _avail(repo, f"{{{{ {SR} is not none }}}}", state=f"{{{{ {SR} | float }}}}")
+    assert found(capsys) == []
+
+
+@pytest.mark.parametrize("guard", ["is_number(f['t'].get('u'))", "is_number(f.t.get('u'))", "is_number(f['t'].u)",
+                                   "is_number(d.get('t').get('u'))"])
+def test_get_after_a_sub_item_is_not_safe_for_a_missing_key(guard):
+    # `f['t']` is undefined when t is missing, and calling `.get` on it raises; `d.get('t')` is none, and `.get` on it raises.
+    read = "f['t'] | float" if "d.get" not in guard else "d.get('t').get('u') | float"
+    for text in _shapes(guard, read.replace("f['t']", "f['t'].get('u')")):
+        assert _conversions(F + "{% set d = f %}" + text) == 1, text
+
+
+@pytest.mark.parametrize("guard", ["is_number(f.get('t'))", "is_number(state_attr('sun.sun', 'd').get('t'))",
+                                   "is_number(this.attributes.get('t'))", "is_number(trigger.to_state.attributes.get('t'))"])
+def test_get_on_a_base_that_exists_stays_a_guard(guard):
+    read = guard[len("is_number("):-1]
+    for text in _shapes(guard, f"{read} | float"):
+        assert _conversions(F + text) == 0, text
+
+
+def test_a_value_variable_reassigned_inside_the_guarded_branch_is_a_known_limit_and_not_followed():
+    # Like `is_number(a)` before: the guard is on the variable, not on the value it holds when the read runs.
+    text = ("{% set a = state_attr('sun.sun', 'x') %}{% if a is not none %}{% set a = state_attr('sun.sun', 'y') %}"
+            "{{ a | float }}{% endif %}")
+    assert _conversions(text) == 0
+
+
+# --- 0.8.4 fix round 2: filtered variables, `*_state` names that are not state objects, states.x.y.state -------------
+
+_FILTERED = ["state_attr('sun.sun', 'x') | replace(',', '.')", "state_attr('sun.sun', 'x') | string",
+             "state_attr('sun.sun', 'x') | trim", "state_attr('sun.sun', 'x') ~ ''", "(state_attr('sun.sun', 'x') | string)"]
+
+
+@pytest.mark.parametrize("origin", _FILTERED)
+@pytest.mark.parametrize("guard", ["a is not none", "a != none", "a not in ['unknown', 'unavailable', none]"])
+def test_a_variable_set_from_a_filtered_attribute_is_not_guarded_by_none(origin, guard):
+    # a missing attribute is none; through a filter it is the string 'None', which passes the test and raises in float
+    for text in _shapes(guard, "a | float"):
+        assert _conversions(f"{{% set a = {origin} %}}" + text) == 1, text
+        assert _conversions("{% set a = state_attr('sun.sun', 'x') %}" + text) == 0, text  # the bare form
+        assert _conversions("{% set a = (state_attr('sun.sun', 'x')) %}" + text) == 0, text
+        assert _conversions("{% set b = state_attr('sun.sun', 'x') %}{% set a = b %}" + text) == 0, text
+
+
+@pytest.mark.parametrize("name", ["battery_state", "my_state", "last_state", "old_state"])
+@pytest.mark.parametrize("guard", ["{r} not in ['unknown', 'unavailable']", "{r} != 'unavailable'", "is_number({r})",
+                                   "{r} | is_number"])
+def test_a_variable_named_something_state_is_not_a_state_object(name, guard):
+    f = f"{{% set {name} = state_attr('sun.sun', 'd') %}}"
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(f + text) == 1, text
+    g = "{% set f = state_attr('sun.sun', 'd') %}"
+    for text in _shapes(guard.format(r=f"f.{name}.state"), f"f.{name}.state | float"):
+        assert _conversions(g + text) == 1, text
+
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} is number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+def test_the_state_of_a_states_object_is_a_guard_subject(guard):
+    # T102 assumes the entity exists (R301 checks it), so `states.x.y.state` is always there
+    r = "states.sun.sun.state"
+    for text in _shapes(guard.format(r=r), f"{r} | float"):
+        assert _conversions(text) == 0, text
+    s = "{% set s = states.sun.sun.state %}"
+    for text in _shapes(guard.format(r="s"), "s | float"):
+        assert _conversions(s + text) == 0, text
+    # near misses: another entity, an attribute of the same entity
+    for text in _shapes(guard.format(r="states.moon.moon.state"), f"{r} | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(guard.format(r=r), "states.sun.sun.attributes.a | float"):
+        assert _conversions(text) == 1, text
+
+
+# --- 0.8.4 fix round 3: `<name>.state` is a state object's state unless the variable holds an attribute -------------
+
+_STATE_NAME_GUARDS = ["is_number({r})", "{r} | is_number", "{r} is number", "{r} != 'unavailable'",
+                      "{r} not in ['unknown', 'unavailable']"]
+
+
+@pytest.mark.parametrize("name", ["new_state", "entity_state", "my_state"])
+@pytest.mark.parametrize("guard", _STATE_NAME_GUARDS)
+@pytest.mark.parametrize("origin", ["", "{% set NAME = states.sun.sun %}", "{% set NAME = trigger.to_state %}",
+                                    "{% set NAME = this %}", "{% set other = states.sun.sun %}{% set NAME = other %}"])
+def test_the_state_of_a_macro_parameter_or_a_variable_holding_a_state_object_is_a_guard_subject(name, guard, origin):
+    # a macro parameter has no set (its origin is unseen), and `states.x.y` or `trigger.to_state` is a state object
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 0, text
+    # near misses: the guard is on another variable, or on a key
+    for text in _shapes(guard.format(r="other_state.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 1, text
+    for text in _shapes(guard.format(r=f"{name}.attributes.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 1, text
+
+
+@pytest.mark.parametrize("name", ["new_state", "battery_state"])
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", ["{% set NAME = state_attr('sun.sun', 'd') %}",
+                                    "{% set NAME = states.sun.sun.attributes.d %}",
+                                    "{% set other = state_attr('sun.sun', 'd') %}{% set NAME = other %}"])
+def test_the_state_of_a_variable_holding_an_attribute_is_a_key_that_may_be_missing(name, guard, origin):
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 1, text
+    # twin: a guard that is safe for a missing key
+    for text in _shapes(f"{name}.state is number", f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 0, text
+
+
+# --- 0.8.4 fix round 4: only a macro parameter or a real state object has a `.state` ------------------------------
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", [
+    "states.sun.sun.attributes", "this.attributes", "trigger.to_state.attributes",
+    "state_attr('sun.sun', 'd') | default({})", "state_attr('sun.sun', 'd') or {}", "{'a': 1}", "states('sun.sun')",
+    "state_attr('sun.sun', 'd') | replace('a', 'b')", "x.attributes",
+])
+def test_a_variable_named_something_state_set_from_anything_but_a_state_object_has_a_key_state(guard, origin):
+    # each origin is a mapping or a plain value: `.state` of it is a key, and may be missing
+    for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):
+        assert _conversions(f"{{% set g_state = {origin} %}}" + text) == 1, (origin, text)
+    for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):  # chained through a variable
+        assert _conversions(f"{{% set o = {origin} %}}{{% set g_state = o %}}" + text) == 1, (origin, text)
+
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", ["states.sun.sun", "trigger.to_state", "trigger.from_state", "this",
+                                    "trigger.event.data.new_state", "(states.sun.sun)"])
+def test_a_variable_named_something_state_set_from_a_state_object_has_a_state(guard, origin):
+    for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):
+        assert _conversions(f"{{% set g_state = {origin} %}}" + text) == 0, (origin, text)
+        assert _conversions(f"{{% set o = {origin} %}}{{% set g_state = o %}}" + text) == 0, (origin, text)
+
+
+# --- 0.8.4 fix round 5: one element of expand(), and an inline if of state objects -------------------------------
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", [
+    "expand('sun.sun') | first", "expand('sun.sun') | last", "expand('sun.sun', 'sun.moon')[0]", "(expand('sun.sun') | first)",
+    "states.sun.sun if c else states.sun.moon", "(states.sun.sun if c else this)",
+    "states.sun.sun if c else (states.sun.moon if d else this)", "expand(states.sun.sun) | first",
+])
+def test_one_element_of_expand_and_an_inline_if_of_state_objects_have_a_state(guard, origin):
+    for text in _shapes(guard.format(r="n_state.state"), "n_state.state | float"):
+        assert _conversions(f"{{% set n_state = {origin} %}}" + text) == 0, (origin, text)
+
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", [
+    "expand('sun.sun') | map(attribute='attributes') | first", "expand('sun.sun') | list", "expand('sun.sun')",
+    "expand('sun.sun') | first | string", "states.sun.sun if c else states.sun.moon.attributes",
+    "state_attr('sun.sun', 'd') if c else states.sun.moon", "states.sun.sun if c", "states.sun.sun if c else {}",
+])
+def test_anything_else_taken_out_of_expand_or_an_inline_if_is_not_proved_a_state_object(guard, origin):
+    for text in _shapes(guard.format(r="n_state.state"), "n_state.state | float"):
+        assert _conversions(f"{{% set n_state = {origin} %}}" + text) == 1, (origin, text)
