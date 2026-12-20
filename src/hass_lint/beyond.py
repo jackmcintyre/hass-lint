@@ -633,8 +633,9 @@ _GET_LAST = re.compile(r"\.\s*get\s*\([^()]*\)\s*$")
 # `trigger.event.data.new_state.state`, `states.x.y.state`. Never after `.attributes` (that is a key of the
 # attributes). A bare variable's `.state` (`new_state.state`) is decided where its origin is known, see
 # `_deferred_state`. T102 assumes the entity exists (R301 checks it), so `states.x.y.state` is always there.
-_STATE_OBJECT_STATE = re.compile(
-    r"(?:trigger\.(?:to_state|from_state)|trigger\.event\.data\.(?:new|old)_state|this|states\.\w+\.\w+)\.state")
+_STATE_OBJECT = re.compile(
+    r"trigger\.(?:to_state|from_state)|trigger\.event\.data\.(?:new|old)_state|this|states\.\w+\.\w+")
+_STATE_OBJECT_STATE = re.compile("(?:" + _STATE_OBJECT.pattern + r")\.state")
 # What `.get('t')` may be called on without raising: a variable, `state_attr(...)` or an `.attributes` mapping.
 _GET_BASE = re.compile(r"[A-Za-z_]\w*|state_attr\s*\([^()]*\)|(?:\w+\.)*attributes")
 
@@ -765,7 +766,10 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
                 out.add("n:" + g[3:])
         elif g.startswith("ds:"):
             origin = _classify(g[3:], sets, at)[3]
-            if not (origin and _attr_value(origin[-1])):  # set from an attribute: the key `state` may be missing
+            # Only a macro parameter (no origin) or a variable that ends in a real state object has a `.state`; any
+            # other origin (an attribute, `.attributes`, a filtered or defaulted value) is a mapping with maybe no key.
+            if not origin or (_STATE_OBJECT.fullmatch(_unwrap(origin[-1].strip()))
+                              and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1])):
                 out.add(f"nx:{g[3:]}:.state")
         elif g.startswith("in:"):
             held = _classify(g[3:], sets, at)[3]

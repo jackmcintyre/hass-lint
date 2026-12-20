@@ -1227,3 +1227,29 @@ def test_the_state_of_a_variable_holding_an_attribute_is_a_key_that_may_be_missi
     # twin: a guard that is safe for a missing key
     for text in _shapes(f"{name}.state is number", f"{name}.state | float"):
         assert _conversions(origin.replace("NAME", name) + text) == 0, text
+
+
+# --- 0.8.4 fix round 4: only a macro parameter or a real state object has a `.state` ------------------------------
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", [
+    "states.sun.sun.attributes", "this.attributes", "trigger.to_state.attributes",
+    "state_attr('sun.sun', 'd') | default({})", "state_attr('sun.sun', 'd') or {}", "{'a': 1}", "states('sun.sun')",
+    "state_attr('sun.sun', 'd') | replace('a', 'b')", "x.attributes",
+])
+def test_a_variable_named_something_state_set_from_anything_but_a_state_object_has_a_key_state(guard, origin):
+    # each origin is a mapping or a plain value: `.state` of it is a key, and may be missing
+    for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):
+        assert _conversions(f"{{% set g_state = {origin} %}}" + text) == 1, (origin, text)
+    for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):  # chained through a variable
+        assert _conversions(f"{{% set o = {origin} %}}{{% set g_state = o %}}" + text) == 1, (origin, text)
+
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", ["states.sun.sun", "trigger.to_state", "trigger.from_state", "this",
+                                    "trigger.event.data.new_state", "(states.sun.sun)"])
+def test_a_variable_named_something_state_set_from_a_state_object_has_a_state(guard, origin):
+    for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):
+        assert _conversions(f"{{% set g_state = {origin} %}}" + text) == 0, (origin, text)
+        assert _conversions(f"{{% set o = {origin} %}}{{% set g_state = o %}}" + text) == 0, (origin, text)

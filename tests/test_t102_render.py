@@ -422,3 +422,16 @@ def test_the_state_of_a_variable_holding_an_attribute_may_be_a_missing_key():
                     + " %}{{ battery_state.state | float }}{% endif %}")
         assert _flagged(template)
         assert "no key" in raises_in(template)
+
+
+def test_the_state_of_a_mapping_held_in_a_variable_named_state_may_be_a_missing_key():
+    """`states.sun.sun.attributes` and `state_attr(...) | default({})` are mappings: their `state` is a key (0.8.4 fix round 4)."""
+    for origin in ("states.sun.sun.attributes", "state_attr('sun.sun', 'd') | default({})"):
+        for guard in ("g_state.state != 'unavailable'", "g_state.state not in ['unknown', 'unavailable']",
+                      "is_number(g_state.state)"):
+            template = "{% set g_state = " + origin + " %}{% if " + guard + " %}{{ g_state.state | float }}{% endif %}"
+            assert _flagged(template), template
+            assert raises_in(template), template
+    for origin in ("states.sun.sun",):
+        template = "{% set g_state = " + origin + " %}{% if is_number(g_state.state) %}{{ g_state.state | float }}{% endif %}"
+        assert not _flagged(template)

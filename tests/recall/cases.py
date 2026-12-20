@@ -1106,6 +1106,20 @@ CASES += [
 ]
 
 
+# --- T102: fix round 4 on 0.8.4 ----------------------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "not in on a *_state variable set from an attributes mapping is a key, not a guard",
+         macro("{% set g_state = states.sensor.recall_power.attributes %}{% if g_state.state" + NI + " %}{{ g_state.state | float }}{% endif %}"),
+         macro("{% set g_state = states.sensor.recall_power %}{% if g_state.state" + NI + " %}{{ g_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "!= unavailable on a *_state variable set from a defaulted attribute is not a guard",
+         macro("{% set g_state = " + AD + " | default({}) %}{% if g_state.state != 'unavailable' %}{{ g_state.state | float }}{% endif %}"),
+         macro("{% set g_state = this %}{% if g_state.state != 'unavailable' %}{{ g_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number on a *_state variable set from this.attributes is not a guard",
+         macro("{% set g_state = this.attributes %}{% if is_number(g_state.state) %}{{ g_state.state | float }}{% endif %}"),
+         macro("{% set g_state = trigger.to_state %}{% if is_number(g_state.state) %}{{ g_state.state | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
