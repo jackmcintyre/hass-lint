@@ -631,8 +631,8 @@ _TRUE_AFTER = re.compile(r"\s*(?:==\s*(?:true|True)\b|is\s+(?:sameas\s+)?true\b|
 _GET_LAST = re.compile(r"\.\s*get\s*\([^()]*\)\s*$")
 # What a state object's own `.state` is: `trigger.to_state.state`, `trigger.from_state.state`, `this.state`,
 # `trigger.event.data.new_state.state`, `states.x.y.state`. Never after `.attributes` (that is a key of the
-# attributes), and never on a set variable, whatever it is called (`battery_state`, `f.old_state`). T102 assumes
-# the entity exists (R301 checks it), so `states.x.y.state` is always there.
+# attributes). A bare variable's `.state` (`new_state.state`) is decided where its origin is known, see
+# `_deferred_state`. T102 assumes the entity exists (R301 checks it), so `states.x.y.state` is always there.
 _STATE_OBJECT_STATE = re.compile(
     r"(?:trigger\.(?:to_state|from_state)|trigger\.event\.data\.(?:new|old)_state|this|states\.\w+\.\w+)\.state")
 # What `.get('t')` may be called on without raising: a variable, `state_attr(...)` or an `.attributes` mapping.
@@ -645,6 +645,19 @@ def _own_state(key: str) -> bool:
     return bool(_STATE_OBJECT_STATE.fullmatch(name + tail))
 
 
+def _deferred_state(key: str) -> bool:
+    """Whether the `nx:` key is `<variable>.state`, a bare name whose `.state` is a state object's or a key,
+    depending on what the variable holds: a macro parameter or one set from `states.x.y` or `trigger.to_state` is a
+    state object, one set from an attribute (`battery_state = state_attr(...)`) is a dict with maybe no key `state`.
+    `_name_guards` decides, as `ds:<name>`."""
+    _, name, tail = key.split(":", 2)
+    return tail == ".state" and _NAME.fullmatch(name) is not None and not _own_state(key)
+
+
+def _defer(keys: set[str]) -> set[str]:
+    return {"ds:" + k.split(":", 2)[1] if k.startswith("nx:") and _deferred_state(k) else k for k in keys}
+
+
 def _raises_when_missing(subject: str, keys: set[str]) -> bool:
     """Whether `subject` is a sub-item read that is Undefined when its key is missing: a variable's or an
     attribute's `['t']`, `.t`, or the path of a state object (`trigger.to_state.attributes.t`). HA's `is_number`
@@ -655,7 +668,7 @@ def _raises_when_missing(subject: str, keys: set[str]) -> bool:
     last = _GET_LAST.search(subject)
     if last and _GET_BASE.fullmatch(subject[: last.start()].strip()):
         return False
-    return any(k.startswith("x:") or (k.startswith("nx:") and not _own_state(k)) for k in keys)
+    return any(k.startswith("x:") or (k.startswith("nx:") and not _own_state(k) and not _deferred_state(k)) for k in keys)
 
 
 def _is_number_guard(subject: str) -> set[str]:
@@ -665,7 +678,7 @@ def _is_number_guard(subject: str) -> set[str]:
     keys = _keys(subject)
     if _NAME.fullmatch(subject):
         return (keys - {"n:" + subject}) | {"in:" + subject}
-    return set() if _raises_when_missing(subject, keys) else keys
+    return set() if _raises_when_missing(subject, keys) else _defer(keys)
 
 
 def _state_keys(subject: str, none: bool = False) -> set[str]:
@@ -677,6 +690,7 @@ def _state_keys(subject: str, none: bool = False) -> set[str]:
     are Undefined when missing."""
     keys = _keys(subject)
     out = {k for k in keys if k.startswith("e:") or (k.startswith("nx:") and _own_state(k))}
+    out |= _defer({k for k in keys if k.startswith("nx:") and _deferred_state(k)})
     subject = subject.strip()
     if none and subject.startswith("state_attr"):
         out |= {k for k in keys if k.startswith("a:")}
@@ -749,6 +763,10 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
             origin = _classify(g[3:], sets, at)[3]
             if origin and _bare_state_attr(origin[-1]) and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1]):
                 out.add("n:" + g[3:])
+        elif g.startswith("ds:"):
+            origin = _classify(g[3:], sets, at)[3]
+            if not (origin and _attr_value(origin[-1])):  # set from an attribute: the key `state` may be missing
+                out.add(f"nx:{g[3:]}:.state")
         elif g.startswith("in:"):
             held = _classify(g[3:], sets, at)[3]
             if not any(_raises_when_missing(raw, _keys(raw)) for raw in held):

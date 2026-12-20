@@ -394,3 +394,31 @@ def test_the_state_of_a_states_object_never_raises_for_an_entity_that_exists():
         template = "{% if " + guard + " %}{{ states.sun.sun.state | float }}{% endif %}"
         with pytest.raises((TemplateError, ValueError)):
             render(template, {})  # a missing entity: all three raise alike
+
+
+def test_the_state_of_a_macro_parameter_or_a_variable_holding_a_state_object_never_raises():
+    """`new_state.state` of a state object is always there (R301 checks the entity exists), so is_number and the
+    `!=` / `not in` tests on it are safe for every state value (0.8.4 fix round 3)."""
+    for guard in ("is_number(new_state.state)", "new_state.state | is_number", "new_state.state != 'unavailable'",
+                  "new_state.state not in ['unknown', 'unavailable']"):
+        template = "{% if " + guard + " %}{{ new_state.state | float }}{% endif %}"
+        assert not _flagged(template)
+        for state in ("5", "unavailable", "unknown"):
+            if "!=" in guard and state == "unknown":
+                continue  # `!= 'unavailable'` alone passes 'unknown': a known limit of that guard, not of this change
+            render(template, {}, new_state=StateObject(state, {}))
+    held = "{% set new_state = states.sun.sun %}"
+    template = held + "{% if is_number(new_state.state) %}{{ new_state.state | float }}{% endif %}"
+    assert not _flagged(template)
+    for name, entities in SCENARIOS.items():
+        if name != "no entity":
+            render(template, entities)
+
+
+def test_the_state_of_a_variable_holding_an_attribute_may_be_a_missing_key():
+    for guard in ("is_number(battery_state.state)", "battery_state.state != 'unavailable'",
+                  "battery_state.state not in ['unknown', 'unavailable']"):
+        template = ("{% set battery_state = state_attr('sun.sun', 'd') %}{% if " + guard
+                    + " %}{{ battery_state.state | float }}{% endif %}")
+        assert _flagged(template)
+        assert "no key" in raises_in(template)

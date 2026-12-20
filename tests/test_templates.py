@@ -1192,3 +1192,38 @@ def test_the_state_of_a_states_object_is_a_guard_subject(guard):
         assert _conversions(text) == 1, text
     for text in _shapes(guard.format(r=r), "states.sun.sun.attributes.a | float"):
         assert _conversions(text) == 1, text
+
+
+# --- 0.8.4 fix round 3: `<name>.state` is a state object's state unless the variable holds an attribute -------------
+
+_STATE_NAME_GUARDS = ["is_number({r})", "{r} | is_number", "{r} is number", "{r} != 'unavailable'",
+                      "{r} not in ['unknown', 'unavailable']"]
+
+
+@pytest.mark.parametrize("name", ["new_state", "entity_state", "my_state"])
+@pytest.mark.parametrize("guard", _STATE_NAME_GUARDS)
+@pytest.mark.parametrize("origin", ["", "{% set NAME = states.sun.sun %}", "{% set NAME = trigger.to_state %}",
+                                    "{% set NAME = this %}", "{% set other = states.sun.sun %}{% set NAME = other %}"])
+def test_the_state_of_a_macro_parameter_or_a_variable_holding_a_state_object_is_a_guard_subject(name, guard, origin):
+    # a macro parameter has no set (its origin is unseen), and `states.x.y` or `trigger.to_state` is a state object
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 0, text
+    # near misses: the guard is on another variable, or on a key
+    for text in _shapes(guard.format(r="other_state.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 1, text
+    for text in _shapes(guard.format(r=f"{name}.attributes.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 1, text
+
+
+@pytest.mark.parametrize("name", ["new_state", "battery_state"])
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", ["{% set NAME = state_attr('sun.sun', 'd') %}",
+                                    "{% set NAME = states.sun.sun.attributes.d %}",
+                                    "{% set other = state_attr('sun.sun', 'd') %}{% set NAME = other %}"])
+def test_the_state_of_a_variable_holding_an_attribute_is_a_key_that_may_be_missing(name, guard, origin):
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 1, text
+    # twin: a guard that is safe for a missing key
+    for text in _shapes(f"{name}.state is number", f"{name}.state | float"):
+        assert _conversions(origin.replace("NAME", name) + text) == 0, text
