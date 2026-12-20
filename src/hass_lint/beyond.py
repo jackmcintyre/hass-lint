@@ -361,7 +361,9 @@ _NOT_IN = re.compile(_SUBJECT_ONLY + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT_ONLY + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 # `state_attr(x, 'a') is not none` and `!= none`: an attribute is None when it is missing, so this guards it. A
 # state is never None (`states(x)` is 'unknown'), so `states(x) is not none` is always true and guards nothing.
-_ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
+# Only `state_attr(...)`: a missing attribute is none there. Through `states.x.y.attributes.z` it is undefined, which
+# `is not none` passes (#20), so that path is not matched and guards nothing.
+_ATTR = r"state_attr\s*\([^()]*\)"
 # Case matters: Jinja's only test is `none` (`is not None` raises "No test named 'None'"), `None` is a literal
 # (`!= None` works), and `NONE` is an undefined name, so `!= NONE` is always true.
 _NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r"|[A-Za-z_]\w*)\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
@@ -627,17 +629,30 @@ _TRUE_AFTER = re.compile(r"\s*(?:==\s*(?:true|True)\b|is\s+(?:sameas\s+)?true\b|
 
 
 _GET_LAST = re.compile(r"\.\s*get\s*\([^()]*\)\s*$")
+# What a state object's own `.state` is: `trigger.to_state.state`, `trigger.from_state.state`, `this.state`,
+# `...new_state.state`. Never after `.attributes` (that is a key of the attributes), nor on a set variable.
+_STATE_OBJECT_STATE = re.compile(r"(?:\w+\.)*(?:\w*_state|this)\.state")
+# What `.get('t')` may be called on without raising: a variable, `state_attr(...)` or an `.attributes` mapping.
+_GET_BASE = re.compile(r"[A-Za-z_]\w*|state_attr\s*\([^()]*\)|(?:\w+\.)*attributes")
+
+
+def _own_state(key: str) -> bool:
+    """Whether the `nx:` key `nx:<name>:<tail>` is the `.state` of a state object."""
+    _, name, tail = key.split(":", 2)
+    return bool(_STATE_OBJECT_STATE.fullmatch(name + tail))
 
 
 def _raises_when_missing(subject: str, keys: set[str]) -> bool:
     """Whether `subject` is a sub-item read that is Undefined when its key is missing: a variable's or an
     attribute's `['t']`, `.t`, or the path of a state object (`trigger.to_state.attributes.t`). HA's `is_number`
     is `float(value)`, which raises on Undefined, so `is_number(f['t'])` raises where `f['t'] is number` does not.
-    `.get('t')` is none for a missing key, and a state object's `.state` is always there."""
+    `.get('t')` is none for a missing key, but only on a base that exists (`f.get('t')`, not `f['t'].get('u')`),
+    and a state object's own `.state` is always there (a key named `state` of a dict is not)."""
     subject = _unwrap(subject.strip())
-    if _GET_LAST.search(subject):
+    last = _GET_LAST.search(subject)
+    if last and _GET_BASE.fullmatch(subject[: last.start()].strip()):
         return False
-    return any(k.startswith("x:") or (k.startswith("nx:") and not k.endswith(".state")) for k in keys)
+    return any(k.startswith("x:") or (k.startswith("nx:") and not _own_state(k)) for k in keys)
 
 
 def _is_number_guard(subject: str) -> set[str]:
@@ -650,14 +665,20 @@ def _is_number_guard(subject: str) -> set[str]:
     return set() if _raises_when_missing(subject, keys) else keys
 
 
-def _state_keys(subject: str) -> set[str]:
+def _state_keys(subject: str, none: bool = False) -> set[str]:
     """What `X not in ['unknown', 'unavailable']` and `X != 'unavailable'` guard, from `_keys` of X. They guard
     X as a state: a missing attribute is none, a missing key is Undefined, and neither is in the list, so the test
-    passes and `float` raises. A bare name `f` may hold an attribute, so it is `ns:f` (see `_name_guards`)."""
+    passes and `float` raises. A bare name `f` may hold an attribute, so it is `ns:f` (see `_name_guards`).
+    A list with `none` in it (`none`: a missing attribute is none, so it is in the list) guards a `state_attr(...)`
+    read as `is not none` does, and a variable holding one; not a key or a `states.x.y.attributes.z` path, which
+    are Undefined when missing."""
     keys = _keys(subject)
-    out = {k for k in keys if k.startswith("e:") or (k.startswith("nx:") and k.endswith(".state"))}
-    if _NAME.fullmatch(subject.strip()):
-        return out | {"ns:" + subject.strip()}
+    out = {k for k in keys if k.startswith("e:") or (k.startswith("nx:") and _own_state(k))}
+    subject = subject.strip()
+    if none and subject.startswith("state_attr"):
+        out |= {k for k in keys if k.startswith("a:")}
+    if _NAME.fullmatch(subject):
+        return out | {"ns:" + subject} | ({"nn:" + subject} if none else set())
     return out | {k for k in keys if k.startswith("n:")}
 
 
@@ -686,7 +707,7 @@ def _guard_subjects(raw: str) -> set[str]:
             out |= _is_number_guard(m.group(3)) if m.group(4).lower() == "is_number" else _keys(m.group(3))
     m = _NOT_IN.match(raw)
     if m and whole(m.end()) and re.search(r"unavailable|unknown", m.group(2)):
-        out |= _state_keys(m.group(1))
+        out |= _state_keys(m.group(1), bool(re.search(r"\b(?:none|None)\b", _mask_strings(m.group(2)))))
     m = _NOT_EQ.match(raw)
     if m and whole(m.end()):
         out |= _state_keys(m.group(1))
@@ -712,7 +733,9 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
         if g.startswith("ns:") and not derived:
             out.add("n:" + g[3:])
         elif g.startswith("nn:") and attribute:
-            out.add("n:" + g[3:])
+            origin = _classify(g[3:], sets, at)[3]  # `states.x.y.attributes.z` is undefined, not none, when missing
+            if origin and re.match(r"\s*\(*\s*state_attr\s*\(", origin[-1]):
+                out.add("n:" + g[3:])
         elif g.startswith("in:"):
             held = _classify(g[3:], sets, at)[3]
             if not any(_raises_when_missing(raw, _keys(raw)) for raw in held):

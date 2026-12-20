@@ -1028,6 +1028,46 @@ CASES += [
 ]
 
 
+# --- T102: fix round on 0.8.4 -----------------------------------------------------------------------
+SDP = "states.sensor.recall_power.attributes.z"
+CASES += [
+    Case("T102", "macro", "a key named state of a variable is a key, not a state object's state",
+         macro(FD + "{% if f.state != 'unavailable' %}{{ f.state | float }}{% endif %}"),
+         macro(FD + "{% if f.state is number %}{{ f.state | float }}{% endif %}")),
+    Case("T102", "macro", "a key named state after attributes is a key, not the state",
+         macro("{% if this.attributes.state" + NI + " %}{{ this.attributes.state | float }}{% endif %}"),
+         macro("{% if this.state" + NI + " %}{{ this.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a key named state raises for a missing key",
+         macro(FD + "{% if is_number(f['state']) %}{{ f['state'] | float }}{% endif %}"),
+         macro("{% if is_number(trigger.to_state.state) %}{{ trigger.to_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "a string 'none' in the not-in list is not none",
+         macro("{% if " + AX + " not in ['unknown', 'unavailable', 'none'] %}{{ " + AX + " | float }}{% endif %}"),
+         macro("{% if " + AX + " not in ['unknown', 'unavailable', none] %}{{ " + AX + " | float }}{% endif %}")),
+    Case("T102", "macro", "none in the not-in list does not guard a sub-item key",
+         macro(FD + "{% if f['t'] not in ['unknown', 'unavailable', none] %}{{ f['t'] | float }}{% endif %}"),
+         macro(FD + "{% if f['t'] is number %}{{ f['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "none in the not-in list does not guard a states. attribute path",
+         macro("{% if " + SDP + " not in ['unknown', 'unavailable', none] %}{{ " + SDP + " | float }}{% endif %}"),
+         macro("{% if state_attr('sensor.recall_power', 'z') not in ['unknown', 'unavailable', none] %}"
+               "{{ state_attr('sensor.recall_power', 'z') | float }}{% endif %}")),
+    Case("T102", "template", "availability none in the not-in list guards state_attr, not a states. path",
+         avail_entity("{{ " + SDP + " not in ['unknown', 'unavailable', none] }}", "{{ " + SDP + " | float }}"),
+         avail_entity("{{ " + AX + " not in ['unknown', 'unavailable', none] }}", "{{ " + AX + " | float }}")),
+    Case("T102", "macro", "is not none on a variable set from a states. attribute path is not a guard",
+         macro("{% set f = " + SDP + " %}{% if f is not none %}{{ f | float }}{% endif %}"),
+         macro("{% set f = " + AX + " %}{% if f is not none %}{{ f | float }}{% endif %}")),
+    Case("T102", "macro", "is not none on a states. attribute path is not a guard",
+         macro("{% if " + SDP + " is not none %}{{ " + SDP + " | float }}{% endif %}"),
+         macro("{% if " + SDP + " is number %}{{ " + SDP + " | float }}{% endif %}")),
+    Case("T102", "template", "availability is not none on a states. attribute path is not a guard",
+         avail_entity("{{ " + SDP + " is not none }}", "{{ " + SDP + " | float }}"),
+         avail_entity("{{ " + AX + " is not none }}", "{{ " + AX + " | float }}")),
+    Case("T102", "macro", "get() after a sub-item raises for a missing key",
+         macro("{% if is_number(" + AD + "['t'].get('u')) %}{{ " + AD + "['t'].get('u') | float }}{% endif %}"),
+         macro("{% if " + AD + "['t'].get('u') is number %}{{ " + AD + "['t'].get('u') | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

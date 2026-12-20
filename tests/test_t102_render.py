@@ -133,6 +133,22 @@ FLAGGED = [
     "{% if state_attr(x, 'a') not in ['unknown', 'unavailable'] %}{{ state_attr(x, 'a') | float }}{% endif %}",
     "{% set a = " + SX + " %}{% if a not in ['unknown', 'unavailable'] %}{{ a | float }}{% endif %}",
     "{% if " + SX + " in ['unknown', 'unavailable'] %}0{% else %}{{ " + SX + " | float }}{% endif %}",
+    # 0.8.4 fix round: a key named `state` is a key; a list with `none` guards only what is none when missing
+    F + "{% if f.state != 'unavailable' %}{{ f.state | float }}{% endif %}",
+    F + "{% if f.state not in ['unknown', 'unavailable'] %}{{ f.state | float }}{% endif %}",
+    F + "{% if is_number(f.state) %}{{ f.state | float }}{% endif %}",
+    F + "{% if is_number(f['state']) %}{{ f['state'] | float }}{% endif %}",
+    F + "{% if f['state'] | is_number %}{{ f['state'] | float }}{% endif %}",
+    F + "{% if f['t'] not in ['unknown', 'unavailable', none] %}{{ f['t'] | float }}{% endif %}",
+    F + "{% if f.t not in ['unknown', 'unavailable', none] %}{{ f.t | float }}{% endif %}",
+    "{% if states.sun.sun.attributes.x not in ['unknown', 'unavailable', none] %}{{ states.sun.sun.attributes.x | float }}{% endif %}",
+    "{% if " + SX + " not in ['unknown', 'unavailable', 'none'] %}{{ " + SX + " | float }}{% endif %}",
+    "{% set a = states.sun.sun.attributes.x %}{% if a is not none %}{{ a | float }}{% endif %}",
+    "{% set a = states.sun.sun.attributes.x %}{% if a not in ['unknown', 'unavailable', none] %}{{ a | float }}{% endif %}",
+    "{% if states.sun.sun.attributes.x is not none %}{{ states.sun.sun.attributes.x | float }}{% endif %}",
+    "{% if states.sun.sun.attributes.x != none %}{{ states.sun.sun.attributes.x | float }}{% endif %}",
+    "{% if is_number(states.sun.sun.attributes.x) %}{{ states.sun.sun.attributes.x | float }}{% endif %}",
+    F + "{% if is_number(f['t'].get('u')) %}{{ f['t'].get('u') | float }}{% endif %}",
     # 0.8.4 (#18): is not none on a variable that holds a state is always true
     "{% set s = states('sun.sun') %}{% if s is not none %}{{ s | float }}{% endif %}",
 ]
@@ -154,6 +170,14 @@ QUIET = [
     F + "{% if f.t is number %}{{ f.t | float }}{% endif %}",
     "{% if state_attr(x, 'd')['t'] is number %}{{ state_attr(x, 'd')['t'] | float }}{% endif %}",
     F + "{% set g = f['t'] %}{% if g is number %}{{ g | float }}{% endif %}",
+    # 0.8.4 fix round: `none` in the list is what a missing state_attr() is
+    "{% if " + SX + " not in ['unknown', 'unavailable', none] %}{{ " + SX + " | float }}{% endif %}",
+    "{% if " + SX + " not in ['unknown', 'unavailable', None] %}{{ " + SX + " | float }}{% endif %}",
+    "{% if " + SX + " not in [none, 'unknown', 'unavailable'] %}{{ " + SX + " | float }}{% endif %}",
+    "{% if state_attr(x, 'a') not in ['unknown', 'unavailable', none] %}{{ state_attr(x, 'a') | float }}{% endif %}",
+    "{% set a = " + SX + " %}{% if a not in ['unknown', 'unavailable', none] %}{{ a | float }}{% endif %}",
+    "{% if " + SX + " in ['unknown', 'unavailable', none] %}0{% else %}{{ " + SX + " | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s not in ['unknown', 'unavailable', none] %}{{ s | float }}{% endif %}",
     # 0.8.4 (#18): the same test on a state; is not none on a variable holding an attribute
     "{% if states('sun.sun') not in ['unknown', 'unavailable'] %}{{ states('sun.sun') | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if s not in ['unknown', 'unavailable'] %}{{ s | float }}{% endif %}",
@@ -266,3 +290,68 @@ def test_not_in_on_an_attribute_of_a_state_object_raises_for_a_missing_attribute
     assert _flagged(template)
     with pytest.raises((TemplateError, ValueError)):
         render(template, {}, trigger=type("Trigger", (), {"to_state": TRIGGER["number"]})())
+
+
+def _with_objects(template: str, state="5", attributes=None):
+    obj = StateObject(state, {} if attributes is None else attributes)
+    return render(template, {}, this=obj, trigger=type("Trigger", (), {"to_state": obj, "from_state": obj})())
+
+
+@pytest.mark.parametrize("guard", ["this.attributes.state != 'unavailable'",
+                                   "trigger.to_state.attributes.state not in ['unknown', 'unavailable']",
+                                   "is_number(this.attributes.state)", "is_number(trigger.to_state.attributes.state)"])
+def test_a_key_named_state_after_attributes_raises_when_the_attribute_is_missing(guard):
+    read = guard.removeprefix("is_number(").split(" ")[0].removesuffix(")")
+    template = "{% if " + guard + " %}{{ " + read + " | float }}{% endif %}"
+    assert _flagged(template)
+    with pytest.raises((TemplateError, ValueError)):
+        _with_objects(template)  # the attribute `state` is missing from the attributes
+    _with_objects(template, attributes={"state": 3})
+
+
+def test_a_state_object_s_own_state_is_always_there():
+    for obj in ("this", "trigger.to_state", "trigger.from_state"):
+        for guard in (f"{obj}.state != 'unavailable' and {obj}.state != 'unknown'", f"is_number({obj}.state)"):
+            template = "{% if " + guard + " %}{{ " + obj + ".state | float }}{% endif %}"
+            assert not _flagged(template)
+            for state in ("unavailable", "unknown", "5"):
+                _with_objects(template, state=state)
+
+
+def test_a_list_with_none_is_a_guard_for_state_attr_only():
+    """`state_attr()` of a missing attribute is none, which is in the list; a missing key or a `states.` attribute is
+    undefined, which is not (0.8.4 fix round)."""
+    quiet = "{% if " + SX + " not in ['unknown', 'unavailable', none] %}{{ " + SX + " | float }}{% endif %}"
+    assert not _flagged(quiet) and raises_in(quiet) == []
+    for template in (F + "{% if f['t'] not in ['unknown', 'unavailable', none] %}{{ f['t'] | float }}{% endif %}",
+                     "{% if states.sun.sun.attributes.x not in ['unknown', 'unavailable', none] %}"
+                     "{{ states.sun.sun.attributes.x | float }}{% endif %}"):
+        assert _flagged(template)
+        assert raises_in(template)
+
+
+def test_none_is_not_the_string_none_and_NONE_is_undefined():
+    for items in ("'none'", "NONE"):
+        template = "{% if " + SX + " not in ['unknown', 'unavailable', " + items + "] %}{{ " + SX + " | float }}{% endif %}"
+        assert _flagged(template)
+        assert raises_in(template)
+
+
+def test_is_not_none_is_true_for_an_undefined_states_attribute_path():
+    """#20: through `states.` a missing attribute is undefined, not none."""
+    assert render("{{ states.sun.sun.attributes.q is not none }}", {ID: ("5", {})}) == "True"
+    assert render("{{ state_attr('sun.sun', 'q') is not none }}", {ID: ("5", {})}) == "False"
+    template = "{% if states.sun.sun.attributes.x is not none %}{{ states.sun.sun.attributes.x | float }}{% endif %}"
+    assert _flagged(template)
+    assert "no attribute" in raises_in(template)
+
+
+def test_get_after_a_missing_key_raises():
+    """`f['t']` is undefined, and `.get` of it is a call of undefined; `d.get('t')` is none and `.get` of it raises."""
+    template = F + "{% if is_number(f['t'].get('u')) %}{{ f['t'].get('u') | float }}{% endif %}"
+    assert _flagged(template)
+    assert "no key" in raises_in(template)
+    for guard in ("is_number(f.get('t'))", "f.get('t') is number"):
+        template = F + "{% if " + guard + " %}{{ f.get('t') | float }}{% endif %}"
+        assert not _flagged(template)
+        assert "no key" not in raises_in(template)
