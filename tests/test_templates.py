@@ -764,3 +764,38 @@ def test_a_finding_through_a_guarded_alias_keeps_its_conversion_name():
 
     text = F + "{% if is_number(f) %}{{ f['t'] | float }}{% endif %}{% if is_number(f) %}{{ int(f['t']) }}{% endif %}"
     assert [c.name for c in scan_jinja(text, "t.jinja")[1]] == ["float", "int"]
+
+
+# --- review round: a missing key is not in the list of missing states, and an id in a variable is its literal ---
+
+
+@pytest.mark.parametrize("guard", ["{r} not in ['unknown', 'unavailable']", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable', none]", "{r} != 'unknown'"])
+@pytest.mark.parametrize("sub", ["['t']", ".t"])
+def test_not_in_and_not_equal_on_a_sub_item_are_not_guards(guard, sub):
+    # A missing key is Undefined, which is not 'unavailable', so the test passes and the read raises.
+    direct = f"{SD}{sub}"
+    for text in _shapes(guard.format(r=direct), f"{direct} | float"):
+        assert _conversions(text) == 1, text
+    held = f"f{sub}"
+    for text in _shapes(guard.format(r=held), f"{held} | float"):
+        assert _conversions(F + text) == 1, text
+
+
+def test_not_in_and_not_equal_still_guard_a_state_and_an_attribute():
+    for guard in ["states('sun.sun') not in ['unknown', 'unavailable']", "states('sun.sun') != 'unavailable'"]:
+        for text in _shapes(guard, "states('sun.sun') | float"):
+            assert _conversions(text) == 0, text
+    for text in _shapes(f"{SD} not in ['unknown', 'unavailable']", f"{SD} | float"):
+        assert _conversions(text) == 0, text
+
+
+def test_a_guard_on_an_attribute_of_an_id_held_in_a_variable_covers_the_same_attribute_written_with_the_id():
+    x = "{% set x = 'sun.sun' %}"
+    assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'v') | float }}{% endif %}") == 0
+    assert _conversions(x + "{% if is_number(state_attr(x, \"v\")['t']) %}{{ state_attr('sun.sun', 'v')['t'] | float }}{% endif %}") == 0
+    assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'w') | float }}{% endif %}") == 1
+    assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'v')['t'] | float }}{% endif %}") == 1
+    assert _conversions(x + "{% if is_number(state_attr(x, 'v')) %}{{ states('sun.sun') | float }}{% endif %}") == 1
+    assert _conversions("{% set x = 'moon.moon' %}"
+                        "{% if is_number(state_attr(x, 'v')) %}{{ state_attr('sun.sun', 'v') | float }}{% endif %}") == 1

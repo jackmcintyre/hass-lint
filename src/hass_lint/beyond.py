@@ -350,12 +350,15 @@ def _path(sets, at):
 _ID_IN = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)", re.IGNORECASE)
 _VAR_ID = re.compile(r"(?<![\w.])(?:states|is_state|has_value)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
-_SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?(?:\s*\[[^\[\]]*\]|\s*\.\s*\w+(?:\s*\([^()]*\))?)*)"
+# A subject takes sub-item access (`f['t'] is number`) only where a missing key, which is Undefined, makes the test
+# false. `f['t'] not in [...]` and `f.t != 'unavailable'` are true for it, so those two take a subject without one.
+_SUBJECT_ONLY = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
+_SUBJECT = _SUBJECT_ONLY[:-1] + r"(?:\s*\[[^\[\]]*\]|\s*\.\s*\w+(?:\s*\([^()]*\))?)*)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
 _GUARD_FILTER = re.compile(r"(?:(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|" + _SUBJECT + r")\s*\|\s*(?:is_number|has_value)\b",
                            re.IGNORECASE)  # `x | is_number`, `'sensor.a' | has_value`: HA's filter forms
-_NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
-_NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
+_NOT_IN = re.compile(_SUBJECT_ONLY + r"\s+not\s+in\s*\[([^\]]*)\]")
+_NOT_EQ = re.compile(_SUBJECT_ONLY + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 # `state_attr(x, 'a') is not none` and `!= none`: an attribute is None when it is missing, so this guards it. A
 # state is never None (`states(x)` is 'unknown'), so `states(x) is not none` is always true and guards nothing.
 _ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
@@ -469,6 +472,24 @@ def _keys(expr: str) -> set[str]:
     for m in _VAR_ID.finditer(expr):  # `states(x)`: the entity id is in variable x
         out.add("n:" + m.group(1))
     return out
+
+
+_LITERAL_ID = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1", re.IGNORECASE)
+
+
+def _literal_id(key: str, sets, at: int) -> set[str]:
+    """A guard on an attribute of an id held in a variable (`a:x:'v'`), as the same attribute of the literal id
+    when `{% set x = 'sensor.a' %}`, so it covers a read written with the literal."""
+    kind, _, rest = key.partition(":")
+    if kind not in ("a", "x") or "." in rest.split(":", 1)[0]:
+        return set()
+    ident, *more = rest.split(":", 2 if kind == "x" else 1)
+    raws = _classify(ident, sets, at)[3]
+    literal = _LITERAL_ID.fullmatch(raws[-1].strip()) if raws else None
+    if not literal:
+        return set()
+    attr = re.fullmatch(r"'(\w+)'", more[0])
+    return {":".join([kind, literal.group(2).lower(), attr.group(1) if attr else more[0], *more[1:]])} if attr else set()
 
 
 def _chain_tail(operand_raw: str, raws: tuple) -> str:
@@ -620,10 +641,10 @@ def _guard_subjects(raw: str) -> set[str]:
         out |= {"e:" + m.group(2).lower()} if m.group(2) else _keys(m.group(3))
     m = _NOT_IN.match(raw)
     if m and whole(m.end()) and re.search(r"unavailable|unknown", m.group(2)):
-        out |= _keys(m.group(1))
+        out |= {k for k in _keys(m.group(1)) if not k.startswith("nx:")}  # `f.t`: a sub-item, which may be Undefined
     m = _NOT_EQ.match(raw)
     if m and whole(m.end()):
-        out |= _keys(m.group(1))
+        out |= {k for k in _keys(m.group(1)) if not k.startswith("nx:")}
     m = _NOT_NONE.match(raw)
     if m and whole(m.end()):
         out |= {k for k in _keys(m.group(1)) if k.startswith("a:")}
@@ -842,6 +863,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         if not keys & guards:
             # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too, and
             # `is_number(f['t'])` guards the same sub-item of the attribute `f` holds.
+            guards = guards | {k for g in guards for k in _literal_id(g, sets.get(sc, Sets()), at)}
             for g in [g for g in guards if g.startswith(("n:", "nx:"))]:
                 var, _, sub = g.split(":", 1)[1].partition(":")
                 _k, _r, g_via, g_raws = _classify(var + sub, sets.get(sc, Sets()), at)
