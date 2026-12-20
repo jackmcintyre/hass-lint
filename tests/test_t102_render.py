@@ -74,6 +74,7 @@ def render(template: str, entities: dict, **variables):
         float=ha_float,
         is_number=ha_is_number,
         states=States(entities),
+        expand=lambda *ids: [StateObject(*entities[i]) for i in ids if i in entities],
         state_attr=lambda eid, name: entities[eid][1].get(name) if eid in entities else None,
         has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
     )
@@ -435,3 +436,28 @@ def test_the_state_of_a_mapping_held_in_a_variable_named_state_may_be_a_missing_
     for origin in ("states.sun.sun",):
         template = "{% set g_state = " + origin + " %}{% if is_number(g_state.state) %}{{ g_state.state | float }}{% endif %}"
         assert not _flagged(template)
+
+
+def test_one_element_of_expand_and_an_inline_if_of_state_objects_are_state_objects():
+    """`expand(x) | first` and `a if c else b` of state objects have a `.state`, as `states.x.y` does; they raise only for
+    a missing entity, which R301 reports (0.8.4 fix round 5)."""
+    here = {k: v for k, v in SCENARIOS.items() if k != "no entity"}
+    for origin in ("expand('sun.sun') | first", "expand('sun.sun') | last", "expand('sun.sun')[0]",
+                   "states.sun.sun if c else states.sun.sun"):
+        template = ("{% set n_state = " + origin + " %}{% if is_number(n_state.state) %}{{ n_state.state | float }}"
+                    "{% endif %}")
+        assert not _flagged(template), origin
+        for name, entities in here.items():
+            render(template, entities, c=True)
+            render(template, entities, c=False)
+
+
+def test_a_mapping_taken_out_of_expand_or_an_inline_if_has_a_key_state_that_may_be_missing():
+    for origin in ("expand('sun.sun') | map(attribute='attributes') | first", "expand('sun.sun') | list",
+                   "states.sun.sun.attributes if c else states.sun.sun"):
+        template = ("{% set n_state = " + origin + " %}{% if is_number(n_state.state) %}{{ n_state.state | float }}"
+                    "{% endif %}")
+        assert _flagged(template), origin
+    mapping = ("{% set n_state = expand('sun.sun') | map(attribute='attributes') | first %}"
+               "{% if is_number(n_state.state) %}{{ n_state.state | float }}{% endif %}")
+    assert raises_in(mapping)

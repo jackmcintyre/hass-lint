@@ -646,6 +646,28 @@ def _own_state(key: str) -> bool:
     return bool(_STATE_OBJECT_STATE.fullmatch(name + tail))
 
 
+_EXPAND_ONE = re.compile(r"expand\s*\(")
+_PICK_ONE = re.compile(r"\s*(?:\|\s*(?:first|last)\b|\[\s*-?\d+\s*\])\s*")
+
+
+def _is_state_object(raw: str) -> bool:
+    """Whether `raw` is a state object: one named above, one element of `expand(...)` (`| first`, `| last`, `[0]`),
+    or an inline `A if c else B` with a state object on both sides. Anything else it cannot prove is one."""
+    raw = _unwrap(raw.strip())
+    if _STATE_OBJECT.fullmatch(raw):
+        return True
+    m = _EXPAND_ONE.match(raw)
+    if m:
+        close = _close(raw[m.end() - 1 :])
+        return close > 0 and _PICK_ONE.fullmatch(raw, m.end() + close) is not None
+    flat = _flat(_mask_strings(raw))
+    cond = re.search(r"\sif\s", flat)
+    other = re.search(r"\selse\s", flat)
+    if cond and other and cond.start() < other.start():
+        return _is_state_object(raw[: cond.start()]) and _is_state_object(raw[other.end() :])
+    return False
+
+
 def _deferred_state(key: str) -> bool:
     """Whether the `nx:` key is `<variable>.state`, a bare name whose `.state` is a state object's or a key,
     depending on what the variable holds: a macro parameter or one set from `states.x.y` or `trigger.to_state` is a
@@ -768,7 +790,7 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
             origin = _classify(g[3:], sets, at)[3]
             # Only a macro parameter (no origin) or a variable that ends in a real state object has a `.state`; any
             # other origin (an attribute, `.attributes`, a filtered or defaulted value) is a mapping with maybe no key.
-            if not origin or (_STATE_OBJECT.fullmatch(_unwrap(origin[-1].strip()))
+            if not origin or (_is_state_object(origin[-1])
                               and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1])):
                 out.add(f"nx:{g[3:]}:.state")
         elif g.startswith("in:"):

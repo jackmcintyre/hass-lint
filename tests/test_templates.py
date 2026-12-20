@@ -1253,3 +1253,28 @@ def test_a_variable_named_something_state_set_from_a_state_object_has_a_state(gu
     for text in _shapes(guard.format(r="g_state.state"), "g_state.state | float"):
         assert _conversions(f"{{% set g_state = {origin} %}}" + text) == 0, (origin, text)
         assert _conversions(f"{{% set o = {origin} %}}{{% set g_state = o %}}" + text) == 0, (origin, text)
+
+
+# --- 0.8.4 fix round 5: one element of expand(), and an inline if of state objects -------------------------------
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", [
+    "expand('sun.sun') | first", "expand('sun.sun') | last", "expand('sun.sun', 'sun.moon')[0]", "(expand('sun.sun') | first)",
+    "states.sun.sun if c else states.sun.moon", "(states.sun.sun if c else this)",
+    "states.sun.sun if c else (states.sun.moon if d else this)", "expand(states.sun.sun) | first",
+])
+def test_one_element_of_expand_and_an_inline_if_of_state_objects_have_a_state(guard, origin):
+    for text in _shapes(guard.format(r="n_state.state"), "n_state.state | float"):
+        assert _conversions(f"{{% set n_state = {origin} %}}" + text) == 0, (origin, text)
+
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']"])
+@pytest.mark.parametrize("origin", [
+    "expand('sun.sun') | map(attribute='attributes') | first", "expand('sun.sun') | list", "expand('sun.sun')",
+    "expand('sun.sun') | first | string", "states.sun.sun if c else states.sun.moon.attributes",
+    "state_attr('sun.sun', 'd') if c else states.sun.moon", "states.sun.sun if c", "states.sun.sun if c else {}",
+])
+def test_anything_else_taken_out_of_expand_or_an_inline_if_is_not_proved_a_state_object(guard, origin):
+    for text in _shapes(guard.format(r="n_state.state"), "n_state.state | float"):
+        assert _conversions(f"{{% set n_state = {origin} %}}" + text) == 1, (origin, text)
