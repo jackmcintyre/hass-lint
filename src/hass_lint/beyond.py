@@ -195,8 +195,8 @@ _NUMERIC_END = re.compile(
     r"\|\s*(?:float|int)\s*\((?!\s*\))[^()]*\)\s*$|\|\s*(?:round|as_timestamp|length|count|abs|sum|max|min)\s*(?:\([^()]*\))?(?:\s*\|\s*default\s*\([^()]*\))?\s*$"
 )
 _NAME = re.compile(r"[A-Za-z_]\w*")
-_SET = re.compile(r"-?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*-?\s*$", re.DOTALL)
-_MACRO_OPEN = re.compile(r"-?\s*macro\b")
+_SET = re.compile(r"[-+]?\s*set\s+([A-Za-z_]\w*)\s*=\s*(.*?)\s*[-+]?\s*$", re.DOTALL)
+_MACRO_OPEN = re.compile(r"[-+]?\s*macro\b")
 _MACRO_CLOSE = re.compile(r"-?\s*endmacro\b")
 STATE, NUMERIC, UNKNOWN = "state", "numeric", "unknown"
 
@@ -344,8 +344,6 @@ _SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
 _GUARD_FILTER = re.compile(r"(?:(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|" + _SUBJECT + r")\s*\|\s*(?:is_number|has_value)\b",
                            re.IGNORECASE)  # `x | is_number`, `'sensor.a' | has_value`: HA's filter forms
-# A guard compared so that the test passes when it is false: `is_number(x) == false`, `... is false`, `!= true`.
-_NEGATED_AFTER = re.compile(r"[\s)]*(?:==\s*(?:false|False|0)\b|is\s+false\b|is\s+not\s+true\b|!=\s*(?:true|True)\b)")
 _NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
 _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 # `state_attr(x, 'a') is not none` and `!= none`: an attribute is None when it is missing, so this guards it. A
@@ -360,19 +358,73 @@ _ATTR_ID = re.compile(
     re.IGNORECASE,
 )
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
-_BREAK = re.compile(r"\b(?:or|if|else)\b")
+_BREAK = re.compile(r"\b(?:or|if|elif|else)\b")
 _AND = re.compile(r"\band\b")
+_SET_HEAD = re.compile(r"\s*[-+]?\s*(?:set|with)\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*=(?!=)")
+_ASSIGN = re.compile(r"\s*[\w.]+\s*=(?!=)")  # `b = ` after a comma in `{% set a, b = ... %}` / `{% with a = 1, b = ... %}`
+_ASSIGNING = re.compile(r"\s*[-+]?\s*(?:set|with)\b")
 # What makes `(` a call's bracket: a name (not a keyword such as `and`) or a closing bracket before it.
 _CALLEE = re.compile(r"(?:(?<![\w.])(?!(?:and|or|not|if|else|in|is)\b)[A-Za-z_][\w.]*|[)\]])\s*$")
 
 
-def _keys(expr: str) -> set[str]:
-    """What an expression is about: `e:<entity id>` for each id in it, `n:<name>` if it is a variable."""
-    out = set()
-    for m in _ID_IN.finditer(expr):
-        out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
+_DICT_METHODS = frozenset(n for n in dir(dict) if not n.startswith("_"))
+
+
+def _attr_tail(expr: str, m) -> tuple[int, str]:
+    """For an attribute read matched by `_ATTR_ID` or `_AV_KEY`: where the read itself ends, and the sub-item
+    access that follows it (`['t']`, `.t`, `.get('t')`) with spaces dropped, or "" if the read stands alone.
+    Something with a tail is a value derived from the attribute, not the attribute."""
+    attr_end = end = m.end()
+    if m.group("ai"):
+        close = re.compile(r"\s*\)").match(expr, end)
+        attr_end = end = close.end() if close else end
+    while True:
+        j = end
+        while j < len(expr) and expr[j].isspace():
+            j += 1
+        if expr.startswith("[", j):
+            k = _close(expr[j:])
+            if k < 0:
+                break
+            j += k + 1
+        elif expr.startswith(".", j):
+            name = re.compile(r"\.\s*\w+").match(expr, j)
+            if not name:
+                break
+            j = name.end()
+            if expr.startswith("(", j):
+                k = _close(expr[j:])
+                if k < 0:
+                    break
+                j += k + 1
+        else:
+            break
+        end = j
+    tail = re.sub(r"\s+", "", expr[attr_end:end]).replace('"', "'")
+    # ['t'] is .t, except for a name `.t` would read as a dict method (`d.items` is the method, `d['items']` the key)
+    return attr_end, re.sub(r"\[('[A-Za-z_]\w*')\]",
+                            lambda t: t.group(0) if t.group(1)[1:-1] in _DICT_METHODS else "." + t.group(1)[1:-1], tail)
+
+
+def _keys(expr: str, read: bool = False) -> set[str]:
+    """What an expression is about: `e:<entity id>` for each id in it, `n:<name>` if it is a variable. An
+    attribute is `a:<id>:<attr>`, and a value derived from it (`state_attr(x, 'a')['t']`) is
+    `x:<id>:<attr>:<tail>`, which only that same value matches. A guard names an id inside an attribute read as
+    `ea:<id>`; a read carries `e:<id>` for every id (a guard on the state covers it) and `ea:<id>` unless it
+    is derived from an attribute."""
+    out, spans = set(), []
     for m in _ATTR_ID.finditer(expr):  # one attribute of an entity: what `x is not none` guards
-        out.add(f"a:{(m.group('ai') or m.group('di')).lower()}:{m.group('an') or m.group('dn')}")
+        ident, attr = (m.group("ai") or m.group("di")).lower(), m.group("an") or m.group("dn")
+        end, tail = _attr_tail(expr, m)
+        out.add(f"x:{ident}:{attr}:{tail}" if tail else f"a:{ident}:{attr}")
+        spans.append((m.start(), end, bool(tail)))
+    for m in _ID_IN.finditer(expr):
+        ident = (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower()
+        inside = [derived for lo, hi, derived in spans if lo <= m.start() < hi]
+        if read or not inside:
+            out.add("e:" + ident)
+        if (inside and not read) or (read and not any(inside)):
+            out.add("ea:" + ident)
     if _NAME.fullmatch(expr.strip()):
         out.add("n:" + expr.strip())
     for m in _VAR_ID.finditer(expr):  # `states(x)`, `state_attr(x, ...)`: the entity id is in variable x
@@ -380,9 +432,15 @@ def _keys(expr: str) -> set[str]:
     return out
 
 
+def _trim(raw: str) -> str:
+    """A test without the whitespace control (`{{- ... -}}`, `{% if ... +%}`) a tag may carry at its edges."""
+    return raw.strip().strip("-+ \t\r\n")
+
+
 def _test_guards(raw: str) -> set[str]:
     """Subjects a test guards. Joined by `or`, only what every side guards; joined by `and`, what any
     side guards; `not (...)` guards nothing."""
+    raw = _trim(raw)
     masked = _mask_strings(raw)
     flat = _flat(masked)
     for word in ("or", "and"):
@@ -394,8 +452,10 @@ def _test_guards(raw: str) -> set[str]:
     part, m = raw.strip(), masked.strip()
     if re.match(r"not\b", m):
         return set()
-    if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
-        return _test_guards(part[1:-1])
+    if m.startswith("("):  # `(G)`, or `(G) == true`: a grouping around the guard
+        k = _close(m)
+        if k > 0 and _TRUE_AFTER.fullmatch(m, k + 1):
+            return _test_guards(part[1:k])
     return _guard_subjects(part)
 
 
@@ -415,7 +475,9 @@ def avail_keys(expr: str) -> set[str]:
     out = set()
     for m in _AV_KEY.finditer(expr):
         if m.group("ai") or m.group("di"):
-            out.add(f"av:{(m.group('ai') or m.group('di')).lower()}:{m.group('an') or m.group('dn')}")
+            ident, attr = (m.group("ai") or m.group("di")).lower(), m.group("an") or m.group("dn")
+            tail = _attr_tail(expr, m)[1]
+            out.add(f"avx:{ident}:{attr}:{tail}" if tail else f"av:{ident}:{attr}")
         else:
             out.add("av:" + (m.group("si") or m.group("fi") or m.group("oi")).lower())
     return out
@@ -423,6 +485,7 @@ def avail_keys(expr: str) -> set[str]:
 
 def avail_guards(raw: str) -> set[str]:
     """`avail_keys` a test guards, joined as `_test_guards` joins them: `or` keeps what every side guards."""
+    raw = _trim(raw)
     masked = _mask_strings(raw)
     flat = _flat(masked)
     for word in ("or", "and"):
@@ -435,14 +498,21 @@ def avail_guards(raw: str) -> set[str]:
     if m.startswith("(") and m.endswith(")") and _flat(m).count("(") == 1:
         return avail_guards(part[1:-1])
     entities = _test_guards(part)
-    return {k for k in avail_keys(part) if "e:" + k.split(":")[1] in entities
-            or (k.count(":") == 2 and "a:" + k[3:] in entities)}
+
+    def covered(k):  # a derived value (`avx:`) only by a guard on that same value
+        if k.startswith("avx:"):
+            return "x:" + k[4:] in entities
+        eid = k.split(":")[1]
+        return "e:" + eid in entities or "ea:" + eid in entities or (k.count(":") == 2 and "a:" + k[3:] in entities)
+
+    return {k for k in avail_keys(part) if covered(k)}
 
 
 def _false_guards(raw: str) -> set[str]:
     """Subjects guarded once a test is known to be false, which is when a later `elif`/`else` runs.
     `not G` false means G holds; `A or B` false means both are false; `A and B` false means only that one
     of them is, so it guards what every side guards when false."""
+    raw = _trim(raw)
     masked = _mask_strings(raw)
     flat = _flat(masked)
     for word in ("or", "and"):
@@ -467,29 +537,38 @@ def _false_guards(raw: str) -> set[str]:
     return _test_guards(flipped) if flipped and flipped != part else set()
 
 
+# What may follow a guard and still leave it the whole test: nothing, or a comparison that keeps it true.
+_TRUE_AFTER = re.compile(r"\s*(?:==\s*(?:true|True)\b|is\s+(?:sameas\s+)?true\b|!=\s*(?:false|False)\b|is\s+not\s+(?:sameas\s+)?false\b)?\s*")
+
+
 def _guard_subjects(raw: str) -> set[str]:
-    out = set()
-    for m in _GUARD_CALL.finditer(raw):
-        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]):
-            continue  # `not has_value(x)`: the opposite of a guard
+    """Subjects a test guards, when the test IS the guard. A guard inside a call (`iif(is_number(x), 0, 1)`), a
+    list, a string, or compared to anything but true (`... == (1 == 2)`, `... is sameas false`) gates nothing."""
+    raw, out = _trim(raw), set()
+
+    def whole(end):  # the guard runs to the end of the test, or to a comparison that keeps it true
+        return _TRUE_AFTER.fullmatch(raw, end) is not None
+
+    m = _GUARD_CALL.match(raw)
+    if m:
         args = _args(raw, m.end() - 1)
         close = _group_edge(raw, m.end(), 1)
-        if args and not _NEGATED_AFTER.match(raw, close + 1):
+        if args and whole(close + 1):
             out |= _keys(args[0])
-    for m in _IS_NUMBER.finditer(raw):
+    m = _IS_NUMBER.match(raw)
+    if m and whole(m.end()):
         out |= _keys(m.group(1))
-    for m in _GUARD_FILTER.finditer(raw):
-        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]) or _NEGATED_AFTER.match(raw, m.end()):
-            continue
+    m = _GUARD_FILTER.match(raw)
+    if m and whole(m.end()):
         out |= {"e:" + m.group(2).lower()} if m.group(2) else _keys(m.group(3))
-    for m in _NOT_IN.finditer(raw):
-        if re.search(r"unavailable|unknown", m.group(2)):
-            out |= _keys(m.group(1))
-    for m in _NOT_EQ.finditer(raw):
+    m = _NOT_IN.match(raw)
+    if m and whole(m.end()) and re.search(r"unavailable|unknown", m.group(2)):
         out |= _keys(m.group(1))
-    for m in _NOT_NONE.finditer(raw):
-        if re.search(r"\bnot\s*$", raw[max(0, m.start() - 8) : m.start()]) or _NEGATED_AFTER.match(raw, m.end()):
-            continue  # `not state_attr(x, 'a') is not none`, `... is not none == false`: not a guard
+    m = _NOT_EQ.match(raw)
+    if m and whole(m.end()):
+        out |= _keys(m.group(1))
+    m = _NOT_NONE.match(raw)
+    if m and whole(m.end()):
         out |= {k for k in _keys(m.group(1)) if k.startswith("a:")}
     return out
 
@@ -530,6 +609,12 @@ def _and_guard(block: str, masked: str, at: int) -> set[str]:
         start = k + 1
         flat = _flat(masked[start:end])
         cut = 0
+        # `{% set v = G and use %}`, `{% with v = G and use %}`, `{% set a, b = G and use, 1 %}`: the chain starts after `=`
+        head = _SET_HEAD.match(flat) if start == 0 else None
+        if not head and _ASSIGNING.match(block):
+            head = _ASSIGN.match(flat)
+        if head:
+            cut = head.end()
         for m in _BREAK.finditer(flat):
             cut = m.end()
         last_and = None
@@ -633,7 +718,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
     # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
     stack, paths, guarded = [], [], []
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
-        inner = text[a:b].strip().lstrip("-").strip()
+        inner = text[a:b].strip().lstrip("-+").strip()
         if _MACRO_OPEN.match(inner):
             scope = a
         word = inner.split(None, 1)[0] if inner else ""
@@ -695,7 +780,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             return
         if outer and avail_keys(" ".join([operand_raw, *raws])) & outer:
             return  # the entity's availability template tested this very state or attribute
-        keys = _keys(operand_raw).union(*(_keys(r) for r in raws), {"n:" + v for v in via})
+        keys = _keys(operand_raw, True).union(*(_keys(r, True) for r in raws), {"n:" + v for v in via})
         if not keys & guards:
             # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too.
             for g in [g for g in guards if g.startswith("n:")]:
