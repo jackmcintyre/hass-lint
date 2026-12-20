@@ -1068,6 +1068,30 @@ CASES += [
 ]
 
 
+# --- T102: fix round 2 on 0.8.4 ----------------------------------------------------------------------
+SDS = "states.sensor.recall_power.state"
+CASES += [
+    Case("T102", "macro", "is not none on a variable set from a filtered attribute is not a guard",
+         macro("{% set a = " + AX + " | replace(',', '.') %}{% if a is not none %}{{ a | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{% if a is not none %}{{ a | float }}{% endif %}")),
+    Case("T102", "macro", "!= none on a variable set from an attribute joined with ~ is not a guard",
+         macro("{% set a = " + AX + " ~ '' %}{{ a | float if a != none else 0 }}"),
+         macro("{% set a = " + AX + " %}{{ a | float if a != none else 0 }}")),
+    Case("T102", "macro", "a variable named *_state is not a state object",
+         macro("{% set battery_state = " + AD + " %}{% if battery_state.state" + NI + " %}{{ battery_state.state | float }}{% endif %}"),
+         macro("{% if trigger.to_state.state" + NI + " %}{{ trigger.to_state.state | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of states.x.y.state stays a guard (the entity is assumed to exist)",
+         macro("{% if is_number(states.sensor.recall_other.state) %}{{ " + SDS + " | float }}{% endif %}"),
+         macro("{% if is_number(" + SDS + ") %}{{ " + SDS + " | float }}{% endif %}")),
+    Case("T102", "macro", "the is_number filter on states.x.y.state stays a guard",
+         macro("{% if states.sensor.recall_other.state | is_number %}{{ " + SDS + " | float }}{% endif %}"),
+         macro("{% if " + SDS + " | is_number %}{{ " + SDS + " | float }}{% endif %}")),
+    Case("T102", "macro", "is_number of a variable set from states.x.y.state stays a guard",
+         macro("{% set s = " + SDS + " %}{% if is_number(" + AX + ") %}{{ s | float }}{% endif %}"),
+         macro("{% set s = " + SDS + " %}{% if is_number(s) %}{{ s | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

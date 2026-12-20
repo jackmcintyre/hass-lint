@@ -630,8 +630,11 @@ _TRUE_AFTER = re.compile(r"\s*(?:==\s*(?:true|True)\b|is\s+(?:sameas\s+)?true\b|
 
 _GET_LAST = re.compile(r"\.\s*get\s*\([^()]*\)\s*$")
 # What a state object's own `.state` is: `trigger.to_state.state`, `trigger.from_state.state`, `this.state`,
-# `...new_state.state`. Never after `.attributes` (that is a key of the attributes), nor on a set variable.
-_STATE_OBJECT_STATE = re.compile(r"(?:\w+\.)*(?:\w*_state|this)\.state")
+# `trigger.event.data.new_state.state`, `states.x.y.state`. Never after `.attributes` (that is a key of the
+# attributes), and never on a set variable, whatever it is called (`battery_state`, `f.old_state`). T102 assumes
+# the entity exists (R301 checks it), so `states.x.y.state` is always there.
+_STATE_OBJECT_STATE = re.compile(
+    r"(?:trigger\.(?:to_state|from_state)|trigger\.event\.data\.(?:new|old)_state|this|states\.\w+\.\w+)\.state")
 # What `.get('t')` may be called on without raising: a variable, `state_attr(...)` or an `.attributes` mapping.
 _GET_BASE = re.compile(r"[A-Za-z_]\w*|state_attr\s*\([^()]*\)|(?:\w+\.)*attributes")
 
@@ -720,6 +723,13 @@ def _guard_subjects(raw: str) -> set[str]:
     return out
 
 
+def _bare_state_attr(raw: str) -> bool:
+    """Whether `raw` is one `state_attr(...)` read and nothing after it."""
+    raw = _unwrap(raw.strip())
+    m = _ATTR_ID.match(raw)
+    return bool(m) and raw.startswith("state_attr") and raw[_attr_tail(raw, m)[0]:].strip() == ""
+
+
 def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
     """Resolve the guards on a bare variable, which depend on what it holds. `f not in [...]` and `f != '...'`
     (`ns:f`) guard `f` when it holds a state, and not when it holds an attribute (a missing one is none, which is
@@ -733,8 +743,11 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
         if g.startswith("ns:") and not derived:
             out.add("n:" + g[3:])
         elif g.startswith("nn:") and attribute:
-            origin = _classify(g[3:], sets, at)[3]  # `states.x.y.attributes.z` is undefined, not none, when missing
-            if origin and re.match(r"\s*\(*\s*state_attr\s*\(", origin[-1]):
+            # Only a variable set, directly or through other variables, from one bare `state_attr(...)`: a filter or
+            # `~` after it (`| replace(',', '.')`, `| string`) turns a missing attribute into the string 'None', and
+            # `states.x.y.attributes.z` is undefined, not none, when missing.
+            origin = _classify(g[3:], sets, at)[3]
+            if origin and _bare_state_attr(origin[-1]) and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1]):
                 out.add("n:" + g[3:])
         elif g.startswith("in:"):
             held = _classify(g[3:], sets, at)[3]

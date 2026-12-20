@@ -1146,3 +1146,49 @@ def test_a_value_variable_reassigned_inside_the_guarded_branch_is_a_known_limit_
     text = ("{% set a = state_attr('sun.sun', 'x') %}{% if a is not none %}{% set a = state_attr('sun.sun', 'y') %}"
             "{{ a | float }}{% endif %}")
     assert _conversions(text) == 0
+
+
+# --- 0.8.4 fix round 2: filtered variables, `*_state` names that are not state objects, states.x.y.state -------------
+
+_FILTERED = ["state_attr('sun.sun', 'x') | replace(',', '.')", "state_attr('sun.sun', 'x') | string",
+             "state_attr('sun.sun', 'x') | trim", "state_attr('sun.sun', 'x') ~ ''", "(state_attr('sun.sun', 'x') | string)"]
+
+
+@pytest.mark.parametrize("origin", _FILTERED)
+@pytest.mark.parametrize("guard", ["a is not none", "a != none", "a not in ['unknown', 'unavailable', none]"])
+def test_a_variable_set_from_a_filtered_attribute_is_not_guarded_by_none(origin, guard):
+    # a missing attribute is none; through a filter it is the string 'None', which passes the test and raises in float
+    for text in _shapes(guard, "a | float"):
+        assert _conversions(f"{{% set a = {origin} %}}" + text) == 1, text
+        assert _conversions("{% set a = state_attr('sun.sun', 'x') %}" + text) == 0, text  # the bare form
+        assert _conversions("{% set a = (state_attr('sun.sun', 'x')) %}" + text) == 0, text
+        assert _conversions("{% set b = state_attr('sun.sun', 'x') %}{% set a = b %}" + text) == 0, text
+
+
+@pytest.mark.parametrize("name", ["battery_state", "my_state", "last_state", "old_state"])
+@pytest.mark.parametrize("guard", ["{r} not in ['unknown', 'unavailable']", "{r} != 'unavailable'", "is_number({r})",
+                                   "{r} | is_number"])
+def test_a_variable_named_something_state_is_not_a_state_object(name, guard):
+    f = f"{{% set {name} = state_attr('sun.sun', 'd') %}}"
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(f + text) == 1, text
+    g = "{% set f = state_attr('sun.sun', 'd') %}"
+    for text in _shapes(guard.format(r=f"f.{name}.state"), f"f.{name}.state | float"):
+        assert _conversions(g + text) == 1, text
+
+
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} is number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+def test_the_state_of_a_states_object_is_a_guard_subject(guard):
+    # T102 assumes the entity exists (R301 checks it), so `states.x.y.state` is always there
+    r = "states.sun.sun.state"
+    for text in _shapes(guard.format(r=r), f"{r} | float"):
+        assert _conversions(text) == 0, text
+    s = "{% set s = states.sun.sun.state %}"
+    for text in _shapes(guard.format(r="s"), "s | float"):
+        assert _conversions(s + text) == 0, text
+    # near misses: another entity, an attribute of the same entity
+    for text in _shapes(guard.format(r="states.moon.moon.state"), f"{r} | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(guard.format(r=r), "states.sun.sun.attributes.a | float"):
+        assert _conversions(text) == 1, text

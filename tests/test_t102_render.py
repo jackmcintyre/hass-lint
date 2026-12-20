@@ -355,3 +355,42 @@ def test_get_after_a_missing_key_raises():
         template = F + "{% if " + guard + " %}{{ f.get('t') | float }}{% endif %}"
         assert not _flagged(template)
         assert "no key" not in raises_in(template)
+
+
+def test_a_filter_turns_a_missing_attribute_into_the_string_none_which_float_rejects():
+    """So `is not none` on a variable set from a filtered attribute passes and `float` raises (0.8.4 fix round 2)."""
+    for origin in ("state_attr('sun.sun', 'x') | replace(',', '.')", "state_attr('sun.sun', 'x') | string",
+                   "state_attr('sun.sun', 'x') | trim", "state_attr('sun.sun', 'x') ~ ''"):
+        assert render("{{ " + origin + " }}", {ID: ("5", {})}) == "None"
+        template = "{% set a = " + origin + " %}{% if a is not none %}{{ a | float }}{% endif %}"
+        assert _flagged(template)
+        assert {"no entity", "unavailable", "no attribute"} <= set(raises_in(template))
+    bare = "{% set a = state_attr('sun.sun', 'x') %}{% if a is not none %}{{ a | float }}{% endif %}"
+    assert not _flagged(bare)
+    assert raises_in(bare) == []
+
+
+def test_a_variable_named_something_state_holding_an_attribute_has_a_key_named_state():
+    for name in ("battery_state", "my_state"):
+        guard = f"{name}.state not in ['unknown', 'unavailable']"
+        template = ("{% set " + name + " = state_attr('sun.sun', 'd') %}{% if " + guard + " %}{{ " + name
+                    + ".state | float }}{% endif %}")
+        assert _flagged(template)
+        assert "no key" in raises_in(template)
+
+
+def test_the_state_of_a_states_object_never_raises_for_an_entity_that_exists():
+    """`states.x.y.state` is undefined only for a missing entity, where `!=` and `not in` on it raise too; T102 assumes
+    the entity exists and R301 checks it. is_number of it is as safe as they are."""
+    here = {k: v for k, v in SCENARIOS.items() if k != "no entity"}
+    for guard in ("is_number(states.sun.sun.state)", "states.sun.sun.state | is_number",
+                  "states.sun.sun.state not in ['unknown', 'unavailable']"):
+        template = "{% if " + guard + " %}{{ states.sun.sun.state | float }}{% endif %}"
+        assert not _flagged(template)
+        for name, entities in here.items():
+            render(template, entities)
+    for guard in ("is_number(states.sun.sun.state)", "states.sun.sun.state != 'unavailable'",
+                  "states.sun.sun.state not in ['unknown', 'unavailable']"):
+        template = "{% if " + guard + " %}{{ states.sun.sun.state | float }}{% endif %}"
+        with pytest.raises((TemplateError, ValueError)):
+            render(template, {})  # a missing entity: all three raise alike
