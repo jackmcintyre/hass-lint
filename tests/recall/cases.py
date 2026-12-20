@@ -821,6 +821,60 @@ CASES += [
 ]
 
 
+# --- T102: a guard counts only where it is the test, and covers only the expression it tests (0.8.2) ---
+AD = "state_attr('sensor.recall_power', 'd')"
+CASES += [
+    Case("T102", "macro", "a guard inside iif() gates nothing",
+         macro(R + "{{ r | float if iif(is_number(r), false, true) else 0 }}"),
+         macro(R + "{{ r | float if is_number(r) else 0 }}")),
+    Case("T102", "macro", "a guard inside a list is not the test",
+         macro(R + "{% if [is_number(r)] %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if is_number(r) %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "a guard inside a string is not a guard",
+         macro(R + "{% if 'is_number(r)' %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if is_number(r) %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "a guard compared to anything but true is not a guard",
+         macro(R + "{% if has_value('sensor.recall_power') == (1 == 2) %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if has_value('sensor.recall_power') == true %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "is sameas false is not a guard",
+         macro(R + "{% if r | is_number is sameas false %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r | is_number %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "is number inside iif() gates nothing",
+         macro(R + "{{ r | float if iif(r is number, false, true) else 0 }}"),
+         macro(R + "{{ r | float if r is number else 0 }}")),
+    Case("T102", "macro", "not in unavailable inside iif() gates nothing",
+         macro(R + "{% if iif(r not in ['unavailable', 'unknown'], false, true) %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if r not in ['unavailable', 'unknown'] %}{{ r | float }}{% endif %}")),
+    Case("T102", "macro", "is not none inside iif() gates nothing",
+         macro("{{ " + AX + " | float if iif(" + AX + " is not none, false, true) else 0 }}"),
+         macro("{{ " + AX + " | float if " + AX + " is not none else 0 }}")),
+    Case("T102", "macro", "a guard inside iif() on the left of an and gates nothing",
+         macro(R + "{% if iif(is_number(r), false, true) and true %}{{ r | float }}{% endif %}"),
+         macro(R + "{% if true and is_number(r) %}{{ r | float }}{% endif %}")),
+    Case("T102", "template", "availability is not none inside iif() gates nothing",
+         avail_entity("{{ iif(" + AX + " is not none, false, true) }}", "{{ " + AX + " | float }}"),
+         avail_entity("{{ " + AX + " is not none and true }}", "{{ " + AX + " | float }}")),
+    Case("T102", "template", "availability is_number inside iif() gates nothing",
+         avail_entity("{{ iif(is_number(" + AX + "), false, true) }}", "{{ " + AX + " | float }}"),
+         avail_entity("{{ is_number(" + AX + ") and true }}", "{{ " + AX + " | float }}")),
+    Case("T102", "macro", "an attribute guard does not cover its sub-item (subscript)",
+         macro("{% if " + AD + " is not none %}{{ " + AD + "['t'] | float }}{% endif %}"),
+         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "an attribute guard does not cover its sub-item (dot)",
+         macro("{{ " + AD + ".t | float if " + AD + " != none else 0 }}"),
+         macro("{{ " + AD + ".t | float if has_value('sensor.recall_power') else 0 }}")),
+    Case("T102", "macro", "is_number on an attribute does not cover its sub-item",
+         macro("{% if is_number(" + AD + ") %}{{ " + AD + "['t'] | float }}{% endif %}"),
+         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+    Case("T102", "macro", "a guard on one sub-item does not cover another",
+         macro("{% if is_number(" + AD + "['u']) %}{{ " + AD + "['t'] | float }}{% endif %}"),
+         macro("{% if is_number(" + AD + "['t']) %}{{ " + AD + "['t'] | float }}{% endif %}")),
+    Case("T102", "template", "availability on an attribute does not cover its sub-item",
+         avail_entity("{{ " + AD + " is not none }}", "{{ " + AD + "['t'] | float }}"),
+         avail_entity("{{ is_number(" + AD + "['t']) }}", "{{ " + AD + "['t'] | float }}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

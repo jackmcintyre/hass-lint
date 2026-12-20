@@ -318,3 +318,139 @@ def test_strptime_is_blamed_not_as_timestamp(repo, capsys):
                 state: "{{{{ as_timestamp(strptime({P}, '%H:%M')) | int }}}}"
         """)
     assert found(capsys) == [at(A, 4, "strptime", "T102")]
+
+
+# --- a guard counts only where it IS the test, and covers only the expression it tests (0.8.2) ---------
+
+SD = "state_attr('sun.sun', 'd')"
+_STATE_GUARDS = [
+    "has_value('sensor.power')",
+    "is_number(states('sensor.power'))",
+    "states('sensor.power') is number",
+    "states('sensor.power') | is_number",
+    "'sensor.power' | has_value",
+    "states('sensor.power') not in ['unavailable', 'unknown']",
+    "states('sensor.power') != 'unavailable'",
+]
+_ATTR_GUARDS = [f"{SR} is not none", f"{SR} != none", f"is_number({SR})", f"{SR} is number", f"{SR} | is_number"]
+_GUARDS = [(g, "states('sensor.power') | float") for g in _STATE_GUARDS] + [(g, f"{SR} | float") for g in _ATTR_GUARDS]
+
+
+def _conversions(text):
+    from hass_lint.beyond import scan_jinja
+
+    return len(scan_jinja(text, "t.jinja")[1])
+
+
+def _shapes(test, read):
+    """The same test written as an `{% if %}` and as an inline `if`."""
+    return [f"{{% if {test} %}}{{{{ {read} }}}}{{% endif %}}", f"{{{{ {read} if {test} else 0 }}}}"]
+
+
+@pytest.mark.parametrize(("guard", "read"), _GUARDS)
+@pytest.mark.parametrize("wrap", [
+    "iif({g}, false, true)",
+    "iif({g}, true, false)",
+    "[{g}]",
+    "'{g}'",
+    "{g} == (1 == 2)",
+    "{g} is sameas false",
+    "({g} == false)",
+    "not {g}",
+    "{g} | bool == false",
+])
+def test_a_guard_nested_where_it_does_not_gate_the_read_is_not_a_guard(guard, read, wrap):
+    for text in _shapes(wrap.format(g=guard), read):
+        assert _conversions(text) == 1, text
+
+
+@pytest.mark.parametrize(("guard", "read"), _GUARDS)
+@pytest.mark.parametrize("wrap", [
+    "{g}",
+    "({g})",
+    "{g} == true",
+    "({g}) == true",
+    "{g} and true",
+    "true and {g}",
+    "x and {g} and y",
+    "{g} or {g}",
+])
+def test_a_guard_that_is_the_test_or_a_side_of_an_and_chain_still_guards(guard, read, wrap):
+    for text in _shapes(wrap.format(g=guard), read):
+        assert _conversions(text) == 0, text
+
+
+@pytest.mark.parametrize(("guard", "read"), _GUARDS)
+def test_a_negated_test_guards_the_else_branch(guard, read):
+    assert _conversions(f"{{% if not ({guard}) %}}0{{% else %}}{{{{ {read} }}}}{{% endif %}}") == 0
+    assert _conversions(f"{{% if x %}}0{{% elif {guard} and {read} > 0 %}}1{{% endif %}}") == 0
+
+
+def test_an_and_chain_guards_what_follows_the_guard_but_not_inside_a_call():
+    assert _conversions(f"{{{{ has_value('sensor.power') and {P} | float > 3 }}}}") == 0
+    assert _conversions(f"{{{{ iif(has_value('sensor.power'), false, true) and {P} | float > 3 }}}}") == 1
+    assert _conversions(f"{{{{ iif(has_value('sensor.power') and {P} | float > 3, 1, 0) }}}}") == 0
+
+
+@pytest.mark.parametrize("guard", [f"{SD} is not none", f"{SD} != none", f"is_number({SD})", f"{SD} is number",
+                                   f"{SD} | is_number", f"{SD} is not none and true"])
+@pytest.mark.parametrize("read", [f"{SD}['t'] | float", f"{SD}.t | float", f"{SD}['t']['u'] | float",
+                                  f"{SD}.get('t') | float", f"float({SD}['t'])"])
+def test_a_guard_on_an_attribute_does_not_cover_a_value_derived_from_it(guard, read):
+    for text in _shapes(guard, read):
+        assert _conversions(text) == 1, text
+
+
+@pytest.mark.parametrize("guard", [f"is_number({SD}['t'])", f"is_number( {SD} [ 't' ] )", f"has_value('sun.sun')",
+                                   f"is_number(states('sun.sun'))"])
+def test_a_guard_on_the_derived_value_itself_or_on_the_state_still_covers_it(guard):
+    for text in _shapes(guard, f"{SD}['t'] | float"):
+        assert _conversions(text) == 0, text
+
+
+def test_a_guard_on_one_derived_value_does_not_cover_another():
+    for text in _shapes(f"is_number({SD}['u'])", f"{SD}['t'] | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(f"is_number({SD}['t'])", f"{SD}['t']['u'] | float"):
+        assert _conversions(text) == 1, text
+
+
+def test_the_dotted_attribute_form_is_derived_too():
+    sd = "states.sun.sun.attributes.d"
+    for text in _shapes(f"{sd} is not none", f"{sd}['t'] | float"):
+        assert _conversions(text) == 1, text
+    for text in _shapes(f"{sd} is not none", f"{sd} | float"):
+        assert _conversions(text) == 0, text
+
+
+@pytest.mark.parametrize("test", [
+    f"{{{{ iif({SR} is not none, false, true) }}}}",
+    f"{{{{ iif(is_number({SR}), false, true) }}}}",
+    f"{{{{ [{SR} is not none] }}}}",
+    f"{{{{ {SR} is not none == (1 == 2) }}}}",
+    f"{{{{ is_number({SR}) is sameas false }}}}",
+    f"{{{{ is_number({SR}) == (1 == 2) }}}}",
+])
+def test_availability_guard_nested_where_it_gates_nothing_is_not_a_guard(repo, capsys, test):
+    _avail(repo, test)
+    assert len(found(capsys)) == 1
+
+
+@pytest.mark.parametrize("test", [
+    f"{{{{ {SD} is not none }}}}",
+    f"{{{{ is_number({SD}) }}}}",
+    f"{{{{ is_number({SD}['u']) }}}}",
+    f"{{{{ has_value('sun.sun') }}}}",
+])
+def test_availability_on_an_attribute_does_not_guard_a_value_derived_from_it(repo, capsys, test):
+    _avail(repo, test, state=f"{{{{ {SD}['t'] | float }}}}")
+    assert len(found(capsys)) == 1
+
+
+@pytest.mark.parametrize("test", [
+    f"{{{{ is_number({SD}['t']) }}}}",
+    f"{{{{ is_number({SD}['t']) and true }}}}",
+])
+def test_availability_on_the_derived_value_guards_it(repo, capsys, test):
+    _avail(repo, test, state=f"{{{{ {SD}['t'] | float }}}}")
+    assert found(capsys) == []

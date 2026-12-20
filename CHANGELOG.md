@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2
+
+- T102: a guard counts only where it gates the read. It must be the whole test, or one side of a top-level `and` chain in the test (including the `{% else %}` of a negated test). A guard inside a call (`iif(has_value(x), false, true)`), a list, a string, or compared to anything but true (`is_number(x) == (1 == 2)`, `... is sameas false`) is not a guard. This holds for every guard form (`has_value`, `is_number`, `x is number`, the filter forms, `not in [...]`, `!= 'unavailable'`, `is not none`, `!= none`), in an `{% if %}`, an inline `if`, an `and` chain and a template entity's `availability`. Before, a guard anywhere in the test counted, so `iif(state_attr('x.y', 'a') is not none, false, true)`, true exactly when the attribute is missing, hid a read of it.
+- T102: a guard covers the expression it tests, not values derived from it. `state_attr('x.y', 'd') is not none` (or `is_number(state_attr('x.y', 'd'))`) no longer hides `state_attr('x.y', 'd')['t'] | float` or `.t`; `is_number(state_attr('x.y', 'd')['t'])` does, and so does a guard on the entity's state (`has_value('x.y')`), as before.
+- Both changes only add findings, where a guard never gated the read. On a public corpus of 11 configs, no T102 finding is added or removed.
+
 ## 0.8.1
 
 - T102: `is not none` and `!= none` on an attribute are guards. In a template entity's `availability`, written as one `{{ ... }}` test, `state_attr('x.y', 'a') is not none` (also `!= none`, and `states.x.y.attributes.a`) guards reads of that attribute in the entity's state and attributes, per attribute: a guard on another attribute, on another entity or on the state does not count. `and` guards every side; `or` guards only what every side guards; `is none`, `== none` and `not (... is not none)` do not guard; MQTT's `availability_template` still does not gate `value_template`. The same form guards in the test of an `{% if %}`/`{% elif %}`, an inline `... if ...` and earlier in an `and` chain, and the `{% else %}` of `{% if state_attr(...) is none %}` is guarded. `states(x) is not none` is not a guard: a state is `'unknown'`, never none. Each change only removes false alarms. Found in a hand-triage of 60 T102 hits on a public corpus (2 of the 3 false ones).
