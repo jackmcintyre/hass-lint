@@ -300,15 +300,25 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
         path = re.search(r"(?<![\w.])(?:\w+\.)+$", e[: m.start()]) if not m.group(0).startswith("states") else None
         read = (path.group(0) if path else "") + m.group(0).rstrip("( ")
         return STATE, read + ("(...)" if m.group(0).rstrip().endswith("(") else ""), (), ()
-    if _NAME.fullmatch(e):
+    tailed = _NAME_TAIL.fullmatch(e)
+    if _NAME.fullmatch(e) or tailed:
+        name = tailed.group(1) if tailed else e
         path_at = _path(sets, at)
         memo = sets.memo if hasattr(sets, "memo") else {}
-        for _name, expr, offset, path, raw in sets.before(e, at):
+        for _name, expr, offset, path, raw in sets.before(name, at):
             if any(kind == "for" and frame not in path_at for frame in path for kind in (frame[2],)):
                 continue  # a set inside a {% for %} does not leak out of the loop (Jinja scoping)
             if offset not in memo:  # a set's own origin never changes: classify it once
                 memo[offset] = _classify(expr, sets, offset, depth + 1)
             kind, read, via, raws = memo[offset]
+            if tailed:
+                # A sub-item of a variable (`f['t']`) is read from state only if the variable holds one attribute
+                # (or a sub-item of it), so the sub-item is a value the attribute's own guards do not cover.
+                if kind == STATE and _attr_value((raw, *raws)[-1]):
+                    return kind, read, (name, *via), (raw, *raws)
+                if kind == STATE or path == path_at[: len(path)]:
+                    return UNKNOWN, "", (), ()
+                continue
             if kind == STATE:
                 return kind, read, (e, *via), (raw, *raws)
             if path == path_at[: len(path)]:
@@ -338,14 +348,17 @@ def _path(sets, at):
 # branch of an `{% if %}`/`{% elif %}` whose test it is in, the left side of an inline `A if TEST else B`,
 # or later in the same `and` chain (`and` short-circuits).
 _ID_IN = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)", re.IGNORECASE)
-_VAR_ID = re.compile(r"(?<![\w.])(?:states|state_attr|is_state|is_state_attr|has_value)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
+_VAR_ID = re.compile(r"(?<![\w.])(?:states|is_state|has_value)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
-_SUBJECT = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
+# A subject takes sub-item access (`f['t'] is number`) only where a missing key, which is Undefined, makes the test
+# false. `f['t'] not in [...]` and `f.t != 'unavailable'` are true for it, so those two take a subject without one.
+_SUBJECT_ONLY = r"([A-Za-z_][\w.]*(?:\([^()]*\))?)"
+_SUBJECT = _SUBJECT_ONLY[:-1] + r"(?:\s*\[[^\[\]]*\]|\s*\.\s*\w+(?:\s*\([^()]*\))?)*)"
 _IS_NUMBER = re.compile(_SUBJECT + r"\s+is\s+number\b")
 _GUARD_FILTER = re.compile(r"(?:(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|" + _SUBJECT + r")\s*\|\s*(?:is_number|has_value)\b",
                            re.IGNORECASE)  # `x | is_number`, `'sensor.a' | has_value`: HA's filter forms
-_NOT_IN = re.compile(_SUBJECT + r"\s+not\s+in\s*\[([^\]]*)\]")
-_NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
+_NOT_IN = re.compile(_SUBJECT_ONLY + r"\s+not\s+in\s*\[([^\]]*)\]")
+_NOT_EQ = re.compile(_SUBJECT_ONLY + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 # `state_attr(x, 'a') is not none` and `!= none`: an attribute is None when it is missing, so this guards it. A
 # state is never None (`states(x)` is 'unknown'), so `states(x) is not none` is always true and guards nothing.
 _ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
@@ -354,9 +367,12 @@ _ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w
 _NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
 _ATTR_ID = re.compile(
     r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
-    r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)",
+    r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)"
+    r"|state_attr\s*\(\s*(?P<vi>[A-Za-z_]\w*)\s*,\s*(?P<vn>[^(),]+?)\s*\)",
     re.IGNORECASE,
 )
+# A variable followed by sub-item access: `f['t']`, `f.t`, `f.get('t')`.
+_NAME_TAIL = re.compile(r"([A-Za-z_]\w*)((?:\s*\[[^\[\]]*\]|\s*\.\s*\w+(?:\s*\([^()]*\))?)+)")
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
 _BREAK = re.compile(r"\b(?:or|if|elif|else)\b")
 _AND = re.compile(r"\band\b")
@@ -370,14 +386,8 @@ _CALLEE = re.compile(r"(?:(?<![\w.])(?!(?:and|or|not|if|else|in|is)\b)[A-Za-z_][
 _DICT_METHODS = frozenset(n for n in dir(dict) if not n.startswith("_"))
 
 
-def _attr_tail(expr: str, m) -> tuple[int, str]:
-    """For an attribute read matched by `_ATTR_ID` or `_AV_KEY`: where the read itself ends, and the sub-item
-    access that follows it (`['t']`, `.t`, `.get('t')`) with spaces dropped, or "" if the read stands alone.
-    Something with a tail is a value derived from the attribute, not the attribute."""
-    attr_end = end = m.end()
-    if m.group("ai"):
-        close = re.compile(r"\s*\)").match(expr, end)
-        attr_end = end = close.end() if close else end
+def _tail_end(expr: str, end: int) -> int:
+    """Where the sub-item access (`['t']`, `.t`, `.get('t')`) that starts at `end` stops."""
     while True:
         j = end
         while j < len(expr) and expr[j].isspace():
@@ -385,51 +395,120 @@ def _attr_tail(expr: str, m) -> tuple[int, str]:
         if expr.startswith("[", j):
             k = _close(expr[j:])
             if k < 0:
-                break
+                return end
             j += k + 1
         elif expr.startswith(".", j):
             name = re.compile(r"\.\s*\w+").match(expr, j)
             if not name:
-                break
+                return end
             j = name.end()
             if expr.startswith("(", j):
                 k = _close(expr[j:])
                 if k < 0:
-                    break
+                    return end
                 j += k + 1
         else:
-            break
+            return end
         end = j
-    tail = re.sub(r"\s+", "", expr[attr_end:end]).replace('"', "'")
-    # ['t'] is .t, except for a name `.t` would read as a dict method (`d.items` is the method, `d['items']` the key)
-    return attr_end, re.sub(r"\[('[A-Za-z_]\w*')\]",
-                            lambda t: t.group(0) if t.group(1)[1:-1] in _DICT_METHODS else "." + t.group(1)[1:-1], tail)
 
 
-def _keys(expr: str, read: bool = False) -> set[str]:
-    """What an expression is about: `e:<entity id>` for each id in it, `n:<name>` if it is a variable. An
-    attribute is `a:<id>:<attr>`, and a value derived from it (`state_attr(x, 'a')['t']`) is
-    `x:<id>:<attr>:<tail>`, which only that same value matches. A guard names an id inside an attribute read as
-    `ea:<id>`; a read carries `e:<id>` for every id (a guard on the state covers it) and `ea:<id>` unless it
-    is derived from an attribute."""
+def _norm_tail(tail: str) -> str:
+    """Sub-item access with spaces dropped and one spelling per item: `['t']`, `.get('t')` and `.t` are the
+    same item, except where `.t` would read as a dict method (`d.items` is the method, `d['items']` the key)."""
+    tail = re.sub(r"\s+", "", tail).replace('"', "'")
+    tail = re.sub(r"\.get\(('[A-Za-z_]\w*')\)", r"[\1]", tail)
+    return re.sub(r"\[('[A-Za-z_]\w*')\]",
+                  lambda t: t.group(0) if t.group(1)[1:-1] in _DICT_METHODS else "." + t.group(1)[1:-1], tail)
+
+
+def _attr_tail(expr: str, m) -> tuple[int, int, str]:
+    """For an attribute read matched by `_ATTR_ID` or `_AV_KEY`: where the read itself ends, where the sub-item
+    access after it ends, and that access (`.t` for `['t']`, `.t` or `.get('t')`), or "" if the read stands alone.
+    Something with a tail is a value derived from the attribute, not the attribute."""
+    attr_end = m.end()
+    if m.group("ai"):
+        close = re.compile(r"\s*\)").match(expr, attr_end)
+        attr_end = close.end() if close else attr_end
+    end = _tail_end(expr, attr_end)
+    return attr_end, end, _norm_tail(expr[attr_end:end])
+
+
+def _attr_value(raw: str) -> bool:
+    """Whether `raw` is one attribute of one entity, possibly with sub-item access, and nothing else."""
+    raw = _unwrap(raw.strip())
+    m = _ATTR_ID.match(raw)
+    return bool(m) and not raw[_attr_tail(raw, m)[1]:].strip()
+
+
+def _tail_of(raw: str) -> str:
+    """The sub-item access in `f['t']`, normalised; "" for anything that is not a variable with a tail."""
+    m = _NAME_TAIL.fullmatch(_unwrap(raw.strip()))
+    return _norm_tail(m.group(2)) if m else ""
+
+
+def _keys(expr: str) -> set[str]:
+    """What an expression is about, for matching a guard to a read. `e:<id>` is an entity's state, and `n:<name>` a
+    variable (or the entity whose id it holds, in `states(x)`). An attribute is `a:<id>:<attr>`, and a value
+    derived from it (`state_attr(x, 'a')['t']`) is `x:<id>:<attr>:<tail>`; a variable's sub-item is
+    `nx:<name>:<tail>`. Each is matched only by the same key: a guard on the state does not cover an attribute,
+    a guard on an attribute does not cover another, nor the state, nor a value derived from it."""
     out, spans = set(), []
     for m in _ATTR_ID.finditer(expr):  # one attribute of an entity: what `x is not none` guards
-        ident, attr = (m.group("ai") or m.group("di")).lower(), m.group("an") or m.group("dn")
-        end, tail = _attr_tail(expr, m)
+        if m.group("vi"):  # the id is in a variable: key it by the variable and the attribute as written
+            ident, attr = m.group("vi"), re.sub(r"\s+", "", m.group("vn")).replace('"', "'")
+        else:
+            ident, attr = (m.group("ai") or m.group("di")).lower(), m.group("an") or m.group("dn")
+        end, _tail_stop, tail = _attr_tail(expr, m)
         out.add(f"x:{ident}:{attr}:{tail}" if tail else f"a:{ident}:{attr}")
-        spans.append((m.start(), end, bool(tail)))
+        spans.append((m.start(), end))
     for m in _ID_IN.finditer(expr):
-        ident = (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower()
-        inside = [derived for lo, hi, derived in spans if lo <= m.start() < hi]
-        if read or not inside:
-            out.add("e:" + ident)
-        if (inside and not read) or (read and not any(inside)):
-            out.add("ea:" + ident)
+        if not any(lo <= m.start() < hi for lo, hi in spans):
+            out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
     if _NAME.fullmatch(expr.strip()):
         out.add("n:" + expr.strip())
-    for m in _VAR_ID.finditer(expr):  # `states(x)`, `state_attr(x, ...)`: the entity id is in variable x
+    named = _NAME_TAIL.fullmatch(expr.strip())
+    if named:
+        out.add(f"nx:{named.group(1)}:{_norm_tail(named.group(2))}")
+    for m in _VAR_ID.finditer(expr):  # `states(x)`: the entity id is in variable x
         out.add("n:" + m.group(1))
     return out
+
+
+_LITERAL_ID = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1", re.IGNORECASE)
+
+
+def _literal_id(key: str, sets, at: int) -> set[str]:
+    """A guard on an attribute of an id held in a variable (`a:x:'v'`), as the same attribute of the literal id
+    when `{% set x = 'sensor.a' %}`, so it covers a read written with the literal."""
+    kind, _, rest = key.partition(":")
+    if kind not in ("a", "x") or "." in rest.split(":", 1)[0]:
+        return set()
+    ident, *more = rest.split(":", 2 if kind == "x" else 1)
+    raws = _classify(ident, sets, at)[3]
+    literal = _LITERAL_ID.fullmatch(raws[-1].strip()) if raws else None
+    if not literal:
+        return set()
+    attr = re.fullmatch(r"'(\w+)'", more[0])
+    return {":".join([kind, literal.group(2).lower(), attr.group(1) if attr else more[0], *more[1:]])} if attr else set()
+
+
+def _chain_tail(operand_raw: str, raws: tuple) -> str:
+    """The sub-item access a value read through variables carries over its origin: `g | float` after
+    `set g = f['t']` and `set f = state_attr(...)` is `.t` of the attribute."""
+    return "".join(_tail_of(r) for r in reversed((operand_raw, *raws[:-1]))) if raws else ""
+
+
+def _value_keys(operand_raw: str, via: tuple, raws: tuple) -> set[str]:
+    """`_keys` of a value read through variables (`via`, set from `raws`, the last being its origin): the origin
+    with the sub-item access the variables add, and each variable by the value it holds at that point."""
+    if not raws:
+        return _keys(operand_raw)
+    out, over = set(), _tail_of(operand_raw)  # `over`: the sub-item access the read applies to the variable's value
+    for k, name in enumerate(via):
+        out.add(f"nx:{name}:{over}" if over else f"n:{name}")
+        over = (_tail_of(raws[k]) if k < len(raws) - 1 else "") + over
+    total = over
+    return out | _keys(raws[-1] + total)
 
 
 def _trim(raw: str) -> str:
@@ -476,7 +555,7 @@ def avail_keys(expr: str) -> set[str]:
     for m in _AV_KEY.finditer(expr):
         if m.group("ai") or m.group("di"):
             ident, attr = (m.group("ai") or m.group("di")).lower(), m.group("an") or m.group("dn")
-            tail = _attr_tail(expr, m)[1]
+            tail = _attr_tail(expr, m)[2]
             out.add(f"avx:{ident}:{attr}:{tail}" if tail else f"av:{ident}:{attr}")
         else:
             out.add("av:" + (m.group("si") or m.group("fi") or m.group("oi")).lower())
@@ -502,8 +581,7 @@ def avail_guards(raw: str) -> set[str]:
     def covered(k):  # a derived value (`avx:`) only by a guard on that same value
         if k.startswith("avx:"):
             return "x:" + k[4:] in entities
-        eid = k.split(":")[1]
-        return "e:" + eid in entities or "ea:" + eid in entities or (k.count(":") == 2 and "a:" + k[3:] in entities)
+        return "a:" + k[3:] in entities if k.count(":") == 2 else "e:" + k.split(":")[1] in entities
 
     return {k for k in avail_keys(part) if covered(k)}
 
@@ -563,10 +641,10 @@ def _guard_subjects(raw: str) -> set[str]:
         out |= {"e:" + m.group(2).lower()} if m.group(2) else _keys(m.group(3))
     m = _NOT_IN.match(raw)
     if m and whole(m.end()) and re.search(r"unavailable|unknown", m.group(2)):
-        out |= _keys(m.group(1))
+        out |= {k for k in _keys(m.group(1)) if not k.startswith("nx:")}  # `f.t`: a sub-item, which may be Undefined
     m = _NOT_EQ.match(raw)
     if m and whole(m.end()):
-        out |= _keys(m.group(1))
+        out |= {k for k in _keys(m.group(1)) if not k.startswith("nx:")}
     m = _NOT_NONE.match(raw)
     if m and whole(m.end()):
         out |= {k for k in _keys(m.group(1)) if k.startswith("a:")}
@@ -778,14 +856,18 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
         if kind != STATE:
             return
-        if outer and avail_keys(" ".join([operand_raw, *raws])) & outer:
+        tail = _chain_tail(operand_raw, raws)
+        if outer and avail_keys(raws[-1] + tail if tail else " ".join([operand_raw, *raws])) & outer:
             return  # the entity's availability template tested this very state or attribute
-        keys = _keys(operand_raw, True).union(*(_keys(r, True) for r in raws), {"n:" + v for v in via})
+        keys = _value_keys(operand_raw, via, raws)
         if not keys & guards:
-            # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too.
-            for g in [g for g in guards if g.startswith("n:")]:
-                _k, _r, _v, g_raws = _classify(g[2:], sets.get(sc, Sets()), at)
-                guards = guards | set().union(*(_keys(r) for r in g_raws))
+            # An alias: `{% set v = states('sensor.a') %}{% if is_number(v) %}` guards sensor.a too, and
+            # `is_number(f['t'])` guards the same sub-item of the attribute `f` holds.
+            guards = guards | {k for g in guards for k in _literal_id(g, sets.get(sc, Sets()), at)}
+            for g in [g for g in guards if g.startswith(("n:", "nx:"))]:
+                var, _, sub = g.split(":", 1)[1].partition(":")
+                _k, _r, g_via, g_raws = _classify(var + sub, sets.get(sc, Sets()), at)
+                guards = guards | _value_keys(var + sub, g_via, g_raws)
         if keys & guards:
             return  # a guard on this entity or variable runs first
         line, col = pos(line_at)
