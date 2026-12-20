@@ -351,7 +351,8 @@ _NOT_EQ = re.compile(_SUBJECT + r"\s*!=\s*(['\"])(?:unavailable|unknown)\2")
 _ATTR = r"state_attr\s*\([^()]*\)|states\.[a-z0-9_]+\.[a-z0-9_]+\.attributes\.\w+"
 # Case matters: Jinja's only test is `none` (`is not None` raises "No test named 'None'"), `None` is a literal
 # (`!= None` works), and `NONE` is an undefined name, so `!= NONE` is always true.
-_NOT_NONE = re.compile(r"(?<![\w.])(" + _ATTR + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
+_TAIL = r"(?:\s*\[[^\[\]]*\]|\s*\.\s*\w+(?:\([^()]*\))?)*"  # a sub-item of the attribute: `['t']`, `.t`
+_NOT_NONE = re.compile(r"(?<![\w.])((?:" + _ATTR + r")" + _TAIL + r")\s*(?:is\s+not\s+none|!=\s*(?:none|None))\b")
 _ATTR_ID = re.compile(
     r"state_attr\s*\(\s*(['\"])(?P<ai>[a-z0-9_]+\.[a-z0-9_]+)\1\s*,\s*(['\"])(?P<an>\w+)\3"
     r"|states\.(?P<di>[a-z0-9_]+\.[a-z0-9_]+)\.attributes\.(?P<dn>\w+)",
@@ -360,6 +361,7 @@ _ATTR_ID = re.compile(
 _INLINE_IF = re.compile(r"\bif\b(?P<test>.*?)\belse\b", re.DOTALL)
 _BREAK = re.compile(r"\b(?:or|if|elif|else)\b")
 _AND = re.compile(r"\band\b")
+_SET_HEAD = re.compile(r"\s*[-+]?\s*set\s+[\w.]+\s*=(?!=)")
 # What makes `(` a call's bracket: a name (not a keyword such as `and`) or a closing bracket before it.
 _CALLEE = re.compile(r"(?:(?<![\w.])(?!(?:and|or|not|if|else|in|is)\b)[A-Za-z_][\w.]*|[)\]])\s*$")
 
@@ -394,7 +396,8 @@ def _attr_tail(expr: str, m) -> tuple[int, str]:
         else:
             break
         end = j
-    return attr_end, re.sub(r"\s+", "", expr[attr_end:end]).replace('"', "'")
+    tail = re.sub(r"\s+", "", expr[attr_end:end]).replace('"', "'")
+    return attr_end, re.sub(r"\[('[A-Za-z_]\w*')\]", lambda t: "." + t.group(1)[1:-1], tail)  # ['t'] is .t
 
 
 def _keys(expr: str, read: bool = False) -> set[str]:
@@ -423,9 +426,15 @@ def _keys(expr: str, read: bool = False) -> set[str]:
     return out
 
 
+def _trim(raw: str) -> str:
+    """A test without the whitespace control (`{{- ... -}}`, `{% if ... +%}`) a tag may carry at its edges."""
+    return raw.strip().strip("-+ \t\r\n")
+
+
 def _test_guards(raw: str) -> set[str]:
     """Subjects a test guards. Joined by `or`, only what every side guards; joined by `and`, what any
     side guards; `not (...)` guards nothing."""
+    raw = _trim(raw)
     masked = _mask_strings(raw)
     flat = _flat(masked)
     for word in ("or", "and"):
@@ -470,6 +479,7 @@ def avail_keys(expr: str) -> set[str]:
 
 def avail_guards(raw: str) -> set[str]:
     """`avail_keys` a test guards, joined as `_test_guards` joins them: `or` keeps what every side guards."""
+    raw = _trim(raw)
     masked = _mask_strings(raw)
     flat = _flat(masked)
     for word in ("or", "and"):
@@ -496,6 +506,7 @@ def _false_guards(raw: str) -> set[str]:
     """Subjects guarded once a test is known to be false, which is when a later `elif`/`else` runs.
     `not G` false means G holds; `A or B` false means both are false; `A and B` false means only that one
     of them is, so it guards what every side guards when false."""
+    raw = _trim(raw)
     masked = _mask_strings(raw)
     flat = _flat(masked)
     for word in ("or", "and"):
@@ -521,13 +532,13 @@ def _false_guards(raw: str) -> set[str]:
 
 
 # What may follow a guard and still leave it the whole test: nothing, or a comparison that keeps it true.
-_TRUE_AFTER = re.compile(r"\s*(?:==\s*(?:true|True)\b|is\s+true\b|!=\s*(?:false|False)\b|is\s+not\s+false\b)?\s*")
+_TRUE_AFTER = re.compile(r"\s*(?:==\s*(?:true|True)\b|is\s+(?:sameas\s+)?true\b|!=\s*(?:false|False)\b|is\s+not\s+(?:sameas\s+)?false\b)?\s*")
 
 
 def _guard_subjects(raw: str) -> set[str]:
     """Subjects a test guards, when the test IS the guard. A guard inside a call (`iif(is_number(x), 0, 1)`), a
     list, a string, or compared to anything but true (`... == (1 == 2)`, `... is sameas false`) gates nothing."""
-    raw, out = raw.strip(), set()
+    raw, out = _trim(raw), set()
 
     def whole(end):  # the guard runs to the end of the test, or to a comparison that keeps it true
         return _TRUE_AFTER.fullmatch(raw, end) is not None
@@ -552,7 +563,7 @@ def _guard_subjects(raw: str) -> set[str]:
         out |= _keys(m.group(1))
     m = _NOT_NONE.match(raw)
     if m and whole(m.end()):
-        out |= {k for k in _keys(m.group(1)) if k.startswith("a:")}
+        out |= {k for k in _keys(m.group(1)) if k.startswith(("a:", "x:"))}
     return out
 
 
@@ -592,6 +603,9 @@ def _and_guard(block: str, masked: str, at: int) -> set[str]:
         start = k + 1
         flat = _flat(masked[start:end])
         cut = 0
+        head = _SET_HEAD.match(flat) if start == 0 else None  # `{% set v = G and use %}`: the chain starts after `=`
+        if head:
+            cut = head.end()
         for m in _BREAK.finditer(flat):
             cut = m.end()
         last_and = None
