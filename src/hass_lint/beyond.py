@@ -312,6 +312,8 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
                 memo[offset] = _classify(expr, sets, offset, depth + 1)
             kind, read, via, raws = memo[offset]
             if tailed:
+                if _norm_tail(tailed.group(2)) == ".state" and _STATE_OBJECT.fullmatch(_unwrap(raw.strip())):
+                    return STATE, _unwrap(raw.strip()) + ".state", (name,), (raw,)  # a state object's own state
                 # A sub-item of a variable (`f['t']`) is read from state only if the variable holds one attribute
                 # (or a sub-item of it), so the sub-item is a value the attribute's own guards do not cover.
                 if kind == STATE and _attr_value((raw, *raws)[-1]):
@@ -973,6 +975,8 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 mk["accum"] |= names
 
     def live(i):
+        if marks[i]["scope"] != scope:  # a macro body runs wherever the macro is called: a guard outside it says nothing
+            return set()
         return {x for x in stack[i][3] if _guard_name(x) not in marks[i]["dead"]}
 
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
