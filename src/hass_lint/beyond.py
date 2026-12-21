@@ -800,6 +800,23 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
     return out
 
 
+def _guard_name(key: str) -> str:
+    """The variable a guard key is about (`n:x`, `nx:x:.t`, `a:x:'v'`), or ""; a literal id or an entity is none."""
+    kind, _, rest = key.partition(":")
+    name = rest.split(":", 1)[0]
+    return name if kind in ("n", "ns", "nn", "in", "ds", "nx", "a", "x") and _NAME.fullmatch(name) else ""
+
+
+def _same_value(old: str, new: str) -> bool:
+    """Whether `{% set x = new %}` after `{% set x = old %}` leaves `x` holding the same thing: the same literal
+    entity id, or the same state object."""
+    old, new = _unwrap(old.strip()), _unwrap(new.strip())
+    a, b = _LITERAL_ID.fullmatch(old), _LITERAL_ID.fullmatch(new)
+    if a and b:
+        return a.group(2).lower() == b.group(2).lower()
+    return bool(_STATE_OBJECT.fullmatch(old)) and old == new
+
+
 def _flat(s: str) -> str:
     """`s` with everything inside brackets blanked, so only its top level is matched."""
     depth, out = 0, []
@@ -943,7 +960,13 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
     # Each block's branch path: the enclosing if/for blocks, as (offset, branch number), and whether
     # an enclosing `if` test guards it.
     # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
-    stack, paths, guarded = [], [], []
+    stack, paths, guarded, last_set = [], [], [], {}
+
+    def revoke(names):  # a guard on a variable stops covering reads once the variable is assigned again
+        for k, (off, br, kind, g, f) in enumerate(stack):
+            stack[k] = (off, br, kind, {x for x in g if _guard_name(x) not in names},
+                        {x for x in f if _guard_name(x) not in names})
+
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-+").strip()
         if _MACRO_OPEN.match(inner):
@@ -964,9 +987,18 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         scopes.append(scope)
         paths.append(tuple((off, br, kind) for off, br, kind, _g, _f in stack))
         guarded.append(own if own is not None else set().union(*(g for *_x, g, _f in stack)))
+        assign = _SET.fullmatch(_mask_strings(text[a:b]))
+        if assign:  # a set after the guard: the guard covers the old value, unless the new one is the same
+            name, raw = assign.group(1), text[a + assign.start(2) : a + assign.end(2)]
+            old = last_set.get((scope, name))
+            if not (old and paths[-1][: len(old[1])] == old[1] and _same_value(old[0], raw)):
+                revoke({name})
+            last_set[scope, name] = (raw, paths[-1])
         if word in ("if", "for"):
             test = inner[2:].rstrip("- ") if word == "if" else ""
             stack.append((a, 0, word, _test_guards(test) if test else set(), _false_guards(test) if test else set()))
+            if word == "for":  # the loop's variables hide a guard on the same name
+                revoke(set(re.findall(r"[A-Za-z_]\w*", inner[3:].split(" in ", 1)[0])))
         if _MACRO_CLOSE.match(inner):
             scope = 0
     block_at = [a for a, _b in blocks]

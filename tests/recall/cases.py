@@ -1135,6 +1135,23 @@ CASES += [
 ]
 
 
+# --- T102: a variable set again between the guard and the read (0.8.5, #18) -------------------------
+CASES += [
+    Case("T102", "macro", "an id variable set to another id after has_value(x) vs set to the same id",
+         macro("{% set i = 'sensor.recall_power' %}{% if has_value(i) %}{% set i = 'sensor.recall_other' %}{{ states(i) | float }}{% endif %}"),
+         macro("{% set i = 'sensor.recall_power' %}{% if has_value(i) %}{% set i = 'sensor.recall_power' %}{{ states(i) | float }}{% endif %}")),
+    Case("T102", "macro", "an id variable set again inside a nested branch (whitespace control) vs set after the read",
+         macro("{% set i = 'sensor.recall_power' %}{% if has_value(i) %}{% if x %}{%- set i = 'sensor.recall_other' -%}{% endif %}{{ states(i) | float }}{% endif %}"),
+         macro("{% set i = 'sensor.recall_power' %}{% if has_value(i) %}{{ states(i) | float }}{% if x %}{%- set i = 'sensor.recall_other' -%}{% endif %}{% endif %}")),
+    Case("T102", "macro", "a value variable set again inside the guarded branch vs another variable set",
+         macro("{% set v = states('sensor.recall_power') %}{% if is_number(v) %}{% set v = states('sensor.recall_other') %}{{ v | float }}{% endif %}"),
+         macro("{% set v = states('sensor.recall_power') %}{% if is_number(v) %}{% set w = states('sensor.recall_other') %}{{ v | float }}{% endif %}")),
+    Case("T102", "macro", "an attribute variable set again after is not none vs not set again",
+         macro("{% set a = " + AX + " %}{% if a is not none %}{% set a = state_attr('sensor.recall_other', 'x') %}{{ a | float }}{% endif %}"),
+         macro("{% set a = " + AX + " %}{% if a is not none %}{{ a | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
