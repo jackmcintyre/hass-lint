@@ -1444,8 +1444,8 @@ def test_a_state_object_variable_set_again_drops_the_guard_on_its_state():
 
 
 @pytest.mark.parametrize(("origin", "count"), [("state_attr('sun.sun', 'd')", 1), ("states.sun.sun.attributes", 0),
-                                                ("this.attributes", 0), ("expand('sun.sun') | first", 0), ("x", 0),
-                                                ("{}", 0), ("states.sun.sun | string", 0)])
+                                                ("this.attributes", 0), ("expand('sun.sun') | map(attribute='state') | first", 0),
+                                                ("x", 0), ("{}", 0), ("states.sun.sun | string", 0)])
 def test_state_of_a_variable_set_from_anything_else_is_reported_as_it_was_in_0_8_5(origin, count):
     # a mapping's `state` key, an expand() element, a filtered value: #22 does not widen to them
     assert _conversions(f"{{% set s = {origin} %}}{{{{ s.state | float }}}}") == count, origin
@@ -1471,3 +1471,44 @@ def test_a_guard_outside_a_macro_still_covers_what_follows_the_macro():
     # only the body leaves the guard's reach: the read after endmacro is in the guarded branch
     assert _conversions("{% if has_value('sun.sun') %}{% macro mm() %}{% endmacro %}{{ states('sun.sun') | float }}{% endif %}") == 0
     assert _conversions("{% if has_value('sun.sun') %}{% macro mm() %}{{ 1 }}{% endmacro %}{{ states('sun.sun') | float }}{% endif %}") == 0
+
+
+@pytest.mark.parametrize("origin", ["expand('sun.sun') | first", "expand('sun.sun') | last", "expand('sun.sun')[0]",
+                                    "states.sun.sun if c else states.sun.moon", "(states.sun.sun if c else this)"])
+def test_state_of_a_variable_holding_one_element_of_expand_or_an_inline_if_of_state_objects_is_read_from_state(origin):
+    # the shapes the guard rules already count as state objects (0.8.4) are reported when unguarded too
+    assert _conversions(f"{{% set s = {origin} %}}{{{{ s.state | float }}}}") == 1, origin
+    for guard in ("is_number(s.state)", "s.state not in ['unknown', 'unavailable']"):
+        for text in _shapes(guard, "s.state | float"):
+            assert _conversions(f"{{% set s = {origin} %}}" + text) == 0, (origin, text)
+
+
+_NESTED = "{% macro i() %}x{% endmacro %}"
+
+
+def test_a_guard_in_a_macro_body_still_covers_a_read_after_an_inner_macro_closes():
+    # the scope after `{% endmacro %}` is the enclosing macro's, not the top level
+    text = ("{% macro o() %}{% if has_value('sun.sun') %}" + _NESTED + "{{ states('sun.sun') | float }}{% endif %}{% endmacro %}{{ o() }}")
+    assert _conversions(text) == 0
+    assert _conversions(text.replace("has_value('sun.sun')", "has_value('moon.moon')")) == 1
+    # and a guard outside the outer macro still does not reach its body, before or after the inner one
+    for body in (_NESTED + "{{ states('sun.sun') | float }}", "{{ states('sun.sun') | float }}" + _NESTED):
+        assert _conversions("{% if has_value('sun.sun') %}{% macro o() %}" + body + "{% endmacro %}{% endif %}") == 1, body
+    # a guard outside both still covers what follows them
+    assert _conversions("{% if has_value('sun.sun') %}{% macro o() %}" + _NESTED + "{% endmacro %}{{ states('sun.sun') | float }}{% endif %}") == 0
+
+
+def test_a_rebind_of_the_guarded_name_in_a_nested_macro_is_followed():
+    # a guard outside, the name set again after the macro definition, the read in the outer body after an inner macro
+    text = ("{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro o() %}" + _NESTED + "{{ states(y) | float }}{% endmacro %}{% endif %}"
+            "{% set y = 'moon.moon' %}{{ o() }}")
+    assert _conversions(text) == 1
+    # a set in the outer body after the inner macro belongs to the outer body, and drops a guard written there
+    text = ("{% macro o(y) %}{% if has_value(y) %}" + _NESTED + "{% set y = 'moon.moon' %}{{ states(y) | float }}{% endif %}{% endmacro %}")
+    assert _conversions(text) == 1
+
+
+def test_a_state_object_set_in_a_macro_is_read_after_an_inner_macro_closes():
+    text = "{% macro o() %}{% set s = states.sun.sun %}" + _NESTED + "{{ s.state | float }}{% endmacro %}"
+    assert _conversions(text) == 1
+    assert _conversions(text.replace("{{ s.state | float }}", "{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")) == 0

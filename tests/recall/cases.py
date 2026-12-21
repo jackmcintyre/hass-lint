@@ -1170,6 +1170,12 @@ CASES += [
     Case("T102", "macro", "a guard outside a macro definition vs the guard inside its body",
          "{% if has_value('sensor.recall_power') %}{% macro recall() %}{{ states('sensor.recall_power') | float }}{% endmacro %}{% endif %}\n",
          "{% macro recall() %}{% if has_value('sensor.recall_power') %}{{ states('sensor.recall_power') | float }}{% endif %}{% endmacro %}\n"),
+    Case("T102", "macro", "a guard outside the outer macro, the read after an inner macro vs a guard in the outer body",
+         "{% if has_value('sensor.recall_power') %}{% macro recall() %}{% macro inner() %}x{% endmacro %}{{ states('sensor.recall_power') | float }}{% endmacro %}{% endif %}\n",
+         "{% macro recall() %}{% if has_value('sensor.recall_power') %}{% macro inner() %}x{% endmacro %}{{ states('sensor.recall_power') | float }}{% endif %}{% endmacro %}\n"),
+    Case("T102", "macro", ".state of a variable set from one element of expand() vs behind is_number",
+         macro("{% set s = expand('sensor.recall_power') | first %}{{ s.state | float }}"),
+         macro("{% set s = expand('sensor.recall_power') | first %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")),
 ]
 
 

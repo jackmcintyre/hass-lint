@@ -498,6 +498,7 @@ def test_a_mapping_taken_out_of_expand_or_an_inline_if_has_a_key_state_that_may_
 SUN, MOON = ("sun.sun", "moon.moon")
 STATE_VARIABLE = [  # the template, and the entities for which the guard passes and the read raises
     ("{% set s = states.sun.sun %}{{ s.state | float }}", {SUN: ("unavailable", {})}),
+    ("{% set s = expand('sun.sun') | first %}{{ s.state | float }}", {SUN: ("unavailable", {})}),
     ("{% set s = states.sun.sun %}{% if has_value('moon.moon') %}{{ s.state | float }}{% endif %}",
      {SUN: ("unavailable", {}), MOON: ("5", {})}),
     ("{% set s = states.sun.sun %}{% if is_number(s.state) %}{% set s = states.moon.moon %}{{ s.state | float }}{% endif %}",
@@ -517,6 +518,8 @@ def test_the_state_of_a_variable_holding_a_state_object_raises_in_HA_when_the_en
     "{% set s = states.sun.sun %}{% if has_value('sun.sun') %}{{ s.state | float }}{% endif %}",
     "{% set s = states.sun.sun %}{% if s.state not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}",
     "{% set s = states.sun.sun %}{{ s.state | float(0) }}",
+    "{% set s = expand('sun.sun') | first %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}",
+    "{% macro o() %}{% if has_value('sun.sun') %}{% macro i() %}x{% endmacro %}{{ states('sun.sun') | float }}{% endif %}{% endmacro %}{{ o() }}",
 ])
 def test_a_guarded_or_defaulted_state_of_a_state_object_variable_never_raises_in_HA(template):
     assert not _flagged(template), template

@@ -312,7 +312,7 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
                 memo[offset] = _classify(expr, sets, offset, depth + 1)
             kind, read, via, raws = memo[offset]
             if tailed:
-                if _norm_tail(tailed.group(2)) == ".state" and _STATE_OBJECT.fullmatch(_unwrap(raw.strip())):
+                if _norm_tail(tailed.group(2)) == ".state" and _is_state_object(raw):
                     return STATE, _unwrap(raw.strip()) + ".state", (name,), (raw,)  # a state object's own state
                 # A sub-item of a variable (`f['t']`) is read from state only if the variable holds one attribute
                 # (or a sub-item of it), so the sub-item is a value the attribute's own guards do not cover.
@@ -958,7 +958,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 hi = mid - 1
         return lo + 1, offset - starts[lo] + 1
 
-    blocks, scope, scopes = list(_blocks(text)), 0, []
+    blocks, scope, scopes, outer_scopes = list(_blocks(text)), 0, [], []  # outer_scopes: the macros we are inside of
     # Each block's branch path: the enclosing if/for blocks, as (offset, branch number), and whether
     # an enclosing `if` test guards it.
     # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
@@ -982,6 +982,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-+").strip()
         if _MACRO_OPEN.match(inner):
+            outer_scopes.append(scope)
             scope = a
         word = inner.split(None, 1)[0] if inner else ""
         if word in ("endif", "endfor") and stack:
@@ -1037,7 +1038,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 for name in names:
                     last_set[scope, name] = ("", paths[-1])
         if _MACRO_CLOSE.match(inner):
-            scope = 0
+            scope = outer_scopes.pop() if outer_scopes else 0
     block_at = [a for a, _b in blocks]
 
     class Sets(list):
