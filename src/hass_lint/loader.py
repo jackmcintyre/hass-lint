@@ -142,6 +142,7 @@ class Tree:
     duplicates: list = field(default_factory=list)  # DuplicateKey, found as each mapping's merges are applied (K203)
     _cache: dict = field(default_factory=dict)
     _stack: list = field(default_factory=list)
+    _dup_seen: set = field(default_factory=set)  # repeats already recorded: a merge bomb repeats one finding millions of times
     _doc: dict = field(default_factory=dict)  # the file being parsed: {id(mapping node): (own keys, merge key, node, checked?)}
 
     def rel(self, path: Path) -> str:
@@ -275,8 +276,10 @@ class Tree:
                     where = (line, key_node.start_mark.column + 1)
                 written = str(key_node.value)
                 logged = str(key) if not isinstance(key, tuple) else written
-                self.duplicates.append(DuplicateKey(rel, written, first, line, *where, first_merged, merged,
-                                                    "" if logged == written else logged))
+                dup = DuplicateKey(rel, written, first, line, *where, first_merged, merged, "" if logged == written else logged)
+                if dup not in self._dup_seen:  # the same finding again adds nothing
+                    self._dup_seen.add(dup)
+                    self.duplicates.append(dup)
             seen[key] = (line, merged)
 
     # --- includes -----------------------------------------------------------

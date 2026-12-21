@@ -656,3 +656,16 @@ def test_a_key_that_cannot_be_constructed_keeps_its_own_error(tree, capsys):
 def test_a_list_that_holds_itself_does_not_hang_k203(tree, capsys):
     code, _, err = tree({"packages/a.yaml": "a: &a [1, *a]\n"}, capsys=capsys)
     assert code == 2 and "internal error" in err
+
+
+def test_k203_a_merge_bomb_records_each_repeat_once(tmp_path):
+    """`a_n: {<<: [*a_n-1, *a_n-1]}` repeats `k` 2**n times as it is flattened; the loader keeps one record per
+    distinct finding, so memory follows the findings and not the flattening. Counted, not measured."""
+    from hass_lint.loader import Tree
+
+    levels = 12
+    lines = ["a0: &a0 {k: 1}"] + [f"a{n}: &a{n} {{<<: [*a{n - 1}, *a{n - 1}]}}" for n in range(1, levels + 1)]
+    (tmp_path / "bomb.yaml").write_text("\n".join(lines) + "\n")
+    tree = Tree(root=tmp_path, boundary=tmp_path)
+    tree.load_file(tmp_path / "bomb.yaml")
+    assert len(tree.duplicates) == levels
