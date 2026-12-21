@@ -1535,3 +1535,587 @@ def test_a_name_called_macro_is_not_a_macro_definition(head):
     # and a real macro after them still scopes
     text = head + "{% if has_value('sun.sun') %}{% macro mm() %}{{ states('sun.sun') | float }}{% endmacro %}{% endif %}"
     assert _conversions(text) == 1
+
+
+# --- 0.8.7: more ways to hold a state object in a variable (#25) -------------------------------------------------
+
+
+@pytest.mark.parametrize("held", [
+    "{% set s = states.sun.sun %}{% set t = s %}",
+    "{% set s = states.sun.sun %}{% set t = s %}{% set u = (t) %}",
+    "{% set s = states['sun.sun'] %}{% set t = s %}",
+    "{% set s = states[\"sun.sun\"] %}",
+    "{% set s = trigger.to_state %}{% set t = s %}",
+    "{% set s = expand('sun.sun') | first %}{% set t = s %}",
+    "{% with s = states.sun.sun %}",
+    "{% with a = 1, s = states.sun.sun %}",
+    "{% with s = states.sun.sun, a = 1 %}",
+    "{% with s=states['sun.sun'] -%}",
+    "{% for s in expand('sun.sun') %}",
+    "{% for s in expand('sun.sun', 'moon.moon') %}",
+    "{% for s in expand(states.group.all) %}",
+    "{% for s in expand(x) %}",
+    "{% for s in states.sensor %}",
+    "{% for s in states.sensor | list %}",
+    "{% for s in states.sensor | sort(attribute='entity_id') | reverse %}",
+    "{% for s in states.sensor | selectattr('entity_id', 'search', 'power') %}",
+    "{% for s in expand('sun.sun') | selectattr('attributes.t', 'defined') | rejectattr('entity_id', 'eq', 'x.y') %}",
+    "{% for s in expand('sun.sun') | selectattr(\"domain\", 'eq', 'sensor') | list %}",
+])
+def test_the_state_of_a_variable_holding_a_state_object_in_any_of_these_ways_is_reported(held):
+    name = "t" if "set t = s" in held else "u" if "set u = " in held else "s"
+    end = "{% endfor %}" if "for s in" in held else "{% endwith %}" if "with" in held else ""
+    for read in (f"{name}.state | float", f"{name}.state | int", f"float({name}.state)", f"{name}['state'] | float",
+                 f"{name}[\"state\"] | float"):
+        assert _conversions(f"{held}{{{{ {read} }}}}{end}") == 1, (held, read)
+    assert _conversions(f"{held}{{{{ {name}.state | float(0) }}}}{end}") == 0
+    assert _conversions(f"{held}{{{{ {name}['state'] | float(0) }}}}{end}") == 0
+    assert _conversions(f"{held}{{{{ {name}.state | round(1) }}}}{end}") == 1
+
+
+@pytest.mark.parametrize("held", [
+    "{% set s = states['sun.sun'] %}",
+    "{% set s = states.sun.sun %}{% set t = s %}",
+    "{% with s = states.sun.sun %}",
+    "{% for s in expand('sun.sun') %}",
+    "{% for s in states.sun %}",
+    "{% for s in states.sun | selectattr('entity_id', 'eq', 'sun.sun') %}",
+])
+@pytest.mark.parametrize("guard", ["is_number({r})", "{r} | is_number", "{r} is number", "{r} != 'unavailable'",
+                                   "{r} not in ['unknown', 'unavailable']"])
+def test_a_guard_on_the_state_of_such_a_variable_covers_it(held, guard):
+    name = "t" if "set t = s" in held else "s"
+    end = "{% endfor %}" if "for s in" in held else "{% endwith %}" if "with" in held else ""
+    for text in _shapes(guard.format(r=f"{name}.state"), f"{name}.state | float"):
+        assert _conversions(held + text + end) == 0, (held, text)
+    for text in _shapes(guard.format(r=f"{name}['state']"), f"{name}['state'] | float"):
+        assert _conversions(held + text + end) == 0, (held, text)
+    for text in _shapes(guard.format(r=f"{name}['state']"), f"{name}.state | float"):
+        assert _conversions(held + text + end) == 0, (held, text)
+
+
+@pytest.mark.parametrize("held", [
+    "{% set s = states['sun.sun'] %}",
+    "{% set s = states.sun.sun %}{% set t = s %}",
+    "{% with s = states.sun.sun %}",
+])
+def test_a_guard_on_the_entity_covers_such_a_variable(held):
+    name = "t" if "set t = s" in held else "s"
+    end = "{% endwith %}" if "with" in held else ""
+    assert _conversions(held + "{% if has_value('sun.sun') %}{{ " + name + ".state | float }}{% endif %}" + end) == 0
+    assert _conversions(held + "{% if has_value('moon.moon') %}{{ " + name + ".state | float }}{% endif %}" + end) == 1
+    assert _conversions(held + "{% if is_number(states('sun.sun')) %}{{ " + name + ".state | float }}{% endif %}" + end) == 0
+
+
+@pytest.mark.parametrize("guard", ["has_value(s.entity_id)", "s.entity_id | has_value", "is_number(states(s.entity_id))",
+                                   "states(s.entity_id) | is_number", "states(s.entity_id) not in ['unknown', 'unavailable']",
+                                   "has_value(s.entity_id) and s.state | float > 1"])
+def test_a_guard_on_the_id_of_a_loop_state_object_covers_its_state(guard):
+    assert _conversions("{% for s in expand('sun.sun') %}{% if " + guard + " %}{{ s.state | float }}{% endif %}{% endfor %}") == 0
+    assert _conversions("{% for s in expand('sun.sun') %}{% if " + guard.replace("s.", "t.") + " %}{{ s.state | float }}{% endif %}{% endfor %}") == 1
+
+
+@pytest.mark.parametrize("loop", [
+    "{% for s in ['1', '2'] %}",
+    "{% for s in x %}",
+    "{% for s in state_attr('sun.sun', 'x') %}",
+    "{% for s in expand('sun.sun') | map(attribute='state') %}",
+    "{% for s in expand('sun.sun') | map(attribute='attributes') %}",
+    "{% for s in expand('sun.sun') | selectattr('state', 'is_number') %}",
+    "{% for s in expand('sun.sun') | selectattr(\"state\") %}",
+    "{% for s in expand('sun.sun') | rejectattr('state', 'in', ['unknown', 'unavailable']) %}",
+    "{% for s in expand('sun.sun') | rejectattr('state.x', 'eq', 1) %}",
+    "{% for s in expand('sun.sun') | selectattr(key) %}",
+    "{% for s in expand('sun.sun') | selectattr() %}",
+    "{% for s in expand('sun.sun') | select('is_number') %}",
+    "{% for s in expand('sun.sun') if is_number(s.state) %}",
+    "{% for s in expand('sun.sun') if s.state != 'unavailable' %}",
+    "{% for s in expand('sun.sun') recursive %}",
+    "{% for s in expand('sun.sun') | first %}",
+    "{% for s in expand('sun.sun')[0] %}",
+    "{% for s in states.sun.sun %}",
+    "{% for s in states.sun.sun.attributes %}",
+    "{% for s in states %}",
+    "{% for s in states.sensor | map(attribute='state') %}",
+    "{% for s in states.sensor | list | first %}",
+    "{% for s in items %}",
+    "{% for k, s in states.sensor %}",
+    "{% for s, k in expand('sun.sun') %}",
+    "{% for s in my_expand('sun.sun') %}",
+    "{% for s in expand %}",
+])
+def test_a_loop_over_anything_else_is_not_a_sequence_of_state_objects(loop):
+    assert _conversions(loop + "{{ s.state | float }}{% endfor %}") == 0, loop
+    assert _conversions(loop + "{{ s['state'] | float }}{% endfor %}") == 0, loop
+    assert _conversions(loop + "{{ s | float }}{% endfor %}") == 0, loop
+
+
+def test_a_state_object_variable_does_not_leave_its_loop_or_with_block():
+    assert _conversions("{% for s in expand('sun.sun') %}{% endfor %}{{ s.state | float }}") == 0
+    assert _conversions("{% with s = states.sun.sun %}{% endwith %}{{ s.state | float }}") == 0
+    assert _conversions("{% for s in expand('sun.sun') %}{% else %}{{ s.state | float }}{% endfor %}") == 0
+    assert _conversions("{% for s in expand('sun.sun') %}{% endfor %}{% set s = states.sun.sun %}{{ s.state | float }}") == 1
+    assert _conversions("{% set s = states.sun.sun %}{% for s in [1] %}{% endfor %}{{ s.state | float }}") == 1
+
+
+def test_a_loop_or_with_variable_hides_an_earlier_one_of_the_same_name():
+    assert _conversions("{% set s = states.sun.sun %}{% for s in x %}{{ s.state | float }}{% endfor %}") == 0
+    assert _conversions("{% set s = states.sun.sun %}{% with s = x %}{{ s.state | float }}{% endwith %}") == 0
+    assert _conversions("{% for s in expand('sun.sun') %}{% for s in x %}{{ s.state | float }}{% endfor %}{% endfor %}") == 0
+    assert _conversions("{% for s in x %}{% for s in expand('sun.sun') %}{{ s.state | float }}{% endfor %}{% endfor %}") == 1
+    assert _conversions("{% set s = x %}{% for s in expand('sun.sun') %}{{ s.state | float }}{% endfor %}") == 1
+    assert _conversions("{% for s in expand('sun.sun') %}{% set s = x %}{{ s.state | float }}{% endfor %}") == 0
+    assert _conversions("{% with a = states.sun.sun %}{% with s = a %}{{ s.state | float }}{% endwith %}{% endwith %}") == 1  # an alias of an outer binding
+
+
+def test_a_loop_guard_on_one_variable_does_not_cover_another():
+    base = "{% for s in expand('sun.sun') %}{% for t in expand('moon.moon') %}"
+    end = "{% endfor %}{% endfor %}"
+    assert _conversions(base + "{% if is_number(s.state) %}{{ t.state | float }}{% endif %}" + end) == 1
+    assert _conversions(base + "{% if is_number(t.state) %}{{ t.state | float }}{% endif %}" + end) == 0
+    assert _conversions(base + "{% if is_number(s.state) %}{{ s.state | float }}{% endif %}" + end) == 0
+    assert _conversions(base + "{% if has_value('sun.sun') %}{{ t.state | float }}{% endif %}" + end) == 1
+
+
+def test_a_loop_over_expand_is_not_covered_by_a_guard_on_the_expanded_entity():
+    # `has_value('group.x')` says nothing about the members' states
+    assert _conversions("{% if has_value('group.x') %}{% for s in expand('group.x') %}{{ s.state | float }}{% endfor %}{% endif %}") == 1
+    assert _conversions("{% if is_number(states('group.x')) %}{% for s in states.group %}{{ s.state | float }}{% endfor %}{% endif %}") == 1
+
+
+def test_a_set_of_a_loop_variable_between_the_guard_and_the_read_drops_the_guard():
+    base = "{% for s in expand('sun.sun') %}{% if is_number(s.state) %}"
+    assert _conversions(base + "{% set s = states.moon.moon %}{{ s.state | float }}{% endif %}{% endfor %}") == 1
+    assert _conversions(base + "{{ s.state | float }}{% endif %}{% endfor %}") == 0
+
+
+def test_a_with_binding_is_known_to_the_block_only_and_not_from_its_own_value():
+    assert _conversions("{% with s = states.sun.sun %}{{ s.state | float }}{% endwith %}{% with s = x %}{{ s.state | float }}{% endwith %}") == 1
+    assert _conversions("{% with s = x %}{{ s.state | float }}{% endwith %}{% with s = states.sun.sun %}{% endwith %}") == 0
+    assert _conversions("{% with t = states.sun.sun, s = t %}{{ s.state | float }}{% endwith %}") == 0  # `t` is not yet bound for `s`
+    assert _conversions("{% with s = states.sun.sun %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}{% endwith %}") == 0
+    assert _conversions("{% with s = states.sun.sun %}{% set s = x %}{{ s.state | float }}{% endwith %}") == 0
+
+
+def test_macro_parameters_stay_an_origin_t102_does_not_see():
+    assert _conversions("{% macro mm(s) %}{{ s.state | float }}{% endmacro %}") == 0
+    assert _conversions("{% macro mm(s) %}{% for t in s %}{{ t.state | float }}{% endfor %}{% endmacro %}") == 0
+    # the macro body is its own scope: a loop or binding outside does not reach it
+    assert _conversions("{% for s in expand('sun.sun') %}{% macro mm() %}{{ s.state | float }}{% endmacro %}{% endfor %}") == 0
+
+
+def test_the_state_key_of_a_variable_that_is_not_a_state_object_is_left():
+    assert _conversions("{% set s = states.sun.sun.attributes %}{{ s['state'] | float }}") == 0
+    assert _conversions("{% set s = state_attr('sun.sun', 'd') %}{{ s['state'] | float }}") == 1  # an attribute: as in 0.8.6
+    assert _conversions("{{ s['state'] | float }}") == 0
+    assert _conversions("{% set s = states.sun.sun %}{{ s['attributes'] | float }}") == 0
+
+
+def test_the_read_of_a_state_object_loop_names_where_it_comes_from():
+    from hass_lint.beyond import scan_jinja
+
+    (c,) = scan_jinja("{% for s in expand('sun.sun') %}{{ s.state | float }}{% endfor %}", "t.jinja")[1]
+    assert c.read == "(expand(...) | first).state" and c.via == ("s",)
+    (c,) = scan_jinja("{% set s = states['sun.sun'] %}{% set t = s %}{{ t.state | float }}", "t.jinja")[1]
+    assert c.read == "states['sun.sun'].state" and c.via == ("t", "s")
+
+
+# --- 0.8.7: a guard on one entity does not cover an inline-if object of two (#26) --------------------------------
+
+_TWO = "{% set s = states.sun.sun if c else states.moon.moon %}"
+
+
+@pytest.mark.parametrize("guard", [
+    "has_value('sun.sun')",
+    "has_value('moon.moon')",
+    "is_number(states('sun.sun'))",
+    "states('moon.moon') | is_number",
+    "states.sun.sun.state is number",
+    "states('sun.sun') not in ['unknown', 'unavailable']",
+    "has_value('sun.sun') or has_value('moon.moon')",
+    "has_value('sun.sun') and c",
+    "has_value('sun.sun') and has_value('sun.moon')",
+    "has_value('sun.sun') | bool",
+])
+def test_a_guard_on_one_entity_does_not_cover_an_inline_if_of_two_state_objects(guard):
+    for text in _shapes(guard, "s.state | float"):
+        assert _conversions(_TWO + text) == 1, text
+        assert _conversions("{% set s = (states.sun.sun if c else states.moon.moon) %}" + text) == 1, text
+        assert _conversions(_TWO + "{% set t = s %}" + text.replace("s.state", "t.state")) == 1, text
+        assert _conversions("{% set s = states.sun.sun if c else states.moon.moon if d else states.sun.sun %}" + text) == 1, text
+
+
+@pytest.mark.parametrize("guard", [
+    "has_value('sun.sun') and has_value('moon.moon')",
+    "is_number(states('sun.sun')) and states('moon.moon') | is_number",
+    "is_number(s.state)",
+    "s.state | is_number",
+    "s.state is number",
+    "s['state'] != 'unavailable'",
+    "s.state not in ['unknown', 'unavailable']",
+    "has_value(s.entity_id)",
+    "is_number(states(s.entity_id))",
+])
+def test_a_guard_on_every_branch_or_on_the_variables_own_state_covers_an_inline_if_of_two_state_objects(guard):
+    for text in _shapes(guard, "s.state | float"):
+        assert _conversions(_TWO + text) == 0, text
+        assert _conversions(_TWO + "{% set t = s %}" + text.replace("s.state", "t.state").replace("s['state']", "t['state']")
+                            .replace("(s.entity_id)", "(t.entity_id)").replace("(s)", "(t)")) == 0, text
+
+
+def test_guards_one_inside_the_other_cover_both_branches_of_an_inline_if():
+    both = "{% if has_value('sun.sun') %}{% if has_value('moon.moon') %}{{ s.state | float }}{% endif %}{% endif %}"
+    assert _conversions(_TWO + both) == 0
+    assert _conversions(_TWO + both.replace("moon.moon", "sun.sun")) == 1
+    assert _conversions(_TWO + "{{ s.state | float if has_value('sun.sun') and has_value('moon.moon') else 0 }}") == 0
+    assert _conversions(_TWO + "{{ has_value('sun.sun') and has_value('moon.moon') and s.state | float }}") == 0
+    assert _conversions(_TWO + "{{ has_value('sun.sun') and s.state | float }}") == 1
+    assert _conversions(_TWO + "{{ s.state | float(0) }}") == 0
+
+
+def test_an_inline_if_that_holds_one_entity_twice_is_covered_by_a_guard_on_it():
+    assert _conversions("{% set s = states.sun.sun if c else states.sun.sun %}{% if has_value('sun.sun') %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% set s = trigger.to_state if c else trigger.to_state %}{% if is_number(trigger.to_state.state) %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% set s = trigger.to_state if c else this %}{% if is_number(trigger.to_state.state) %}{{ s.state | float }}{% endif %}") == 1
+    assert _conversions("{% set s = trigger.to_state if c else this %}{% if is_number(trigger.to_state.state) and is_number(this.state) %}{{ s.state | float }}{% endif %}") == 0
+
+
+def test_a_guard_does_not_cover_the_inline_if_after_the_variable_is_set_to_one_entity():
+    base = _TWO + "{% if has_value('sun.sun') %}"
+    assert _conversions(base + "{% set s = states.sun.sun %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions(base + "{{ s.state | float }}{% endif %}") == 1
+
+
+# --- 0.8.7: a regex test on a state is a guard when its pattern misses the missing values ----------------------------
+
+
+@pytest.mark.parametrize("guard", [
+    "{r} | regex_match('^[0-9.]+$')",
+    "{r} | regex_search('^[0-9]')",
+    "{r} | regex_match('[0-9]')",
+    "{r} | string | regex_match('^[0-9.]+$')",
+    "{r} | string | lower | trim | regex_match('^[0-9.]+$')",
+    "{r} | trim() | regex_search(\"^-?[0-9]\")",
+    "{r} is match('^[0-9.]+$')",
+    "{r} | string is search('^[0-9]')",
+    "{r} | regex_match('^-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?$')",
+    "{r} | regex_match('^\\s*[+-]?\\d')",
+    "{r} | regex_match('^[0-9.]+$', false)",
+    "{r} | regex_match('^[0-9.]+$', ignorecase=False)",
+    "{r} | regex_match('^[0-9.]+$', ignorecase=true) == true",
+    "{r} | regex_match('^[0-9.]+$') is true",
+    "{r} | regex_match('^[0-9.]+$') and x",
+    "x and {r} | regex_match('^[0-9.]+$')",
+    "({r} | regex_match('^[0-9.]+$'))",
+    "{r} | regex_match('^[\\d.]+$')",
+])
+@pytest.mark.parametrize("read", [
+    ("states('sun.sun')", "states('sun.sun') | float"),
+    ("states.sun.sun.state", "states.sun.sun.state | float"),
+    ("s", "{% set s = states('sun.sun') %}s | float"),
+    ("s.state", "{% set s = states.sun.sun %}s.state | float"),
+    ("e.state", "{% for e in expand('sun.sun') %}e.state | float"),
+    ("state_attr('sun.sun', 'x')", "state_attr('sun.sun', 'x') | float"),
+])
+def test_a_regex_test_that_does_not_match_a_missing_value_guards_the_value_it_tests(guard, read):
+    subject, expr = read
+    head, _, expr = expr.rpartition("}")
+    head = head + "}" if head else ""
+    tail = "{% endfor %}" if head.startswith("{% for") else ""
+    for text in _shapes(guard.format(r=subject), expr):
+        assert _conversions(head + text + tail) == 0, (head + text + tail)
+
+
+@pytest.mark.parametrize("guard", [
+    "{r} | regex_match('.*')",
+    "{r} | regex_search('^.*\\d')",
+    "{r} | regex_search('\\d')",
+    "{r} | regex_search('[0-9]')",
+    "{r} | regex_match('^[a-z0-9]')",
+    "{r} | regex_match('^[A-Z]+$')",
+    "{r} | regex_match('^\\d?')",
+    "{r} | regex_match('^\\d*')",
+    "{r} | regex_match('^[0-9]{{0,3}}')",
+    "{r} | regex_match('^[0-9]{{,3}}')",
+    "{r} | regex_match('^[^0-9]')",
+    "{r} | regex_match('^(\\d+|\\d+[.]\\d+)$')",
+    "{r} | regex_match('^[(]\\d+$')",
+    "{r} | regex_match('^\\d|x')",
+    "{r} | regex_match('^(\\d)')",
+    "{r} | regex_match('')",
+    "{r} | regex_match()",
+    "{r} | regex_search('')",
+    "{r} | regex_search('n')",
+    "{r} | regex_search('^u')",
+    "{r} | regex_match('[a-z]+')",
+    "{r} | regex_match('^[A-Z]+$', true)",
+    "{r} | regex_match('^[A-Z]+$', ignorecase=true)",
+    "{r} | regex_match('^none$', true)",
+    "{r} | regex_match('^None$')",
+    "{r} | regex_match('^[0-9.]*$')",
+    "{r} | regex_match('(')",
+    "{r} | regex_match(p)",
+    "{r} | regex_match('^' ~ p)",
+    "{r} | regex_match('^[0-9]+$', p)",
+    "{r} | regex_match('^[0-9]+$', true, 1)",
+    "{r} | regex_match('^[0-9]+$', flags=1)",
+    "{r} | regex_match('^[0-9]+$') | bool",
+    "{r} | regex_match('^[0-9]+$') == false",
+    "{r} | regex_match('^[0-9]+$') == 1",
+    "not {r} | regex_match('^[0-9]+$')",
+    "{r} is not match('^[0-9]+$')",
+    "{r} | regex_match('^[0-9]+$') or x",
+    "{r} | regex_replace('^[0-9]+$', '')",
+    "{r} | regex_findall('^[0-9]+$')",
+    "{r} | regex_findall_index('^[0-9]+$')",
+    "iif({r} | regex_match('^[0-9]+$'), false, true)",
+    "[{r} | regex_match('^[0-9]+$')]",
+    "'{r} | regex_match(1)'",
+    "{r} | default('x') | regex_match('^[0-9]+$')",
+    "{r} | upper | regex_match('^[0-9]+$')",
+])
+def test_a_regex_test_that_may_match_a_missing_value_or_is_negated_or_unresolved_is_not_a_guard(guard):
+    for text in _shapes(guard.format(r="states('sun.sun')"), "states('sun.sun') | float"):
+        assert _conversions(text) == 1, text
+
+
+def test_a_regex_test_guards_only_the_value_it_tests():
+    assert _conversions("{% if states('moon.moon') | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}") == 1
+    assert _conversions("{% if states('sun.sun') | regex_match('^[0-9]+$') %}{{ states('moon.moon') | float }}{% endif %}") == 1
+    assert _conversions("{% if state_attr('sun.sun', 'x') | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}") == 1
+    assert _conversions("{% if states('sun.sun') | regex_match('^[0-9]+$') %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}") == 1
+    # a set between the guard and the read drops it, as for any guard
+    assert _conversions("{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9]+$') %}{% set s = states('moon.moon') %}"
+                        "{{ s | float }}{% endif %}") == 1
+
+
+# --- 0.8.7 review: the regex subject, a pattern that cannot be evaluated, loops filtered or skipped by a test -------------
+
+
+@pytest.mark.parametrize("subject", [
+    "states.sun.sun",
+    "states('sun.sun')[3:]",
+    "states('sun.sun')[0]",
+    "states('sun.sun').upper()",
+    "states('sun.sun').replace('una', '5')",
+    "states('sun.sun').split('a')[0]",
+    "(states.sun.sun)",
+    "state_attr('sun.sun', 'x') | upper",
+    "states.sun.sun.attributes",
+])
+def test_a_regex_test_on_anything_but_the_state_string_is_not_a_guard(subject):
+    for fn in ("regex_match('\\d')", "regex_search('^\\d')"):
+        assert _conversions(f"{{% if {subject} | {fn} %}}{{{{ states('sun.sun') | float }}}}{{% endif %}}") == 1, subject
+    assert _conversions("{% if " + subject + " is match('\\d') %}{{ states('sun.sun') | float }}{% endif %}") == 1, subject
+
+
+@pytest.mark.parametrize("origin", ["states.sun.sun", "trigger.to_state", "this", "expand('sun.sun') | first"])
+def test_a_regex_test_on_a_variable_holding_a_state_object_is_not_a_guard(origin):
+    held = "{% set s = " + origin + " %}"
+    assert _conversions(held + "{% if s | regex_search('^\\d') %}{{ s.state | float }}{% endif %}") == 1
+    assert _conversions(held + "{% if s.state | string | regex_search('^\\d') %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% set s = states('sun.sun') %}{% if s | regex_search('^\\d') %}{{ s | float }}{% endif %}") == 0
+    assert _conversions("{% for s in expand('sun.sun') %}{% if s | regex_search('^\\d') %}{{ s.state | float }}{% endif %}{% endfor %}") == 1
+
+
+@pytest.mark.parametrize("pattern", [
+    "'^a{4294967296}'",
+    "'a{99999999999999999999}'",
+    "'(?P<n>a)(?P<n>b)'",
+    "'(?<=a+)b'",
+    "'[z-a]'",
+    "'\\\\'",
+    "'(' * 3",
+    "'a' * 300",
+    "'x' ~ 'y'",
+    "'^' + '(.*)' * 26 + 'X'",
+    "'^(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)X'",
+])
+def test_a_pattern_that_does_not_start_with_a_digit_is_no_guard_however_odd_it_is(pattern):
+    import time
+
+    template = "{% if states('sun.sun') | regex_match(" + pattern + ") %}{{ states('sun.sun') | float }}{% endif %}"
+    started = time.monotonic()
+    count = _conversions(template)
+    assert time.monotonic() - started < 1.0
+    assert count == 1, pattern
+
+
+def test_a_pattern_no_regex_engine_could_compile_does_not_end_the_run(tmp_path, monkeypatch, capsys):
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "packages" / "p.yaml").write_text(
+        "template:\n  - sensor:\n      - name: a\n        state: \"{{ states('sensor.a') | float }}\"\n"
+        "      - name: b\n        state: \"{% if states('sensor.b') | regex_match('^a{4294967296}') %}{{ states('sensor.b') | float }}{% endif %}\"\n"
+        "      - name: c\n        state: \"{{ states('sensor.c') | float }}\"\n")
+    monkeypatch.chdir(tmp_path)
+    from hass_lint.cli import main
+
+    code = main(["check", str(tmp_path)])
+    out = capsys.readouterr()
+    assert code == 1 and sum(" T102 " in line[:60] for line in out.out.splitlines()) == 3, (code, out)
+    assert "internal error" not in out.err
+
+
+@pytest.mark.parametrize("flt", [
+    "selectattr('entity_id', 'has_value')",
+    "selectattr('entity_id','is_number')",
+    "selectattr('entity_id', 'is_state', 'on')",
+    "selectattr('entity_id', \"is_state\", \"on\")",
+    "selectattr('entity_id', 'is_state', ['on', 'off'])",
+    "selectattr('entity_id', 'is_state', ('on',))",
+    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
+    "rejectattr('entity_id', 'is_state', [\"unavailable\", 'unknown', 'none', ''])",
+])
+@pytest.mark.parametrize("source", ["expand('group.x')", "states.sensor"])
+def test_a_loop_filtered_by_a_test_that_keeps_only_entities_with_a_state_is_left_alone(source, flt):
+    assert _conversions("{% for s in " + source + " | " + flt + " %}{{ s.state | float }}{% endfor %}") == 0
+    assert _conversions("{% for s in " + source + " | " + flt + " | list %}{{ s.state | float }}{% endfor %}") == 0
+    assert _conversions("{% for s in " + source + " | selectattr('attributes.x', 'defined') | " + flt + " %}{{ s.state | float }}{% endfor %}") == 0
+
+
+@pytest.mark.parametrize("flt", [
+    "rejectattr('entity_id', 'has_value')",
+    "rejectattr('entity_id', 'is_number')",
+    "rejectattr('entity_id', 'is_state', ('unknown', 'unavailable'))",  # a tuple: HA's is_state matches a list only, see the render test
+    "rejectattr('entity_id', 'is_state', ['unknown'])",
+    "rejectattr('entity_id', 'is_state', ['unavailable', 'on'])",
+    "rejectattr('entity_id', 'is_state', ['unknown', v])",
+    "rejectattr('entity_id', 'is_state', v)",
+    "rejectattr('entity_id', 'is_state', 'unavailable')",
+    "rejectattr('entity_id', 'is_state', '6')",
+    "selectattr('entity_id', 'is_state', 'unavailable')",
+    "selectattr('entity_id', 'is_state', 'unknown')",
+    "selectattr('entity_id', 'is_state', ['5', 'unknown'])",
+    "selectattr('entity_id', 'is_state', ['on', 'none'])",
+    "selectattr('entity_id', 'is_state', ['on', 'None'])",
+    "selectattr('entity_id', 'is_state', '')",
+    "selectattr('entity_id', 'is_state', [])",
+    "selectattr('entity_id', 'is_state', v)",
+    "selectattr('entity_id', 'is_state', 5)",
+    "selectattr('entity_id', 'is_state', ['on', v])",
+    "selectattr('entity_id', 'is_state')",
+    "selectattr('entity_id', 'is_state', 'on', 'x')",
+    "selectattr('entity_id', 'has_value', 1)",
+    "selectattr('entity_id', 'is_state_attr', 'x', 1)",
+    "selectattr('entity_id', 'number')",
+    "selectattr('entity_id')",
+])
+@pytest.mark.parametrize("source", ["expand('group.x')", "states.sensor"])
+def test_a_loop_filtered_by_any_other_test_on_the_entity_is_reported(source, flt):
+    assert _conversions("{% for s in " + source + " | " + flt + " %}{{ s.state | float }}{% endfor %}") == 1
+
+
+@pytest.mark.parametrize("flt", ["selectattr('entity_id', 'search', 'power')", "rejectattr('entity_id', 'eq', 'x.y')",
+                                 "selectattr('entity_id')", "selectattr('domain', 'eq', 'sensor')"])
+def test_a_loop_filtered_by_something_that_says_nothing_of_the_state_is_followed(flt):
+    assert _conversions("{% for s in expand('group.x') | " + flt + " %}{{ s.state | float }}{% endfor %}") == 1
+
+
+@pytest.mark.parametrize("skip", [
+    "{% if s.state in ['unknown', 'unavailable'] %}{% continue %}{% endif %}",
+    "{% if s.state in ['unknown', 'unavailable'] %}{% break %}{% endif %}",
+    "{% if not is_number(s.state) %}{% continue %}{% endif %}",
+    "{% if not has_value(s.entity_id) %}{% continue %}{% endif %}",
+    "{%- if not has_value(s.entity_id) -%}\n  {%- continue -%}\n{%- endif -%}",
+    "{% if not is_number(states(s.entity_id)) %}\n{% continue %}\n{% endif %}",
+    "{% if s.state == 'unavailable' or s.state == 'unknown' %}{% continue %}{% endif %}",
+    "{% if s.state in ['unknown', 'unavailable'] %}{% continue %}{% endif %}{% set t = 1 %}",
+])
+def test_an_early_continue_on_a_test_of_the_state_guards_the_rest_of_the_loop_body(skip):
+    loop = "{% for s in expand('group.x') %}" + skip + "{{ s.state | float }}{% endfor %}"
+    assert _conversions(loop) == 0, skip
+
+
+@pytest.mark.parametrize("skip", [
+    "{% if not is_number(s.state) %}x{% continue %}{% endif %}",
+    "{% if not is_number(s.state) %}{% continue %}{% else %}{% endif %}",
+    "{% if not is_number(s.state) %}{% continue %}{% elif c %}{% endif %}",
+    "{% if c %}{% if not is_number(s.state) %}{% continue %}{% endif %}{% endif %}",
+    "{% if not is_number(s.state) %}{% if c %}{% continue %}{% endif %}{% endif %}",
+    "{% if not has_value('moon.moon') %}{% continue %}{% endif %}",
+    "{% if not is_number(s.state) %}{% continue %}{% endif %}{% set s = states.sun.sun %}",
+    "{% if is_number(s.state) %}{% continue %}{% endif %}",
+    "{% if not is_number(s.state) %}{% set x = 1 %}{% endif %}",
+    "{% for t in x %}{% if not is_number(s.state) %}{% continue %}{% endif %}{% endfor %}",
+])
+def test_a_jump_that_is_not_the_whole_body_of_a_test_directly_in_the_loop_is_not_a_guard(skip):
+    assert _conversions("{% for s in expand('group.x') %}" + skip + "{{ s.state | float }}{% endfor %}") == 1, skip
+
+
+def test_a_jump_after_the_read_does_not_guard_it():
+    assert _conversions("{% for s in expand('group.x') %}{{ s.state | float }}{% if not is_number(s.state) %}{% continue %}{% endif %}{% endfor %}") == 1
+
+
+@pytest.mark.parametrize("origin", ["state_attr('sun.sun', 'd')", "states.sun.sun.attributes", "{}", "x"])
+def test_has_value_of_an_entity_id_guards_a_state_only_for_a_state_object(origin):
+    for guard in ("has_value(s.entity_id)", "s.entity_id | has_value", "is_number(states(s.entity_id))"):
+        text = "{% set s = " + origin + " %}{% if " + guard + " %}{{ s.state | float }}{% endif %}"
+        assert _conversions(text) == (1 if origin.startswith("state_attr") else 0), text
+    assert _conversions("{% set s = states.sun.sun %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% macro m(s) %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}{% endmacro %}") == 0
+
+
+@pytest.mark.parametrize(("pattern", "count"), [
+    ("^[0-9.]+$", 0), ("^-?[0-9]+(\\.[0-9]+)?$", 0), ("^\\d+\\.?\\d*$", 0), ("^\\d+(?:\\.\\d+){3}$", 0),
+    ("^.*.*.*.*.*.*$", 1), ("^.*.*.*.*.*.*.*X$", 1), ("^\\*\\+\\?\\{$", 1),
+])
+def test_the_shape_rule_reads_the_text_of_the_pattern_only(pattern, count):
+    template = "{% if states('sun.sun') | regex_match('" + pattern + "') %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(template) == count, pattern
+
+
+@pytest.mark.parametrize("pattern", [
+    "'^(?:.*.*){20}X'",
+    "'^(?:.*.*.*.*){40}X'",
+    "'^(?:(?:.*)*)*X'",
+    "'^' + '.*' * 24 + 'X'",
+    "'^' + '.*' * 90 + 'X'",
+    "'^' + '.*?' * 20 + 'X'",
+    "'(.*)' * 26",
+    "'^' + '(.*)' * 26 + 'X'",
+    "'(a*)*b'",
+    "'^(a+)+$'",
+])
+@pytest.mark.parametrize("use", [
+    "| regex_match({p})", "| regex_search({p})", "is match({p})", "is search({p})", "| string | trim | regex_search({p})",
+])
+def test_no_pattern_is_ever_run_so_a_slow_one_lints_in_a_blink_and_is_no_guard(pattern, use):
+    import time
+
+    literal = repr(eval(pattern))
+    template = "{% if states('sun.sun') " + use.format(p=literal) + " %}{{ states('sun.sun') | float }}{% endif %}"
+    _conversions(template)  # warm up
+    started = time.perf_counter()
+    count = _conversions(template)
+    assert time.perf_counter() - started < 0.1, pattern
+    assert count == 1, pattern
+
+
+@pytest.mark.parametrize("origin", [
+    "states('sun.sun').upper()", "states('sun.sun')[3:]", "states('sun.sun') | upper", "states('sun.sun') | replace('a', 'b')",
+    "states.sun.sun | string", "states.sun.sun", "state_attr('sun.sun', 'x') | upper", "states('sun.sun') | float(0)",
+])
+def test_a_variable_set_from_a_transformed_read_is_not_a_regex_subject(origin):
+    text = "{% set v = " + origin + " %}{% if v | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(text) == 1, origin
+    text = "{% set s = " + origin + " %}{% set v = s %}{% if v | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(text) == 1, origin
+
+
+@pytest.mark.parametrize("origin", [
+    "states('sun.sun')", "states('sun.sun') | string", "states('sun.sun') | lower | trim", "states.sun.sun.state",
+    "states.sun.sun.state | string", "state_attr('sun.sun', 'x')", "(states('sun.sun'))",
+])
+def test_a_variable_set_directly_from_a_state_read_is_a_regex_subject(origin):
+    text = "{% set v = " + origin + " %}{% if v | regex_match('^[0-9]+$') %}{{ v | float }}{% endif %}"
+    assert _conversions(text) == 0, origin
+    text = "{% set s = " + origin + " %}{% set v = s %}{% if v | regex_match('^[0-9]+$') %}{{ v | float }}{% endif %}"
+    assert _conversions(text) == 0, origin
+
+
+def test_a_skip_before_the_read_does_not_guard_the_for_else_block():
+    skip = "{% if not has_value('sun.sun') %}{% continue %}{% endif %}"
+    assert _conversions("{% for x in [] %}" + skip + "x{% else %}{{ states('sun.sun') | float }}{% endfor %}") == 1
+    assert _conversions("{% for x in [] %}" + skip + "{{ states('sun.sun') | float }}{% else %}y{% endfor %}") == 0
+    assert _conversions("{% for s in expand('g.g') %}{% if not is_number(s.state) %}{% continue %}{% endif %}x{% else %}"
+                        "{{ states('sun.sun') | float }}{% endfor %}") == 1

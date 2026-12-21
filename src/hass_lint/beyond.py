@@ -18,8 +18,10 @@ docs define for them (HA docs, Dashboards, card pages): `entity`, `entities` (id
 
 from __future__ import annotations
 
+import ast
 import bisect
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -306,14 +308,16 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
         path_at = _path(sets, at)
         memo = sets.memo if hasattr(sets, "memo") else {}
         for _name, expr, offset, path, raw in sets.before(name, at):
-            if any(kind == "for" and frame not in path_at for frame in path for kind in (frame[2],)):
-                continue  # a set inside a {% for %} does not leak out of the loop (Jinja scoping)
+            if any(frame[2] in ("for", "with") and frame not in path_at for frame in path):
+                continue  # a set inside a {% for %} or {% with %} does not leak out of it (Jinja scoping)
             if offset not in memo:  # a set's own origin never changes: classify it once
                 memo[offset] = _classify(expr, sets, offset, depth + 1)
             kind, read, via, raws = memo[offset]
             if tailed:
-                if _norm_tail(tailed.group(2)) == ".state" and _is_state_object(raw):
-                    return STATE, _unwrap(raw.strip()) + ".state", (name,), (raw,)  # a state object's own state
+                if _norm_tail(tailed.group(2)) == ".state" and _holds_state_object(raw, raws):
+                    origin = (raw, *raws)  # a state object's own state, however many variables it passed through
+                    held = _unwrap(origin[-1].strip())
+                    return STATE, (f"({held})" if "|" in _flat(_mask_strings(held)) else held) + ".state", (name, *via), origin
                 # A sub-item of a variable (`f['t']`) is read from state only if the variable holds one attribute
                 # (or a sub-item of it), so the sub-item is a value the attribute's own guards do not cover.
                 if kind == STATE and _attr_value((raw, *raws)[-1]):
@@ -351,6 +355,8 @@ def _path(sets, at):
 # or later in the same `and` chain (`and` short-circuits).
 _ID_IN = re.compile(r"(['\"])([a-z0-9_]+\.[a-z0-9_]+)\1|(?<![\w.])states\.([a-z0-9_]+)\.([a-z0-9_]+)", re.IGNORECASE)
 _VAR_ID = re.compile(r"(?<![\w.])(?:states|is_state|has_value)\s*\(\s*([A-Za-z_]\w*)\s*[,)]")
+# `states(s.entity_id)`, `has_value(s.entity_id)`: the state of the state object `s`, read by its id
+_OWN_ID = re.compile(r"(?<![\w.])(?:states|is_state|has_value)\s*\(\s*([A-Za-z_]\w*)\s*\.\s*entity_id\s*[,)]")
 _GUARD_CALL = re.compile(r"(?<![\w.])(has_value|is_number)\s*\(")
 # A subject takes sub-item access (`f['t'] is number`) only where a missing key, which is Undefined, makes the test
 # false. `f['t'] not in [...]` and `f.t != 'unavailable'` are true for it, so those two take a subject without one.
@@ -475,6 +481,8 @@ def _keys(expr: str) -> set[str]:
         out.add(f"nx:{named.group(1)}:{_norm_tail(named.group(2))}")
     for m in _VAR_ID.finditer(expr):  # `states(x)`: the entity id is in variable x
         out.add("n:" + m.group(1))
+    for m in _OWN_ID.finditer(expr):  # `states(s.entity_id)`: the state of `s`
+        out.add(f"nx:{m.group(1)}:.state")
     return out
 
 
@@ -636,7 +644,8 @@ _GET_LAST = re.compile(r"\.\s*get\s*\([^()]*\)\s*$")
 # attributes). A bare variable's `.state` (`new_state.state`) is decided where its origin is known, see
 # `_deferred_state`. T102 assumes the entity exists (R301 checks it), so `states.x.y.state` is always there.
 _STATE_OBJECT = re.compile(
-    r"trigger\.(?:to_state|from_state)|trigger\.event\.data\.(?:new|old)_state|this|states\.\w+\.\w+")
+    r"trigger\.(?:to_state|from_state)|trigger\.event\.data\.(?:new|old)_state|this|states\.\w+\.\w+"
+    r"|states\[\s*(['\"])[a-z0-9_]+\.[a-z0-9_]+\1\s*\]")
 _STATE_OBJECT_STATE = re.compile("(?:" + _STATE_OBJECT.pattern + r")\.state")
 # What `.get('t')` may be called on without raising: a variable, `state_attr(...)` or an `.attributes` mapping.
 _GET_BASE = re.compile(r"[A-Za-z_]\w*|state_attr\s*\([^()]*\)|(?:\w+\.)*attributes")
@@ -650,6 +659,43 @@ def _own_state(key: str) -> bool:
 
 _EXPAND_ONE = re.compile(r"expand\s*\(")
 _PICK_ONE = re.compile(r"\s*(?:\|\s*(?:first|last)\b|\[\s*-?\d+\s*\])\s*")
+_DOMAIN = re.compile(r"states\.(\w+)(?![\w.(\[])")  # `states.sensor`: every state of a domain, not `states.sensor.x`
+# What may follow `expand(...)` or `states.<domain>` in a `{% for %}` and leave a sequence of state objects. A
+# `selectattr` / `rejectattr` on `state` keeps only some states (`selectattr('state', 'is_number')` is a guard), so
+# it is accepted only on another attribute (`entity_id`, `attributes.x`, `domain`).
+_NOT_A_STATE = ("unknown", "unavailable", "none", "None", "")  # `is_state` values that a missing state may have
+
+
+def _keeps_entities_with_a_state(args: list[str], reject: bool) -> bool:
+    """The test of `selectattr('entity_id', TEST, ...)` or `rejectattr(...)` (`args`: TEST and what follows) keeps only entities
+    that have a state. `selectattr`: `has_value`, `is_number`, or `is_state` with a string literal or a list of them, none of
+    which a missing state may be. `rejectattr`: only `is_state` with a literal list (not a tuple) holding both `unknown` and `unavailable`.
+    `is_state_attr`, a value that is not a literal and every other test keep some that have none."""
+    test = re.fullmatch(r"(['\"])(\w+)\1", args[0]) if args else None
+    if not test:
+        return False
+    if test.group(2) in ("has_value", "is_number"):
+        return len(args) == 1 and not reject
+    if test.group(2) != "is_state" or len(args) != 2:
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            value = ast.literal_eval(args[1])
+    except Exception:
+        return False
+    values = list(value) if isinstance(value, list | tuple) else [value]
+    if not all(isinstance(v, str) for v in values) or not values:
+        return False
+    if reject:
+        # a list only: HA's `is_state` compares a tuple to the state as a whole, so `rejectattr` with one removes nothing
+        return isinstance(value, list) and "unknown" in values and "unavailable" in values
+    return all(v not in _NOT_A_STATE for v in values)
+
+
+_SEQ_FILTER = re.compile(r"\s*\|\s*(selectattr|rejectattr|list|sort|reverse)\b")
+_STATE_ITEM = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\[\s*(['\"])state\2\s*\]")
+_STATE_KEY = re.compile(r"([A-Za-z_]\w*)\s*\[\s*(['\"])state\2\s*\]")  # `s['state']`, the key `_mask_strings` blanked
 
 
 def _is_state_object(raw: str) -> bool:
@@ -662,12 +708,73 @@ def _is_state_object(raw: str) -> bool:
     if m:
         close = _close(raw[m.end() - 1 :])
         return close > 0 and _PICK_ONE.fullmatch(raw, m.end() + close) is not None
+    m = _DOMAIN.match(raw)
+    if m:
+        return _PICK_ONE.fullmatch(raw, m.end()) is not None
     flat = _flat(_mask_strings(raw))
     cond = re.search(r"\sif\s", flat)
     other = re.search(r"\selse\s", flat)
     if cond and other and cond.start() < other.start():
         return _is_state_object(raw[: cond.start()]) and _is_state_object(raw[other.end() :])
     return False
+
+
+def _object_branches(raw: str) -> list[str]:
+    """The state objects an `A if c else B` may hold, each branch on its own; any other value is one."""
+    raw = _unwrap(raw.strip())
+    flat = _flat(_mask_strings(raw))
+    cond = re.search(r"\sif\s", flat)
+    other = re.search(r"\selse\s", flat)
+    if cond and other and cond.start() < other.start():
+        return _object_branches(raw[: cond.start()]) + _object_branches(raw[other.end() :])
+    return [raw]
+
+
+def _state_sequence(masked: str, raw: str) -> str:
+    """For the iterable of a `{% for x in ... %}`: `expand(...) | first` or `states.<domain> | first` (what `x` holds,
+    named as one element of it) when every item is a state object, else "". Accepted: `expand(...)` and `states.<domain>`
+    alone, or followed by `| list`, `| sort(...)`, `| reverse` and `| selectattr(...)` / `| rejectattr(...)` on an
+    attribute other than `state`. Anything else is not proved a sequence of state objects: a variable, a `map`, a `select`,
+    a loop with its own `if` or `recursive`, an `expand` of a filtered value."""
+    s = masked.rstrip()  # `raw` is the same text, so offsets agree
+    lead = len(s) - len(s.lstrip())
+    m = _EXPAND_ONE.match(s, lead)
+    if m:
+        close = _close(s[m.end() - 1 :])
+        if close < 0:
+            return ""
+        end, head = m.end() - 1 + close + 1, "expand(...)"
+    else:
+        m = _DOMAIN.match(s, lead)
+        if not m:
+            return ""
+        end, head = m.end(), f"states.{m.group(1)}"
+    while s[end:].strip():
+        f = _SEQ_FILTER.match(s, end)
+        if not f:
+            return ""
+        end = f.end()
+        paren = _OPEN_PAREN.match(s, end)
+        if paren:
+            spans = _arg_spans(s, paren.end() - 1)
+            if _args(s, paren.end() - 1) is None:
+                return ""
+            end = paren.end() - 1 + _close(s[paren.end() - 1 :]) + 1
+        if f.group(1) in ("selectattr", "rejectattr"):
+            key = re.fullmatch(r"(['\"])([\w.]+)\1", raw[spans[0][0] : spans[0][1]].strip()) if paren and spans else None
+            if not key or key.group(2).split(".")[0] == "state":
+                return ""
+            if key.group(2) == "entity_id" and _keeps_entities_with_a_state(
+                    [raw[lo:hi].strip() for lo, hi in spans[1:]], f.group(1) == "rejectattr"):
+                return ""  # `selectattr('entity_id', 'has_value')` keeps only entities with a state: a guard
+    return head + " | first"
+
+
+def _holds_state_object(raw: str, raws: tuple) -> bool:
+    """Whether a variable set from `raw` holds a state object: `raw` is one, or a variable that holds one (`raws`: what
+    `raw` passed through, the last being its origin)."""
+    chain = (raw, *raws)
+    return _is_state_object(chain[-1]) and all(_NAME.fullmatch(_unwrap(r.strip())) for r in chain[:-1])
 
 
 def _deferred_state(key: str) -> bool:
@@ -724,10 +831,80 @@ def _state_keys(subject: str, none: bool = False) -> set[str]:
     return out | {k for k in keys if k.startswith("n:")}
 
 
+# `X | regex_match(P)`, `X | regex_search(P)`, `X is match(P)`, `X is search(P)`, with `| string`, `| lower` or `| trim` after X.
+_REGEX_TEST = re.compile(_SUBJECT + r"((?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\s*\))?)*)"
+                         r"\s*(?:\|\s*(regex_match|regex_search)|\s+is\s+(match|search))\s*(?=\()")
+# What `X` may be for the pattern to have been checked on the right string: a state or one attribute read as it is (`states(x)`,
+# `x.state`, `state_attr(...)`), or a variable holding one. Not `states.x.y` (a state object), `states(x)[3:]` or `.upper()`.
+_REGEX_SUBJECT = re.compile(r"states\s*\([^()]*\)|state_attr\s*\([^()]*\)|[A-Za-z_]\w*(?:\s*\.\s*\w+)*\s*\.\s*state")
+_REGEX_ORIGIN = re.compile("(?:" + _REGEX_SUBJECT.pattern + r")(?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\s*\))?)*")
+# A pattern that cannot match a missing state, read from its text and never run: it may start with `^` and a sign or spaces
+# (`-?`, `\+?`, `[-+]?`, `\s*`), and then its first atom is a digit (`\d`, or a class of digits, `.`, `-`, `+` and `,` with a
+# digit in it) that must match at least once (no `?`, `*`, `{0` or `{,` after it). Whatever it matches holds one of those characters,
+# which 'unknown', 'unavailable', 'None', 'none' and '' do not. No `|`: an alternative could match anything.
+_DIGIT_CLASS = r"\[(?=[^\]]*(?:[0-9]|\\d))(?:[0-9]-[0-9]|\\d|[0-9]|\\[.+\-,]|[.+,\-])+\]"
+_NUMERIC_START = re.compile(r"(\^)?(?:-\?|\\\+\?|\[-\+\]\?|\[\+-\]\?|\\s\*)*(?:\\d|" + _DIGIT_CLASS + r")(?!\?|\*|\{0|\{,)")
+
+
+def _numeric_start(pattern: str, search: bool) -> bool:
+    """Whether `pattern` starts with a digit (see `_NUMERIC_START`), so it cannot match a missing state. `re.match` anchors at
+    the start; `re.search` needs the `^`."""
+    start = _NUMERIC_START.match(pattern)
+    return bool(start) and "|" not in pattern and (bool(start.group(1)) or not search)
+
+
+def _regex_guard(raw: str, m, masked: str) -> set[str]:
+    """What `X | regex_match(P)` (and `regex_search`, `is match(P)`, `is search(P)`) guards, when `P` is a string literal that
+    starts with a digit (`_numeric_start`), so the test is false when the value is missing. HA's `regex_match` is
+    `re.compile(find, flags).match(str(value))`, `regex_search` the same with `.search`, and the tests `match` and `search` are
+    the same functions (core `helpers/template/extensions/regex.py`). The arguments are `(find, ignorecase=False)`; an
+    `ignorecase` that is not `true` or `false`, a third argument and another keyword leave it unresolved, and then it is not a
+    guard (case does not change a digit). The pattern is never compiled or run. A pattern such as `'^[0-9.]+$'` still lets
+    '1.2.3' through: the same string-value risk as `x not in ['unknown', 'unavailable']`."""
+    open_at = m.end()
+    spans = _arg_spans(masked, open_at)
+    if not spans or len(spans) > 2 or _args(masked, open_at) is None:
+        return set()
+    args = [raw[lo:hi].strip() for lo, hi in spans]
+    if len(args) == 2:
+        keyed = re.fullmatch(r"ignorecase\s*=\s*(.+)", args[1], re.DOTALL)
+        if (keyed.group(1) if keyed else args[1]).strip() not in ("true", "True", "false", "False"):
+            return set()
+    subject = m.group(1).strip()
+    if _NAME.fullmatch(subject):
+        keys = {"rs:" + subject}  # a variable: a state object's `str()` is not its state (see `_name_guards`)
+    elif _REGEX_SUBJECT.fullmatch(subject):
+        keys = _state_keys(subject, True)
+    else:
+        return set()  # a whole state object, a slice, an index, a method call: not the state string the pattern was checked on
+    if args[0][:1] not in ("'", '"'):
+        return set()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pattern = ast.literal_eval(args[0])  # only decodes the string literal
+    except Exception:
+        return set()
+    search = (m.group(3) or m.group(4)) in ("regex_search", "search")
+    if not isinstance(pattern, str) or not _numeric_start(pattern, search):
+        return set()
+    return keys
+
+
+def _has_value_keys(subject: str) -> set[str]:
+    """What `has_value(X)` and `X | has_value` guard: `_keys` of X, and for `s.entity_id` the state of `s`, when `s` is a
+    state object (`ds:`, decided in `_name_guards`)."""
+    keys = _keys(subject)
+    own = re.fullmatch(r"([A-Za-z_]\w*)\s*\.\s*entity_id", subject.strip())
+    for name in [own.group(1)] if own else [m.group(1) for m in _OWN_ID.finditer(subject)]:
+        keys = (keys - {f"nx:{name}:.state"}) | {"ds:" + name}
+    return keys
+
+
 def _guard_subjects(raw: str) -> set[str]:
     """Subjects a test guards, when the test IS the guard. A guard inside a call (`iif(is_number(x), 0, 1)`), a
     list, a string, or compared to anything but true (`... == (1 == 2)`, `... is sameas false`) gates nothing."""
-    raw, out = _trim(raw), set()
+    raw, out = _STATE_ITEM.sub(r"\1.state", _trim(raw)), set()  # `s['state']` is `s.state`: one spelling for the patterns
 
     def whole(end):  # the guard runs to the end of the test, or to a comparison that keeps it true
         return _TRUE_AFTER.fullmatch(raw, end) is not None
@@ -737,7 +914,7 @@ def _guard_subjects(raw: str) -> set[str]:
         args = _args(raw, m.end() - 1)
         close = _group_edge(raw, m.end(), 1)
         if args and whole(close + 1):
-            out |= _is_number_guard(args[0]) if m.group(1) == "is_number" else _keys(args[0])
+            out |= _is_number_guard(args[0]) if m.group(1) == "is_number" else _has_value_keys(args[0])
     m = _IS_NUMBER.match(raw)
     if m and whole(m.end()):
         out |= _keys(m.group(1))
@@ -746,13 +923,18 @@ def _guard_subjects(raw: str) -> set[str]:
         if m.group(2):
             out |= {"e:" + m.group(2).lower()}
         else:
-            out |= _is_number_guard(m.group(3)) if m.group(4).lower() == "is_number" else _keys(m.group(3))
+            out |= _is_number_guard(m.group(3)) if m.group(4).lower() == "is_number" else _has_value_keys(m.group(3))
     m = _NOT_IN.match(raw)
     if m and whole(m.end()) and re.search(r"unavailable|unknown", m.group(2)):
         out |= _state_keys(m.group(1), bool(re.search(r"\b(?:none|None)\b", _mask_strings(m.group(2)))))
     m = _NOT_EQ.match(raw)
     if m and whole(m.end()):
         out |= _state_keys(m.group(1))
+    m = _REGEX_TEST.match(raw)
+    if m:
+        close = _close(_mask_strings(raw)[m.end() :])
+        if close > 0 and whole(m.end() + close + 1):
+            out |= _regex_guard(raw, m, _mask_strings(raw))
     m = _NOT_NONE.match(raw)
     if m and whole(m.end()):
         if _NAME.fullmatch(m.group(1)):
@@ -795,6 +977,13 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
             if not origin or (_is_state_object(origin[-1])
                               and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1])):
                 out.add(f"nx:{g[3:]}:.state")
+        elif g.startswith("rs:"):
+            origin = _classify(g[3:], sets, at)[3]
+            # Only a variable set directly from a state read (a macro parameter has no origin and is left as it is): a
+            # state object's `str()`, or a slice or `.upper()` of the state, is not the string the pattern was checked on.
+            if not origin or (_REGEX_ORIGIN.fullmatch(_unwrap(origin[-1].strip()))
+                              and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1])):
+                out.add("n:" + g[3:])
         elif g.startswith("in:"):
             held = _classify(g[3:], sets, at)[3]
             if not any(_raises_when_missing(raw, _keys(raw)) for raw in held):
@@ -806,7 +995,7 @@ def _guard_name(key: str) -> str:
     """The variable a guard key is about (`n:x`, `nx:x:.t`, `a:x:'v'`), or ""; a literal id or an entity is none."""
     kind, _, rest = key.partition(":")
     name = rest.split(":", 1)[0]
-    return name if kind in ("n", "ns", "nn", "in", "ds", "nx", "a", "x") and _NAME.fullmatch(name) else ""
+    return name if kind in ("n", "ns", "nn", "in", "rs", "ds", "nx", "a", "x") and _NAME.fullmatch(name) else ""
 
 
 def _same_value(old: str, new: str) -> bool:
@@ -817,6 +1006,32 @@ def _same_value(old: str, new: str) -> bool:
     if a and b:
         return a.group(2).lower() == b.group(2).lower()
     return _is_state_object(old) and re.sub(r"\s+", "", old) == re.sub(r"\s+", "", new)
+
+
+_WITH = re.compile(r"\s*[-+]?\s*with\b\s*")
+_FOR = re.compile(r"\s*[-+]?\s*for\s+(.+?)\s+in\s+(.+?)\s*[-+]?\s*$", re.DOTALL)
+_BINDING = re.compile(r"\s*([A-Za-z_]\w*)\s*=(?!=)\s*")
+
+
+def _with_bindings(masked: str) -> list[tuple[str, int, int]]:
+    """(name, start, end) of each `name = value` of a `{% with %}` tag, offsets in `masked` (the tag's text, strings blanked)."""
+    head = _WITH.match(masked)
+    if not head:
+        return []
+    stop = len(re.sub(r"\s*[-+]?\s*$", "", masked))
+    out, depth, start = [], 0, head.end()
+    for k in range(head.end(), stop + 1):
+        c = masked[k] if k < stop else ","
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            binding = _BINDING.match(masked, start, k)
+            if binding:
+                out.append((binding.group(1), binding.end(), k))
+            start = k + 1
+    return out
 
 
 def _flat(s: str) -> str:
@@ -973,11 +1188,14 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             if mk["scope"] == scope:  # a macro's body is its own scope: Jinja does not leak a set out of it
                 mk["dead"] |= names
                 mk["accum"] |= names
+                if "extra" in mk:
+                    mk["xdead"] |= names
 
     def live(i):
         if marks[i]["scope"] != scope:  # a macro body runs wherever the macro is called: a guard outside it says nothing
             return set()
-        return {x for x in stack[i][3] if _guard_name(x) not in marks[i]["dead"]}
+        return ({x for x in stack[i][3] if _guard_name(x) not in marks[i]["dead"]}
+                | {x for x in marks[i].get("extra", ()) if _guard_name(x) not in marks[i]["xdead"]})
 
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-+").strip()
@@ -986,11 +1204,24 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             outer_scopes.append(scope)
             scope = a
         word = inner.split(None, 1)[0] if inner else ""
-        if word in ("endif", "endfor") and stack:
+        if stack and "jump" in marks[-1]:  # `{% if T %}{% continue %}{% endif %}`: is the body only a jump?
+            jump = marks[-1]["jump"]
+            if text[jump["pos"] : a - 2].strip() or not (tag and word in ("continue", "break", "endif")):
+                jump["only"] = False
+            jump["jumps"] |= tag and word in ("continue", "break")
+            jump["pos"] = b + 2
+        if (word in ("endif", "endfor") or (tag and word == "endwith")) and stack:
             stack.pop()
             mk = marks.pop()
+            jump = mk.get("jump")
+            if word == "endif" and jump and jump["only"] and jump["jumps"]:
+                # the rest of the loop body runs only when the test was false: `{% if not is_number(s.state) %}{% continue %}`
+                loops = [len(stack) - 1] if stack and stack[-1][2] == "for" and stack[-1][1] == 0 else []  # directly in the loop body
+                if loops:  # (a loop variable's own guards are kept apart: entering the loop revokes guards on its names)
+                    marks[loops[-1]].setdefault("xdead", set())
+                    marks[loops[-1]]["extra"] = marks[loops[-1]].get("extra", set()) | _false_guards(jump["test"])
             for o, (dead, accum) in zip(marks, mk["snap"], strict=True):
-                if word == "endfor":  # a set or a loop variable does not leave the loop (Jinja scoping)
+                if word != "endif":  # a set or a loop variable does not leave the loop or `with` (Jinja scoping)
                     o["dead"], o["accum"] = set(dead), set(accum)
                 elif o["scope"] == mk["scope"]:  # a set in any branch may have run; not out of a macro body
                     o["dead"] |= mk["accum"]
@@ -1003,6 +1234,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         own = None
         if word in ("elif", "else") and stack:
             off, branch, kind, _g, false = stack[-1]
+            marks[-1].pop("extra", None)  # a loop's `else` runs when the body never did: no skip came before it
             # the earlier branch did not run: what it assigned does not reach this one
             for o, (dead, _accum) in zip(marks[:-1], marks[-1]["snap"], strict=True):
                 o["dead"] = set(dead)
@@ -1027,16 +1259,20 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         if word == "with":  # a binding: a later set of the name is not a set to the value it had before
             for name in re.findall(r"(?:^|,)\s*([A-Za-z_]\w*)\s*=(?!=)", _flat(_mask_strings(inner[4:]))):
                 last_set[scope, name] = ("", paths[-1])
-        if word in ("if", "for"):
+        if word in ("if", "for") or (tag and word == "with"):
             test = inner[2:].rstrip("- ") if word == "if" else ""
             marks.append({"dead": set(), "accum": set(), "scope": scope,
                           "snap": [(set(mk["dead"]), set(mk["accum"])) for mk in marks]})
+            if word == "if" and tag:
+                marks[-1]["jump"] = {"test": test, "pos": b + 2, "only": True, "jumps": False}
             stack.append((a, 0, word, _test_guards(test) if test else set(), _false_guards(test) if test else set()))
             if word == "for":  # the loop's variables hide a guard on the same name, inside the loop
                 names = set(re.findall(r"[A-Za-z_]\w*", inner[3:].split(" in ", 1)[0]))
                 revoke(names)
                 for name in names:
                     last_set[scope, name] = ("", paths[-1])
+            elif word == "with":  # the same for a name `with` binds
+                revoke({name for name, _lo, _hi in _with_bindings(_mask_strings(text[a:b]))})
         if tag and _MACRO_CLOSE.match(inner):
             scope = outer_scopes.pop() if outer_scopes else 0
     block_at = [a for a, _b in blocks]
@@ -1066,21 +1302,44 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
 
     sets: dict[int, Sets] = {}
     for (a, b), sc, path in zip(blocks, scopes, paths, strict=True):
-        m = _SET.fullmatch(_mask_strings(text[a:b]))
+        masked = _mask_strings(text[a:b])
+        m = _SET.fullmatch(masked)
         if m:
             raw = text[a + m.start(2) : a + m.end(2)]
             sets.setdefault(sc, Sets()).append((m.group(1), m.group(2), a, path, raw))
+        elif text.startswith("{%", a - 2) and _WITH.match(masked):  # `{% with s = x %}`: s is x inside the block
+            for name, lo, hi in _with_bindings(masked):
+                sets.setdefault(sc, Sets()).append((name, masked[lo:hi], a + lo, (*path, (a, 0, "with")), text[a + lo : a + hi]))
+        elif text.startswith("{%", a - 2) and (loop := _FOR.fullmatch(masked)):
+            # `{% for s in x %}`: s is one element of x inside the loop. Every loop variable is recorded, so it hides an
+            # earlier variable of the same name; it holds a state object only when x is a sequence of them.
+            names = list(re.finditer(r"[A-Za-z_]\w*", loop.group(1)))
+            element = _state_sequence(loop.group(2), text[a + loop.start(2) : a + loop.end(2)]) if len(names) == 1 else ""
+            for name in names:
+                sets.setdefault(sc, Sets()).append((name.group(0), element, a + loop.start(1) + name.start(),
+                                                    (*path, (a, 0, "for")), element))
 
     def convert(name, form, operand, operand_raw, at, line_at, guards):
-        kind, read, via, raws = _classify(operand, sets.get(sc, Sets()), at)
+        key = _STATE_KEY.fullmatch(operand_raw.strip())  # `s['state']` is `s.state`; the key is blanked in `operand`
+        kind, read, via, raws = _classify(key.group(1) + ".state" if key else operand, sets.get(sc, Sets()), at)
         if kind != STATE:
             return
         tail = _chain_tail(operand_raw, raws)
         if outer and avail_keys(raws[-1] + tail if tail else " ".join([operand_raw, *raws])) & outer:
             return  # the entity's availability template tested this very state or attribute
         keys = _value_keys(operand_raw, via, raws)
+        # An inline `a if c else b` of state objects holds either: a guard on one entity covers only its own branch, so
+        # the entities are not read keys, and the guards must cover every branch (or the variable's own state).
+        branches = _object_branches(raws[-1]) if raws and _is_state_object(raws[-1]) and _tail_of(operand_raw) == ".state" else []
+        branch_keys = [_keys(br + ".state") for br in branches] if len(branches) > 1 else []
+        if branch_keys:
+            keys = _value_keys(operand_raw, via, (*raws[:-1], ""))
         guards = _name_guards(guards, keys, sets.get(sc, Sets()), at)
-        if not keys & guards:
+
+        def covered():
+            return bool(keys & guards) or (bool(branch_keys) and all(bk & guards for bk in branch_keys))
+
+        if not covered():
             # The other way round: a read through an id held in a variable (`state_attr(x, 'a')`, `states(x)`) is also
             # a read of the literal id, which a guard written with the literal covers.
             held = sets.get(sc, Sets())
@@ -1093,7 +1352,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 var, _, sub = g.split(":", 1)[1].partition(":")
                 _k, _r, g_via, g_raws = _classify(var + sub, sets.get(sc, Sets()), at)
                 guards = guards | _value_keys(var + sub, g_via, g_raws)
-        if keys & guards:
+        if covered():
             return  # a guard on this entity or variable runs first
         line, col = pos(line_at)
         conversions.append(Conversion(name, form, rel, line, col, read, via))
