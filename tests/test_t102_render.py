@@ -59,6 +59,9 @@ class StateObject:
     def __init__(self, state, attributes, entity_id=""):
         self.state, self.attributes, self.entity_id = state, attributes, entity_id
 
+    def __str__(self):  # HA: `<state sun.sun=unavailable; attr=1 @ 2026-12-21T10:00:00+11:00>`: the digits matter
+        return f"<state {self.entity_id}={self.state}; @ 2026-12-21T10:00:00+11:00>"
+
 
 class States:
     """`states('x.y')` and `states.x.y`; a missing entity reads as unknown, and `states.x.y` of one as Undefined."""
@@ -88,7 +91,7 @@ class States:
 
 
 def render(template: str, entities: dict, **variables):
-    env = ImmutableSandboxedEnvironment()
+    env = ImmutableSandboxedEnvironment(extensions=["jinja2.ext.loopcontrols"])  # HA loads `continue` and `break`
     env.filters.update(float=ha_float)
     env.globals.update(
         float=ha_float,
@@ -101,6 +104,8 @@ def render(template: str, entities: dict, **variables):
     env.filters["is_number"] = ha_is_number
     env.filters.update(regex_match=ha_regex_match, regex_search=ha_regex_search)
     env.tests.update(match=ha_regex_match, search=ha_regex_search)
+    env.tests.update(has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
+                     is_state=lambda eid, state: eid in entities and entities[eid][0] in (state if isinstance(state, list) else [state]))
     env.tests["is_number"] = ha_is_number
     return env.from_string(template).render(x=ID, **variables)
 
@@ -792,3 +797,55 @@ def test_the_regex_guard_pattern_is_checked_against_the_missing_values_the_way_H
     assert ha_regex_match(None, "^None$") and not ha_regex_match(None, "^[0-9.]+$")
     assert ha_regex_search("unknown", "now") and not ha_regex_search("unknown", "^[0-9]")
     assert ha_regex_match("UNKNOWN", "^unknown$", True) and not ha_regex_match("UNKNOWN", "^unknown$")
+
+
+# --- 0.8.7 review: the regex subject, loops filtered or skipped by a test on the entity --------------------------------
+
+
+@pytest.mark.parametrize("template", [
+    "{% if states.sun.sun | regex_search('[0-9]') %}{{ states.sun.sun.state | float }}{% endif %}",
+    "{% set s = states.sun.sun %}{% if s | regex_search('[0-9]') %}{{ s.state | float }}{% endif %}",
+    "{% for s in expand('sun.sun') %}{% if s | regex_search('[0-9]') %}{{ s.state | float }}{% endif %}{% endfor %}",
+    "{% if states('sun.sun').upper() | regex_match('^[A-Z0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% if states('sun.sun')[3:] | regex_match('^vailable$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% if states('sun.sun')[0] | regex_match('^[0-9u]$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% if states('sun.sun').replace('una', '5') | regex_match('^5') %}{{ states('sun.sun') | float }}{% endif %}",
+])
+def test_a_regex_test_on_anything_but_the_state_string_is_not_a_guard(template):
+    """`str()` of a state object holds digits, and a slice or a method changes the string the pattern is checked on."""
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, UNAVAILABLE)
+
+
+@pytest.mark.parametrize("template", [
+    "{% for s in expand('sun.sun') | selectattr('entity_id', 'has_value') %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') | rejectattr('entity_id', 'is_state', ['unknown', 'unavailable']) %}{{ s.state | float }}{% endfor %}",
+    "{% for s in states.sun | selectattr('entity_id', 'has_value') | list %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{% if s.state in ['unknown', 'unavailable'] %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{% if not is_number(s.state) %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{% if not has_value(s.entity_id) %}{% break %}{% endif %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{%- if not has_value(s.entity_id) -%}{%- continue -%}{%- endif -%}{{ s.state | float }}{% endfor %}",
+])
+def test_a_loop_that_skips_missing_states_before_the_read_never_raises_in_HA(template):
+    assert not _flagged(template), template
+    for entities in HERE.values():
+        render(template, entities)
+    render(template, {SUN: ("unknown", {})})
+    render(template, {SUN: ("unavailable", {})})
+
+
+@pytest.mark.parametrize("template", [
+    "{% for s in expand('sun.sun') %}{% if c %}{% if not is_number(s.state) %}{% continue %}{% endif %}{% endif %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{{ s.state | float }}{% if not is_number(s.state) %}{% continue %}{% endif %}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{% if not has_value('moon.moon') %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
+])
+def test_a_skip_that_does_not_come_before_the_read_or_test_the_state_is_not_a_guard(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, UNAVAILABLE | {MOON: ("5", {})}, c=False)
+
+
+def test_a_has_value_on_the_id_of_something_that_is_not_a_state_object_is_not_a_guard():
+    template = "{% set s = state_attr('sun.sun', 'd') %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}"
+    assert _flagged(template)

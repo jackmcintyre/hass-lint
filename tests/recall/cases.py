@@ -1234,6 +1234,23 @@ CASES += [
 ]
 
 
+# --- T102: review fixes for 0.8.7 --------------------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "a regex test on a whole state object vs on its state string",
+         macro("{% if states.sensor.recall_power | regex_search('\\\\d') %}{{ states.sensor.recall_power.state | float }}{% endif %}"),
+         macro("{% if states.sensor.recall_power.state | regex_search('\\\\d') %}{{ states.sensor.recall_power.state | float }}{% endif %}")),
+    Case("T102", "macro", "a regex test on a slice of the state vs on the state",
+         macro("{% if states('sensor.recall_power')[3:] | regex_match('^[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}"),
+         macro("{% if states('sensor.recall_power') | regex_match('^[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
+    Case("T102", "macro", "a loop over expand() filtered on an attribute vs filtered by has_value on the entity",
+         macro("{% for s in expand('group.recall_all') | selectattr('entity_id', 'search', 'power') %}{{ s.state | float }}{% endfor %}"),
+         macro("{% for s in expand('group.recall_all') | selectattr('entity_id', 'has_value') %}{{ s.state | float }}{% endfor %}")),
+    Case("T102", "macro", "a loop with a skip that is not the whole body vs an early continue on the state",
+         macro("{% for s in expand('group.recall_all') %}{% if not is_number(s.state) %}x{% continue %}{% endif %}{{ s.state | float }}{% endfor %}"),
+         macro("{% for s in expand('group.recall_all') %}{% if not is_number(s.state) %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA
