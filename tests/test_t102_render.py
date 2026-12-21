@@ -210,6 +210,9 @@ QUIET = [
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{% for i in [1] %}{% set y = 'moon.moon' %}{% endfor %}{{ states(y) | float }}{% endif %}",
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{% for y in ['moon.moon'] %}{{ y }}{% endfor %}{{ states(y) | float }}{% endif %}",
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro mm() %}{% set y = 'moon.moon' %}{% endmacro %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro mm() %}{% if true %}{% set y = 'moon.moon' %}{% endif %}{% endmacro %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% filter upper %}{% set y = 'moon.moon' %}{% endfilter %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% with %}{% set y = 'moon.moon' %}{% endwith %}{{ states(y) | float }}{% endif %}",
     # 0.8.4 (#18): an id held in a variable is the literal id, however it is spelled
     "{% set i = ('sun.sun') %}{% if state_attr('sun.sun', 'x') is not none %}{{ state_attr(i, 'x') | float }}{% endif %}",
     "{% set i = 'sun.sun' | lower %}{% if state_attr(i, 'x') is not none %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}",

@@ -964,7 +964,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
     # marks[i] belongs to stack[i]: `dead` the names assigned since its test ran, so its guards on them no longer
     # hold (reset when an elif/else starts, for the earlier branch did not run); `accum` the names assigned in any of
     # its branches; `snap` what the frames outside it had when it opened; `scope` the macro it opened in.
-    marks = []
+    marks, blocks_open = [], []  # blocks_open: what the frames held when a call/with/filter block opened
 
     def revoke(names):  # a guard on a variable stops covering reads once the variable is assigned again
         for mk in marks:
@@ -986,8 +986,15 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             for o, (dead, accum) in zip(marks, mk["snap"], strict=True):
                 if word == "endfor":  # a set or a loop variable does not leave the loop (Jinja scoping)
                     o["dead"], o["accum"] = set(dead), set(accum)
-                else:  # a set in any branch may have run
+                elif o["scope"] == mk["scope"]:  # a set in any branch may have run; not out of a macro body
                     o["dead"] |= mk["accum"]
+        tag = text.startswith("{%", a - 2)
+        if tag and re.match(r"end(?:call|with|filter)\b", inner) and blocks_open:
+            # these blocks scope what is set inside them, as a loop does
+            for o, (dead, accum) in zip(marks, blocks_open.pop(), strict=False):
+                o["dead"], o["accum"] = set(dead), set(accum)
+        elif tag and re.match(r"(?:call|with|filter)\b", inner):
+            blocks_open.append([(set(mk["dead"]), set(mk["accum"])) for mk in marks])
         own = None
         if word in ("elif", "else") and stack:
             off, branch, kind, _g, false = stack[-1]

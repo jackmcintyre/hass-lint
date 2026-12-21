@@ -1220,6 +1220,27 @@ def test_a_set_inside_a_macro_does_not_drop_a_guard_that_encloses_the_macro():
     assert _conversions(text) == 1
 
 
+def test_a_set_in_an_if_inside_a_macro_does_not_drop_a_guard_outside_the_macro():
+    text = ("{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro mm() %}{% if c %}{% set y = 'moon.moon' %}{% endif %}"
+            "{% endmacro %}{{ states(y) | float }}{% endif %}")
+    assert _conversions(text) == 0
+    # in the macro's own scope the if still leaks to the read after it
+    text = ("{% macro mm(y) %}{% if has_value(y) %}{% if c %}{% set y = 'moon.moon' %}{% endif %}{{ states(y) | float }}"
+            "{% endif %}{% endmacro %}")
+    assert _conversions(text) == 1
+
+
+@pytest.mark.parametrize("block", ["{% call m() %}@{% endcall %}", "{% with %}@{% endwith %}",
+                                   "{% filter upper %}@{% endfilter %}", "{%- filter upper -%}@{%- endfilter -%}"])
+def test_a_set_inside_a_call_with_or_filter_block_does_not_leave_it(block):
+    # Jinja scopes a set in these blocks to the block, as in a loop: the guard holds after it, not inside it
+    inner = "{% set y = 'moon.moon' %}"
+    text = "{% set y = 'sun.sun' %}{% if has_value(y) %}" + block.replace("@", inner) + "{{ states(y) | float }}{% endif %}"
+    assert _conversions(text) == 0, text
+    text = "{% set y = 'sun.sun' %}{% if has_value(y) %}" + block.replace("@", inner + "{{ states(y) | float }}") + "{% endif %}"
+    assert _conversions(text) == 1, text
+
+
 @pytest.mark.parametrize("bind", ["{% for y in ids %}@{% endfor %}", "{% with y = 'moon.moon' %}@{% endwith %}"])
 def test_a_set_to_a_literal_inside_a_binding_is_not_the_value_the_name_had_before(bind):
     # the guard tests the loop item (or the with value), then y moves to sun.sun: not the same value
