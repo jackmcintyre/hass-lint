@@ -156,6 +156,10 @@ FLAGGED = [
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{% if true %}{% set y = 'moon.moon' %}{% endif %}{{ states(y) | float }}{% endif %}",
     "{% set a = states('sun.sun') %}{% if is_number(a) %}{% set a = states('moon.moon') %}{{ a | float }}{% endif %}",
     "{% set a = " + SX + " %}{% if a is not none %}{% set a = state_attr('moon.moon', 'x') %}{{ a | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% if false %}{% else %}{% set y = 'moon.moon' %}{% endif %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% for i in [1] %}{% set y = 'moon.moon' %}{{ states(y) | float }}{% endfor %}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% for y in ['moon.moon'] %}{{ states(y) | float }}{% endfor %}{% endif %}",
+    "{% set y = 'moon.moon' %}{% for y in ['sun.sun'] %}{% if has_value(y) %}{% set y = 'moon.moon' %}{{ states(y) | float }}{% endif %}{% endfor %}",
     # 0.8.4 (#18): is not none on a variable that holds a state is always true
     "{% set s = states('sun.sun') %}{% if s is not none %}{{ s | float }}{% endif %}",
 ]
@@ -196,6 +200,16 @@ QUIET = [
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{%+ set y = 'sun.sun' | lower +%}{{ states(y) | float }}{% endif %}",
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{% set z = 'moon.moon' %}{{ states(y) | float }}{% endif %}",
     "{% set y = 'sun.sun' %}{% if has_value(y) %}{{ states(y) | float }}{% set y = 'moon.moon' %}{% endif %}",
+    # 0.8.5 (#18): a set in an earlier branch does not run when a later elif/else does; a set or a loop variable
+    # inside a for loop, or a macro body, does not leave it
+    "{% set v = states('sun.sun') %}{% if not is_number(v) %}{% set v = 0 %}{% else %}{{ v | float }}{% endif %}",
+    "{% set v = states('sun.sun') %}{% if not is_number(v) %}{% set v = 0 %}{% elif v | float > 3 %}big{% endif %}",
+    "{% set v = states('sun.sun') %}{% if v in ['unknown', 'unavailable'] %}{% set v = 0 %}{% else %}{{ v | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if not has_value(y) %}{% set y = 'moon.moon' %}{% else %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% if false %}{% set y = 'moon.moon' %}{% else %}{{ states(y) | float }}{% endif %}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% for i in [1] %}{% set y = 'moon.moon' %}{% endfor %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% for y in ['moon.moon'] %}{{ y }}{% endfor %}{{ states(y) | float }}{% endif %}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro mm() %}{% set y = 'moon.moon' %}{% endmacro %}{{ states(y) | float }}{% endif %}",
     # 0.8.4 (#18): an id held in a variable is the literal id, however it is spelled
     "{% set i = ('sun.sun') %}{% if state_attr('sun.sun', 'x') is not none %}{{ state_attr(i, 'x') | float }}{% endif %}",
     "{% set i = 'sun.sun' | lower %}{% if state_attr(i, 'x') is not none %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}",

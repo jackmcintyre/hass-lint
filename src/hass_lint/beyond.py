@@ -961,11 +961,19 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
     # an enclosing `if` test guards it.
     # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
     stack, paths, guarded, last_set = [], [], [], {}
+    # marks[i] belongs to stack[i]: `dead` the names assigned since its test ran, so its guards on them no longer
+    # hold (reset when an elif/else starts, for the earlier branch did not run); `accum` the names assigned in any of
+    # its branches; `snap` what the frames outside it had when it opened; `scope` the macro it opened in.
+    marks = []
 
     def revoke(names):  # a guard on a variable stops covering reads once the variable is assigned again
-        for k, (off, br, kind, g, f) in enumerate(stack):
-            stack[k] = (off, br, kind, {x for x in g if _guard_name(x) not in names},
-                        {x for x in f if _guard_name(x) not in names})
+        for mk in marks:
+            if mk["scope"] == scope:  # a macro's body is its own scope: Jinja does not leak a set out of it
+                mk["dead"] |= names
+                mk["accum"] |= names
+
+    def live(i):
+        return {x for x in stack[i][3] if _guard_name(x) not in marks[i]["dead"]}
 
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-+").strip()
@@ -974,11 +982,21 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         word = inner.split(None, 1)[0] if inner else ""
         if word in ("endif", "endfor") and stack:
             stack.pop()
+            mk = marks.pop()
+            for o, (dead, accum) in zip(marks, mk["snap"], strict=True):
+                if word == "endfor":  # a set or a loop variable does not leave the loop (Jinja scoping)
+                    o["dead"], o["accum"] = set(dead), set(accum)
+                else:  # a set in any branch may have run
+                    o["dead"] |= mk["accum"]
         own = None
         if word in ("elif", "else") and stack:
             off, branch, kind, _g, false = stack[-1]
+            # the earlier branch did not run: what it assigned does not reach this one
+            for o, (dead, _accum) in zip(marks[:-1], marks[-1]["snap"], strict=True):
+                o["dead"] = set(dead)
+            marks[-1]["dead"] = set()
             # the elif's own test runs while only the earlier tests are known false
-            own = set().union(*(g for *_x, g, _f in stack[:-1])) | set(false)
+            own = set().union(*(live(i) for i in range(len(stack) - 1))) | set(false)
             test = inner[4:].rstrip("- ") if word == "elif" else ""
             # A later branch runs only when every earlier test was false: `{% if not is_number(x) %}...
             # {% else %}{{ x | float }}` is guarded.
@@ -986,7 +1004,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                          false | _false_guards(test) if test else false)
         scopes.append(scope)
         paths.append(tuple((off, br, kind) for off, br, kind, _g, _f in stack))
-        guarded.append(own if own is not None else set().union(*(g for *_x, g, _f in stack)))
+        guarded.append(own if own is not None else set().union(*(live(i) for i in range(len(stack)))))
         assign = _SET.fullmatch(_mask_strings(text[a:b]))
         if assign:  # a set after the guard: the guard covers the old value, unless the new one is the same
             name, raw = assign.group(1), text[a + assign.start(2) : a + assign.end(2)]
@@ -994,11 +1012,19 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             if not (old and paths[-1][: len(old[1])] == old[1] and _same_value(old[0], raw)):
                 revoke({name})
             last_set[scope, name] = (raw, paths[-1])
+        if word == "with":  # a binding: a later set of the name is not a set to the value it had before
+            for name in re.findall(r"(?:^|,)\s*([A-Za-z_]\w*)\s*=(?!=)", _flat(_mask_strings(inner[4:]))):
+                last_set[scope, name] = ("", paths[-1])
         if word in ("if", "for"):
             test = inner[2:].rstrip("- ") if word == "if" else ""
+            marks.append({"dead": set(), "accum": set(), "scope": scope,
+                          "snap": [(set(mk["dead"]), set(mk["accum"])) for mk in marks]})
             stack.append((a, 0, word, _test_guards(test) if test else set(), _false_guards(test) if test else set()))
-            if word == "for":  # the loop's variables hide a guard on the same name
-                revoke(set(re.findall(r"[A-Za-z_]\w*", inner[3:].split(" in ", 1)[0])))
+            if word == "for":  # the loop's variables hide a guard on the same name, inside the loop
+                names = set(re.findall(r"[A-Za-z_]\w*", inner[3:].split(" in ", 1)[0]))
+                revoke(names)
+                for name in names:
+                    last_set[scope, name] = ("", paths[-1])
         if _MACRO_CLOSE.match(inner):
             scope = 0
     block_at = [a for a, _b in blocks]

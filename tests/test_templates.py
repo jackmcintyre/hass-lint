@@ -1146,9 +1146,8 @@ _SET_BAD = "{% set x = 'moon.moon' %}"
 @pytest.mark.parametrize("assign", [_SET_BAD, "{%- set x = 'moon.moon' -%}", "{%+ set x = 'moon.moon' +%}",
                                     "{%- set x = 'moon.moon' %}", "{% set x = ('moon.moon') %}",
                                     "{% if c %}{% set x = 'moon.moon' %}{% endif %}",
-                                    "{% for i in l %}{% set x = 'moon.moon' %}{% endfor %}",
-                                    "{% if c %}{% if d %}{% set x = 'moon.moon' %}{% endif %}{% endif %}",
-                                    "{% for x in ['moon.moon'] %}{% endfor %}"])
+                                    "{% if c %}{% else %}{% set x = 'moon.moon' %}{% endif %}",
+                                    "{% if c %}{% if d %}{% set x = 'moon.moon' %}{% endif %}{% endif %}"])
 @pytest.mark.parametrize("guard", ["has_value(x)", "is_number(states(x))", "states(x) is number",
                                    "states(x) not in ['unknown', 'unavailable']", "has_value(x) and c"])
 def test_an_id_variable_set_again_after_the_guard_is_not_covered(assign, guard):
@@ -1163,6 +1162,69 @@ def test_an_id_variable_set_again_after_the_guard_is_not_covered(assign, guard):
 def test_an_id_variable_set_to_the_same_id_after_the_guard_stays_covered(assign):
     text = _X + "{% if has_value(x) %}" + assign + "{{ states(x) | float }}{% endif %}"
     assert _conversions(text) == 0, text
+
+
+@pytest.mark.parametrize("branches", [
+    "{% if not is_number(v) %}{% set v = 0 %}{% else %}{{ v | float }}{% endif %}",
+    "{% if not is_number(v) %}{% set v = 0 %}{% elif v | float > 3 %}big{% endif %}",
+    "{% if v in ['unknown', 'unavailable'] %}{% set v = 0 %}{% else %}{{ v | float }}{% endif %}",
+    "{% if v in ['unknown', 'unavailable'] %}{% set v = 0 %}{% elif true %}{% set w = 1 %}{% else %}{{ v | float }}{% endif %}",
+    "{% if is_number(v) %}{% if c %}{% set v = 0 %}{% elif v | float > 1 %}x{% endif %}{% endif %}",
+    "{% if is_number(v) %}{% if c %}{% set v = 0 %}{% else %}{{ v | float }}{% endif %}{% endif %}",
+])
+def test_a_set_in_an_earlier_branch_does_not_reach_a_later_elif_or_else(branches):
+    # the branches never both run, so what the earlier tests guard (by being false, or true) still holds
+    assert _conversions("{% set v = states('sun.sun') %}" + branches) == 0, branches
+
+
+@pytest.mark.parametrize("branches", [
+    "{% if has_value(y) %}{% if c %}{% set y = 'moon.moon' %}{% else %}{% endif %}{{ states(y) | float }}{% endif %}",
+    "{% if has_value(y) %}{% if c %}{% else %}{% set y = 'moon.moon' %}{% endif %}{{ states(y) | float }}{% endif %}",
+    "{% if has_value(y) %}{% if c %}{% elif d %}{% set y = 'moon.moon' %}{% endif %}{{ states(y) | float }}{% endif %}",
+    "{% if has_value(y) %}{% if c %}{% set y = 'moon.moon' %}{% endif %}{% if d %}{{ states(y) | float }}{% endif %}{% endif %}",
+    "{% if has_value(y) %}{% if c %}{% else %}{% set y = 'moon.moon' %}{{ states(y) | float }}{% endif %}{% endif %}",
+])
+def test_a_set_in_a_branch_drops_the_guard_in_that_branch_and_after_the_whole_if(branches):
+    assert _conversions("{% set y = 'sun.sun' %}" + branches) == 1, branches
+
+
+@pytest.mark.parametrize("loop", ["{% for i in [1] %}{% set y = 'moon.moon' %}{% endfor %}",
+                                  "{% for y in ids %}{{ y }}{% endfor %}",
+                                  "{% for i in [1] %}{% if c %}{% set y = 'moon.moon' %}{% endif %}{% endfor %}"])
+def test_a_set_or_a_loop_variable_does_not_leave_the_for_loop(loop):
+    # Jinja scopes both to the loop, so the guard still holds after endfor ...
+    text = "{% set y = 'sun.sun' %}{% if has_value(y) %}" + loop + "{{ states(y) | float }}{% endif %}"
+    assert _conversions(text) == 0, text
+    # ... and inside an enclosing if the loop closes: a set in an if in the loop is gone too
+    text = "{% set y = 'sun.sun' %}{% if has_value(y) %}{% if c %}" + loop + "{% endif %}{{ states(y) | float }}{% endif %}"
+    assert _conversions(text) == 0, text
+
+
+@pytest.mark.parametrize(("body", "count"), [
+    ("{% set y = 'moon.moon' %}{{ states(y) | float }}", 1),
+    ("{% for y in ids %}{{ states(y) | float }}{% endfor %}", 1),
+    ("{% for i in [1] %}{% set y = 'moon.moon' %}{{ states(y) | float }}{% endfor %}", 1),
+    ("{% for i in [1] %}{% set y = 'moon.moon' %}{% endfor %}{{ states(y) | float }}", 0),
+])
+def test_a_set_or_a_loop_variable_inside_the_loop_drops_the_guard_for_the_rest_of_the_loop(body, count):
+    text = "{% set y = 'sun.sun' %}{% if has_value(y) %}" + body + "{% endif %}"
+    assert _conversions(text) == count, text
+
+
+def test_a_set_inside_a_macro_does_not_drop_a_guard_that_encloses_the_macro():
+    text = ("{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro mm() %}{% set y = 'moon.moon' %}{% endmacro %}"
+            "{{ states(y) | float }}{% endif %}")
+    assert _conversions(text) == 0
+    # inside the macro, a guard and a set of its own work as anywhere
+    text = ("{% macro mm(y) %}{% if has_value(y) %}{% set y = 'moon.moon' %}{{ states(y) | float }}{% endif %}{% endmacro %}")
+    assert _conversions(text) == 1
+
+
+@pytest.mark.parametrize("bind", ["{% for y in ids %}@{% endfor %}", "{% with y = 'moon.moon' %}@{% endwith %}"])
+def test_a_set_to_a_literal_inside_a_binding_is_not_the_value_the_name_had_before(bind):
+    # the guard tests the loop item (or the with value), then y moves to sun.sun: not the same value
+    inner = "{% if has_value(y) %}{% set y = 'sun.sun' %}{{ states(y) | float }}{% endif %}"
+    assert _conversions("{% set y = 'sun.sun' %}" + bind.replace("@", inner)) == 1
 
 
 def test_a_set_before_the_guard_or_after_the_block_does_not_drop_it():
