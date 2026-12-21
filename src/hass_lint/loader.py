@@ -57,6 +57,24 @@ class LStr(str, Node):
 
 
 @dataclass(frozen=True)
+class DuplicateKey:
+    """A key HA's loader warns about: `YAML file ... contains duplicate key "<key>". Check lines A and B`.
+    `line` and `col` are where to act: the later key if the mapping writes it itself, else the `<<` merge."""
+
+    file: str
+    key: str
+    first: int  # 1-based line of the earlier of the two keys
+    second: int  # 1-based line of the later one
+    line: int
+    col: int
+    first_merged: bool  # the earlier key comes in through `<<`
+    second_merged: bool
+
+
+MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+@dataclass(frozen=True)
 class Placeholder:
     """A `!secret`, `!input`, `!env_var`, an unread include, or an unknown tag: never resolved."""
 
@@ -92,6 +110,21 @@ def _mark(obj, node, rel):
     return obj
 
 
+_UNUSABLE = object()
+
+
+def _key_value(key_node, loader):
+    """The value HA's loader would hash for this key, or _UNUSABLE (a key _build reports as before)."""
+    if key_node.tag.startswith("!"):
+        return (key_node.tag, key_node.value)
+    try:
+        key = loader.construct_object(key_node)
+        hash(key)
+    except Exception:  # noqa: BLE001
+        return _UNUSABLE
+    return key
+
+
 @dataclass
 class Tree:
     """Every file read for one run, and the notes about includes that were not followed.
@@ -104,8 +137,10 @@ class Tree:
     boundary: Path
     files: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
+    duplicates: list = field(default_factory=list)  # DuplicateKey, found as each mapping's merges are applied (K203)
     _cache: dict = field(default_factory=dict)
     _stack: list = field(default_factory=list)
+    _checked: set = field(default_factory=set)  # ids of the mapping nodes already checked for repeated keys
 
     def rel(self, path: Path) -> str:
         try:
@@ -172,7 +207,12 @@ class Tree:
             out.extend(self._build(child, loader, path, rel, spans) for child in node.value)
             return out
         if isinstance(node, yaml.MappingNode):
+            # HA's loader (annotatedyaml, constructors.py) flattens the merges and then warns about a key that
+            # appears twice. The check has to run on the pairs in that order, before they are turned into a dict.
+            own = {id(k): k for k, _ in node.value if k.tag != MERGE_TAG}
+            merge = next((k for k, _ in node.value if k.tag == MERGE_TAG), None)
             loader.flatten_mapping(node)
+            self._find_duplicates(node, loader, rel, own, merge)
             out = _mark(LDict(), node, rel)
             out.key_lines = {}
             for key_node, value_node in node.value:
@@ -188,6 +228,30 @@ class Tree:
                 out.key_lines[key] = key_node.start_mark.line + 1
             return out
         raise LoadError(f"{rel}: unexpected YAML node")
+
+    def _find_duplicates(self, node, loader, rel, own, merge):
+        """Record each key a mapping repeats once its merges are applied, as annotatedyaml does: it walks the
+        flattened pairs (merged keys first, then the mapping's own) and warns when a key was seen before."""
+        if id(node) in self._checked:
+            return  # an anchored mapping reached again through an alias
+        self._checked.add(id(node))
+        seen = {}  # key -> (line, merged?)
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            key = _key_value(key_node, loader)
+            if key is _UNUSABLE:
+                continue
+            line, merged = key_node.start_mark.line + 1, id(key_node) not in own
+            if key in seen:
+                first, first_merged = seen[key]
+                if merged and merge is not None:
+                    where = (merge.start_mark.line + 1, merge.start_mark.column + 1)
+                else:
+                    where = (line, key_node.start_mark.column + 1)
+                self.duplicates.append(
+                    DuplicateKey(rel, str(key_node.value), first, line, *where, first_merged, merged))
+            seen[key] = (line, merged)
 
     # --- includes -----------------------------------------------------------
 

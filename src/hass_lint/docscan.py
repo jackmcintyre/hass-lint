@@ -1,0 +1,118 @@
+"""What the structural rules read in every loaded YAML document (K203, K204, L101).
+
+A document is the data the loader built for one file: configuration.yaml with its includes
+resolved, a package, a blueprint, a YAML dashboard or a storage-mode dashboard. The scans look at
+every mapping in it, wherever it sits, so a service call is found in an automation, a script, a
+template block, a blueprint and a dashboard card alike. Each finding is a usage tuple
+`(code, file, line, col, detail)`, the same shape T103 and T104 use.
+
+Nothing here resolves a template: a name, a key or a value that holds `{{` or `{%` is left alone.
+"""
+
+from __future__ import annotations
+
+from .loader import Node
+
+# --- K204 script-turn-on-data -------------------------------------------------------
+# Official: homeassistant/components/script/services.py (HA 2026.12.0). SCRIPT_TURN_ONOFF_SCHEMA (:18) is
+# make_entity_service_schema({Optional("variables"): {str: match_all}}) and is the schema of script.turn_on
+# (:78), script.turn_off (:82-84) and script.toggle (:87). The entity service schema it builds
+# (helpers/config_validation.py, _make_entity_service_schema :1490) takes `variables`, the target fields
+# in ENTITY_SERVICE_FIELDS (:1384: entity_id, device_id, area_id, floor_id, label_id, exclude) and the
+# frontend's `metadata`, and prevents any other key: HA answers "not a valid option at '<key>'".
+SCRIPT_SERVICES = frozenset({"script.turn_on", "script.turn_off", "script.toggle"})
+SCRIPT_DATA_KEYS = frozenset({"variables", "entity_id", "device_id", "area_id", "floor_id", "label_id", "exclude", "metadata"})
+CALL_KEYS = ("action", "service", "perform_action")  # an action step; a dashboard's `perform_action`
+DATA_KEYS = ("data", "data_template")  # cv.SERVICE_SCHEMA CONF_SERVICE_DATA and CONF_SERVICE_DATA_TEMPLATE
+
+# --- L101 unknown-playback-control --------------------------------------------------
+# Official: home-assistant/frontend, src/panels/lovelace/card-features/types.ts, MEDIA_PLAYER_PLAYBACK_CONTROLS
+# (:81), read at tag 20261125.4 (the frontend HA core 2026.12.0 pins, home-assistant-frontend==20261125.4) on
+# 22 Dec 2026; the list is identical at 20261125.7 (the latest release that day) and at 20260930.5. The feature
+# looks each name up in a table keyed by these names (media-player-playback-controls.ts,
+# MEDIA_PLAYER_PLAYBACK_CONTROLS_FEATURES[control].some(...) in supportsMediaPlayerPlaybackControl), so a name
+# outside the list raises a TypeError when the feature renders.
+PLAYBACK_CONTROLS = (
+    "turn_on",
+    "turn_off",
+    "power",
+    "media_play",
+    "media_pause",
+    "media_play_pause",
+    "media_stop",
+    "media_previous_track",
+    "media_next_track",
+    "volume_down",
+    "volume_up",
+    "volume_mute",
+    "shuffle",
+    "repeat",
+)
+
+
+def _templated(value) -> bool:
+    return isinstance(value, str) and ("{{" in value or "{%" in value or "{#" in value)
+
+
+def _where(node, file: str, fallback: tuple) -> tuple:
+    """(file, line, col) of a value that carries a position, else the fallback."""
+    if isinstance(node, Node) and node.line:
+        return node.file or file, node.line, node.col
+    return (file, *fallback)
+
+
+def _mappings(root):
+    """Every mapping under `root`, found without recursion."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            yield node
+            stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            stack.extend(v for v in node if isinstance(v, (dict, list)))
+
+
+def _script_call(node: dict) -> str | None:
+    for key in CALL_KEYS:
+        value = node.get(key)
+        if isinstance(value, str) and not _templated(value) and value.strip().lower() in SCRIPT_SERVICES:
+            return value.strip().lower()
+    return None
+
+
+def scan(documents) -> list[tuple]:
+    """K204 and L101 usages in `documents`: (relative path, loaded data) pairs."""
+    out = []
+    for rel, root in documents:
+        for node in _mappings(root):
+            here = _where(node, rel, (0, 0))
+            name = _script_call(node)
+            if name:
+                for data_key in DATA_KEYS:
+                    data = node.get(data_key)
+                    if not isinstance(data, dict):
+                        continue  # a template string or an !input: not resolved
+                    lines = getattr(data, "key_lines", {})
+                    d_file, d_line, d_col = _where(data, here[0], here[1:])
+                    for key in data:
+                        if _templated(key) or key in SCRIPT_DATA_KEYS:
+                            continue
+                        out.append(("K204", d_file, lines.get(key, d_line), d_col, (name, str(key), data_key)))
+            if node.get("type") == "media-player-playback" and isinstance(node.get("controls"), list):
+                for control in node["controls"]:
+                    if isinstance(control, str) and not _templated(control) and control not in PLAYBACK_CONTROLS:
+                        out.append(("L101", *_where(control, here[0], here[1:]), control))
+    return out
+
+
+def duplicates(trees_duplicates, skip_files=()) -> list[tuple]:
+    """K203 usages from the repeated keys the loader recorded, minus files HA does not read as YAML."""
+    return [
+        ("K203", d.file, d.line, d.col, d)
+        for d in trees_duplicates
+        if d.file not in skip_files
+    ]
+
+
+__all__ = ["duplicates", "scan"]

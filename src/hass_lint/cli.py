@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, beyond, integrations, loader, macros, templates
+from . import __version__, beyond, docscan, integrations, loader, macros, templates
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import walk
@@ -207,12 +207,17 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
         return fallback
 
     for f in dashboards:
+        before = len(tree.duplicates)
         try:
             data = tree.load_file(f)  # JSON is YAML, so storage dashboards parse here too, with lines
         except loader.LoadError as err:
             notes.append(f"{err}; dashboard not checked")  # one bad dashboard never costs the other findings
             continue
         model.refs += beyond.dashboard_refs(data, tree.rel(f), pos)
+        model.usages += docscan.scan([(tree.rel(f), data)])
+        if beyond.is_storage_dashboard(f):
+            del tree.duplicates[before:]  # HA reads those as JSON, which has no merges to repeat a key through
+    model.usages += docscan.duplicates(tree.duplicates)
     files.update(tree.files)
     notes += tree.notes
 
@@ -381,6 +386,8 @@ def run(cfg, paths) -> list[Finding]:
     for tree in trees:
         files.update(tree.files)
     model = walk(loaded, blueprints)
+    model.usages += docscan.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints])
+    model.usages += docscan.duplicates(d for tree in trees for d in tree.duplicates)
     scanned = templates.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints], files)
     model.refs += scanned.refs
     model.conversions += scanned.conversions
