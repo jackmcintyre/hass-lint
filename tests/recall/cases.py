@@ -1220,6 +1220,20 @@ CASES += [
 ]
 
 
+# --- T102: a regex test on a state (0.8.7) -----------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "a regex_match whose pattern matches 'unavailable' vs one that does not",
+         macro("{% set s = states('sensor.recall_power') %}{% if s | regex_match('^[a-z0-9.]+$') %}{{ s | float }}{% endif %}"),
+         macro("{% set s = states('sensor.recall_power') %}{% if s | regex_match('^[0-9.]+$') %}{{ s | float }}{% endif %}")),
+    Case("T102", "macro", "a negated regex test vs the positive one, on the state of a loop variable",
+         macro("{% for e in states.sensor %}{% if e.state is not match('^[0-9.]+$') %}{{ e.state | float }}{% endif %}{% endfor %}"),
+         macro("{% for e in states.sensor %}{% if e.state | string | regex_match('^[0-9.]+$') %}{{ e.state | float }}{% endif %}{% endfor %}")),
+    Case("T102", "macro", "a regex_search with a pattern held in a variable vs a literal pattern",
+         macro("{% if states('sensor.recall_power') | regex_search(x) %}{{ states('sensor.recall_power') | float }}{% endif %}"),
+         macro("{% if states('sensor.recall_power') | regex_search('[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

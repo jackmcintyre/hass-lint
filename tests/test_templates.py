@@ -1784,3 +1784,92 @@ def test_a_guard_does_not_cover_the_inline_if_after_the_variable_is_set_to_one_e
     base = _TWO + "{% if has_value('sun.sun') %}"
     assert _conversions(base + "{% set s = states.sun.sun %}{{ s.state | float }}{% endif %}") == 0
     assert _conversions(base + "{{ s.state | float }}{% endif %}") == 1
+
+
+# --- 0.8.7: a regex test on a state is a guard when its pattern misses the missing values ----------------------------
+
+
+@pytest.mark.parametrize("guard", [
+    "{r} | regex_match('^[0-9.]+$')",
+    "{r} | regex_search('[0-9]')",
+    "{r} | string | regex_match('^[0-9.]+$')",
+    "{r} | string | lower | trim | regex_match('^[0-9.]+$')",
+    "{r} | trim() | regex_search(\"^-?[0-9]\")",
+    "{r} is match('^[0-9.]+$')",
+    "{r} | string is search('[0-9]')",
+    "{r} | regex_match('^[A-Z]+$')",
+    "{r} | regex_match('^[0-9.]+$', false)",
+    "{r} | regex_match('^[0-9.]+$', ignorecase=False)",
+    "{r} | regex_match('^[0-9.]+$', ignorecase=true) == true",
+    "{r} | regex_match('^[0-9.]+$') is true",
+    "{r} | regex_match('^[0-9.]+$') and x",
+    "x and {r} | regex_match('^[0-9.]+$')",
+    "({r} | regex_match('^[0-9.]+$'))",
+    "{r} | regex_match('^[\\d.]+$')",
+    "{r} | regex_match('^(\\d+|\\d+[.]\\d+)$')",
+    "{r} | regex_match('^[(]\\d+$')",
+])
+@pytest.mark.parametrize("read", [
+    ("states('sun.sun')", "states('sun.sun') | float"),
+    ("states.sun.sun.state", "states.sun.sun.state | float"),
+    ("s", "{% set s = states('sun.sun') %}s | float"),
+    ("s.state", "{% set s = states.sun.sun %}s.state | float"),
+    ("e.state", "{% for e in expand('sun.sun') %}e.state | float"),
+    ("state_attr('sun.sun', 'x')", "state_attr('sun.sun', 'x') | float"),
+])
+def test_a_regex_test_that_does_not_match_a_missing_value_guards_the_value_it_tests(guard, read):
+    subject, expr = read
+    head, _, expr = expr.rpartition("}")
+    head = head + "}" if head else ""
+    tail = "{% endfor %}" if head.startswith("{% for") else ""
+    for text in _shapes(guard.format(r=subject), expr):
+        assert _conversions(head + text + tail) == 0, (head + text + tail)
+
+
+@pytest.mark.parametrize("guard", [
+    "{r} | regex_match('.*')",
+    "{r} | regex_match('')",
+    "{r} | regex_match()",
+    "{r} | regex_search('')",
+    "{r} | regex_search('n')",
+    "{r} | regex_search('^u')",
+    "{r} | regex_match('[a-z]+')",
+    "{r} | regex_match('^[A-Z]+$', true)",
+    "{r} | regex_match('^[A-Z]+$', ignorecase=true)",
+    "{r} | regex_match('^none$', true)",
+    "{r} | regex_match('^None$')",
+    "{r} | regex_match('^[0-9.]*$')",
+    "{r} | regex_match('(')",
+    "{r} | regex_match(p)",
+    "{r} | regex_match('^' ~ p)",
+    "{r} | regex_match('^[0-9]+$', p)",
+    "{r} | regex_match('^[0-9]+$', true, 1)",
+    "{r} | regex_match('^[0-9]+$', flags=1)",
+    "{r} | regex_match('^[0-9]+$') | bool",
+    "{r} | regex_match('^[0-9]+$') == false",
+    "{r} | regex_match('^[0-9]+$') == 1",
+    "not {r} | regex_match('^[0-9]+$')",
+    "{r} is not match('^[0-9]+$')",
+    "{r} | regex_match('^[0-9]+$') or x",
+    "{r} | regex_replace('^[0-9]+$', '')",
+    "{r} | regex_findall('^[0-9]+$')",
+    "{r} | regex_findall_index('^[0-9]+$')",
+    "iif({r} | regex_match('^[0-9]+$'), false, true)",
+    "[{r} | regex_match('^[0-9]+$')]",
+    "'{r} | regex_match(1)'",
+    "{r} | default('x') | regex_match('^[0-9]+$')",
+    "{r} | upper | regex_match('^[0-9]+$')",
+])
+def test_a_regex_test_that_may_match_a_missing_value_or_is_negated_or_unresolved_is_not_a_guard(guard):
+    for text in _shapes(guard.format(r="states('sun.sun')"), "states('sun.sun') | float"):
+        assert _conversions(text) == 1, text
+
+
+def test_a_regex_test_guards_only_the_value_it_tests():
+    assert _conversions("{% if states('moon.moon') | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}") == 1
+    assert _conversions("{% if states('sun.sun') | regex_match('^[0-9]+$') %}{{ states('moon.moon') | float }}{% endif %}") == 1
+    assert _conversions("{% if state_attr('sun.sun', 'x') | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}") == 1
+    assert _conversions("{% if states('sun.sun') | regex_match('^[0-9]+$') %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}") == 1
+    # a set between the guard and the read drops it, as for any guard
+    assert _conversions("{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9]+$') %}{% set s = states('moon.moon') %}"
+                        "{{ s | float }}{% endif %}") == 1

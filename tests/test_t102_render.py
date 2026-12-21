@@ -14,6 +14,7 @@ Jinja version: HA core's pin, 3.1.6. jinja2 is a test dependency only; without i
 from __future__ import annotations
 
 import math
+import re
 
 import pytest
 from jinja2.exceptions import TemplateError
@@ -40,6 +41,15 @@ def ha_is_number(value):
     except (ValueError, TypeError, OverflowError):
         return False
     return math.isfinite(number)
+
+
+def ha_regex_match(value, find="", ignorecase=False):
+    """core `helpers/template/extensions/regex.py`: `re.compile(find, flags).match(str(value))`."""
+    return bool(re.compile(find, re.IGNORECASE if ignorecase else 0).match(str(value)))
+
+
+def ha_regex_search(value, find="", ignorecase=False):
+    return bool(re.compile(find, re.IGNORECASE if ignorecase else 0).search(str(value)))
 
 
 class StateObject:
@@ -89,6 +99,8 @@ def render(template: str, entities: dict, **variables):
         has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
     )
     env.filters["is_number"] = ha_is_number
+    env.filters.update(regex_match=ha_regex_match, regex_search=ha_regex_search)
+    env.tests.update(match=ha_regex_match, search=ha_regex_search)
     env.tests["is_number"] = ha_is_number
     return env.from_string(template).render(x=ID, **variables)
 
@@ -702,3 +714,81 @@ def test_a_guard_on_every_branch_or_the_variables_own_state_never_raises_in_HA(g
         for moon in ("5", "unavailable", "unknown"):
             for c in (True, False):
                 render(template, {SUN: (sun, {}), MOON: (moon, {})}, c=c)
+
+
+# --- 0.8.7: a regex test on a state is a guard when its pattern does not match a missing value -------------------
+
+REGEX_GUARDED = [
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_search('[0-9]') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s is match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s is search('^-?[0-9]') %}{{ s | float }}{% endif %}",
+    "{% if states('sun.sun') | string | trim | lower | regex_match('^[0-9.]+$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% if states.sun.sun.state | string | regex_match('^[0-9.]+$') %}{{ states.sun.sun.state | float }}{% endif %}",
+    "{% if states('sun.sun') | regex_match('^[A-Z]+$', true) is false %}{% else %}{% endif %}",
+    "{% if states('sun.sun') | regex_match('^[0-9]+$', ignorecase=true) %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% if states('sun.sun') | regex_match('^[0-9.]+$') and true %}{{ states('sun.sun') | float }}{% endif %}",
+    "{{ states('sun.sun') | float if states('sun.sun') | regex_match('^[0-9.]+$') else 0 }}",
+    "{{ states('sun.sun') | regex_match('^[0-9.]+$') and states('sun.sun') | float > 1 }}",
+    "{% if state_attr('sun.sun', 'x') | regex_match('^[0-9.]+$') %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}",
+    "{% for e in states.sun %}{% if e.state | string | regex_match('^[0-9.]+$') %}{{ e.state | int }}{% endif %}{% endfor %}",
+    "{% for e in expand('sun.sun') %}{% if e.state is match('^[0-9.]+$') %}{{ e.state | float }}{% endif %}{% endfor %}",
+]
+
+
+@pytest.mark.parametrize("template", REGEX_GUARDED)
+def test_a_regex_guard_whose_pattern_misses_the_missing_values_never_raises_in_HA(template):
+    assert not _flagged(template), template
+    for entities in HERE.values():
+        render(template, entities)
+    render(template, {SUN: ("unknown", {})})
+    render(template, {SUN: ("unavailable", {"x": None})})
+
+
+REGEX_NOT_GUARDING = [  # the pattern matches a missing value, or the test is negated or unresolved: each raises
+    "{% set s = states('sun.sun') %}{% if s | regex_match('.*') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[a-z]+$') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_search('un') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[A-Z]+$', true) %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if not s | regex_match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s is not match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
+]
+
+
+@pytest.mark.parametrize("template", REGEX_NOT_GUARDING)
+def test_a_regex_test_that_matches_a_missing_value_or_is_negated_is_not_a_guard(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, UNAVAILABLE)
+
+
+@pytest.mark.parametrize("test", [
+    "s | regex_match('^[0-9.]*$')",  # matches '' (an empty state), though not 'unavailable': not proved
+    "s | regex_match('(')",  # does not compile
+    "s | regex_match(p)",
+    "s | regex_match('^' ~ '[0-9]+$')",
+    "s | regex_match('^[0-9]+$', ic)",
+    "s | regex_match('^[0-9]+$', true, 1)",
+    "s | regex_match('^[0-9]+$', flags=1)",
+    "s | regex_match('^[0-9]+$') | bool",
+    "s | regex_match('^[0-9]+$') == false",
+    "s | regex_replace('x', 'y') | regex_match('^[0-9]+$')",
+    "s | regex_replace('^[0-9]+$', '')",
+    "s | regex_findall('[0-9]+')",
+    "iif(s | regex_match('^[0-9]+$'), false, true)",
+    "[s | regex_match('^[0-9]+$')]",
+    "s | regex_match('^[0-9]+$') or x",
+    "t | regex_match('^[0-9]+$')",
+])
+def test_a_regex_test_that_is_not_proved_to_miss_the_missing_values_is_not_a_guard(test):
+    template = "{% set s = states('sun.sun') %}{% set t = states('moon.moon') %}{% if " + test + " %}{{ s | float }}{% endif %}"
+    assert _flagged(template), test
+
+
+def test_the_regex_guard_pattern_is_checked_against_the_missing_values_the_way_HA_matches_it():
+    # HA calls `re.compile(find, flags).match(str(value))`: a pattern that matches 'None' stringifies a missing attribute
+    assert ha_regex_match("unavailable", "^[a-z]+$") and not ha_regex_match("unavailable", "[0-9]")
+    assert ha_regex_match(None, "^None$") and not ha_regex_match(None, "^[0-9.]+$")
+    assert ha_regex_search("unknown", "now") and not ha_regex_search("unknown", "^[0-9]")
+    assert ha_regex_match("UNKNOWN", "^unknown$", True) and not ha_regex_match("UNKNOWN", "^unknown$")

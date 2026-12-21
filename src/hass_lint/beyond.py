@@ -18,8 +18,10 @@ docs define for them (HA docs, Dashboards, card pages): `entity`, `entities` (id
 
 from __future__ import annotations
 
+import ast
 import bisect
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -796,6 +798,49 @@ def _state_keys(subject: str, none: bool = False) -> set[str]:
     return out | {k for k in keys if k.startswith("n:")}
 
 
+# `X | regex_match(P)`, `X | regex_search(P)`, `X is match(P)`, `X is search(P)`, with `| string`, `| lower` or `| trim` after X.
+_REGEX_TEST = re.compile(_SUBJECT + r"((?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\s*\))?)*)"
+                         r"\s*(?:\|\s*(regex_match|regex_search)|\s+is\s+(match|search))\s*(?=\()")
+_MISSING = ("unknown", "unavailable", "None", "none", "")  # what a state, or `str()` of a missing attribute, may be
+
+
+def _regex_guard(raw: str, m, masked: str) -> set[str]:
+    """What `X | regex_match(P)` (and `regex_search`, `is match(P)`, `is search(P)`) guards, when `P` is a string literal
+    that Python's `re` does not match against any of `_MISSING`, so the test is false when the value is missing. HA's
+    `regex_match` is `re.compile(find, flags).match(str(value))`, `regex_search` the same with `.search`, and the tests
+    `match` and `search` are the same functions (core `helpers/template/extensions/regex.py`). The arguments are
+    `(find, ignorecase=False)`: a pattern or an `ignorecase` that is not a literal, a third argument and a keyword other
+    than `ignorecase` leave it unresolved, and then it is not a guard. A pattern such as `'^[0-9.]+$'` still lets
+    '1.2.3' through: the same string-value risk as `x not in ['unknown', 'unavailable']`."""
+    open_at = m.end()
+    spans = _arg_spans(masked, open_at)
+    if not spans or len(spans) > 2 or _args(masked, open_at) is None:
+        return set()
+    args = [raw[lo:hi].strip() for lo, hi in spans]
+    ignorecase = False
+    if len(args) == 2:
+        keyed = re.fullmatch(r"ignorecase\s*=\s*(.+)", args[1], re.DOTALL)
+        flag = (keyed.group(1) if keyed else args[1]).strip()
+        if flag not in ("true", "True", "false", "False"):
+            return set()
+        ignorecase = flag in ("true", "True")
+    if args[0][:1] not in ("'", '"'):
+        return set()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pattern = ast.literal_eval(args[0])
+        compiled = re.compile(pattern, re.IGNORECASE if ignorecase else 0)
+    except (ValueError, SyntaxError, re.error, RecursionError, MemoryError):
+        return set()
+    if not isinstance(pattern, str):
+        return set()
+    find = compiled.match if (m.group(3) or m.group(4)) in ("regex_match", "match") else compiled.search
+    if any(find(missing) for missing in _MISSING):
+        return set()
+    return _state_keys(m.group(1), True)
+
+
 def _has_value_keys(subject: str) -> set[str]:
     """What `has_value(X)` and `X | has_value` guard: `_keys` of X, and for `s.entity_id` the state of `s`."""
     own = re.fullmatch(r"([A-Za-z_]\w*)\s*\.\s*entity_id", subject.strip())
@@ -831,6 +876,11 @@ def _guard_subjects(raw: str) -> set[str]:
     m = _NOT_EQ.match(raw)
     if m and whole(m.end()):
         out |= _state_keys(m.group(1))
+    m = _REGEX_TEST.match(raw)
+    if m:
+        close = _close(_mask_strings(raw)[m.end() :])
+        if close > 0 and whole(m.end() + close + 1):
+            out |= _regex_guard(raw, m, _mask_strings(raw))
     m = _NOT_NONE.match(raw)
     if m and whole(m.end()):
         if _NAME.fullmatch(m.group(1)):
