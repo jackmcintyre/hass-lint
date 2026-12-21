@@ -1512,3 +1512,26 @@ def test_a_state_object_set_in_a_macro_is_read_after_an_inner_macro_closes():
     text = "{% macro o() %}{% set s = states.sun.sun %}" + _NESTED + "{{ s.state | float }}{% endmacro %}"
     assert _conversions(text) == 1
     assert _conversions(text.replace("{{ s.state | float }}", "{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")) == 0
+
+
+@pytest.mark.parametrize("origin", ["expand('sun.sun') | first", "expand('sun.sun')[0]",
+                                    "states.sun.sun if c else states.sun.moon", "states.sun.sun"])
+def test_setting_the_same_state_object_again_keeps_the_guard_and_another_drops_it(origin):
+    # `_same_value` agrees with `_is_state_object`: expand() elements and inline ifs count, spaces do not matter
+    again = origin.replace(" | ", "|")
+    text = f"{{% set s = {origin} %}}{{% if is_number(s.state) %}}{{% set s = {again} %}}{{{{ s.state | float }}}}{{% endif %}}"
+    assert _conversions(text) == 0, text
+    other = f"{{% set s = {origin} %}}{{% if is_number(s.state) %}}{{% set s = states.moon.moon %}}{{{{ s.state | float }}}}{{% endif %}}"
+    assert _conversions(other) == 1, other
+
+
+@pytest.mark.parametrize("head", ["{% set macro = 1 %}", "{% import 'm.jinja' as macro %}", "{% from 'm.jinja' import f as macro %}",
+                                  "{% set endmacro = 1 %}"])
+def test_a_name_called_macro_is_not_a_macro_definition(head):
+    # only a `{% macro %}` statement opens a scope; `{{ macro }}` and `{{ macro.f() }}` do not, and leave a guard alone
+    for use in ("{{ macro }}", "{{ macro.f() }}", "{{ endmacro }}"):
+        text = head + "{% if has_value('sun.sun') %}" + use + "{{ states('sun.sun') | float }}{% endif %}"
+        assert _conversions(text) == 0, text
+    # and a real macro after them still scopes
+    text = head + "{% if has_value('sun.sun') %}{% macro mm() %}{{ states('sun.sun') | float }}{% endmacro %}{% endif %}"
+    assert _conversions(text) == 1

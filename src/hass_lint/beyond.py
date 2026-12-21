@@ -816,7 +816,7 @@ def _same_value(old: str, new: str) -> bool:
     a, b = _LITERAL_ID.fullmatch(old), _LITERAL_ID.fullmatch(new)
     if a and b:
         return a.group(2).lower() == b.group(2).lower()
-    return bool(_STATE_OBJECT.fullmatch(old)) and old == new
+    return _is_state_object(old) and re.sub(r"\s+", "", old) == re.sub(r"\s+", "", new)
 
 
 def _flat(s: str) -> str:
@@ -981,7 +981,8 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
 
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-+").strip()
-        if _MACRO_OPEN.match(inner):
+        tag = text.startswith("{%", a - 2)  # a statement, not an expression or a name that is called `macro`
+        if tag and _MACRO_OPEN.match(inner):
             outer_scopes.append(scope)
             scope = a
         word = inner.split(None, 1)[0] if inner else ""
@@ -993,7 +994,6 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                     o["dead"], o["accum"] = set(dead), set(accum)
                 elif o["scope"] == mk["scope"]:  # a set in any branch may have run; not out of a macro body
                     o["dead"] |= mk["accum"]
-        tag = text.startswith("{%", a - 2)
         if tag and re.match(r"end(?:call|with|filter)\b", inner) and blocks_open:
             # these blocks scope what is set inside them, as a loop does
             for o, (dead, accum) in zip(marks, blocks_open.pop(), strict=False):
@@ -1037,7 +1037,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 revoke(names)
                 for name in names:
                     last_set[scope, name] = ("", paths[-1])
-        if _MACRO_CLOSE.match(inner):
+        if tag and _MACRO_CLOSE.match(inner):
             scope = outer_scopes.pop() if outer_scopes else 0
     block_at = [a for a, _b in blocks]
 
