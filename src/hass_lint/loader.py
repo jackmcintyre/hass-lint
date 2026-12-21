@@ -69,6 +69,7 @@ class DuplicateKey:
     col: int
     first_merged: bool  # the earlier key comes in through `<<`
     second_merged: bool
+    logged: str = ""  # the key as HA logs it (`True` for `on`), when that is not how it is written
 
 
 MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -121,6 +122,7 @@ def _key_value(key_node, loader):
         key = loader.construct_object(key_node)
         hash(key)
     except Exception:  # noqa: BLE001
+        loader.recursive_objects.pop(key_node, None)  # else _build's own construct_object reports "recursive node"
         return _UNUSABLE
     return key
 
@@ -140,7 +142,7 @@ class Tree:
     duplicates: list = field(default_factory=list)  # DuplicateKey, found as each mapping's merges are applied (K203)
     _cache: dict = field(default_factory=dict)
     _stack: list = field(default_factory=list)
-    _checked: set = field(default_factory=set)  # ids of the mapping nodes already checked for repeated keys
+    _doc: dict = field(default_factory=dict)  # the file being parsed: {id(mapping node): (own keys, merge key, node, checked?)}
 
     def rel(self, path: Path) -> str:
         try:
@@ -174,6 +176,7 @@ class Tree:
     def _parse(self, text: str, path: Path, rel: str):
         loader = _Loader(text)
         spans = []
+        outer, self._doc = self._doc, {}  # includes are parsed inside this one: each file keeps its own
         try:
             try:
                 node = loader.get_single_node()
@@ -184,9 +187,30 @@ class Tree:
                 raise LoadError(f"{where}: does not parse ({type(err).__name__})") from None
             if node is None:
                 return None, spans
+            self._record_mappings(node)
             return self._build(node, loader, path, rel, spans), spans
         finally:
+            self._doc = outer
             loader.dispose()
+
+    def _record_mappings(self, root):
+        """Which keys each mapping of this file writes itself, before any merge is flattened: flattening a
+        merge source early (an anchor reached through `<<` before it is built) would make its merged keys
+        look written there. The nodes are held, so no id is reused while the file is parsed."""
+        stack, lists = [root], set()
+        while stack:
+            node = stack.pop()
+            if isinstance(node, yaml.MappingNode):
+                if id(node) in self._doc:
+                    continue
+                own = {id(k) for k, _ in node.value if k.tag != MERGE_TAG}
+                merge = next((k for k, _ in node.value if k.tag == MERGE_TAG), None)
+                self._doc[id(node)] = [own, merge, node, False]
+                for k, v in node.value:
+                    stack += [k, v]
+            elif isinstance(node, yaml.SequenceNode) and id(node) not in lists:
+                lists.add(id(node))  # an alias can make a list hold itself
+                stack += node.value
 
     def _build(self, node, loader, path, rel, spans):
         tag = node.tag or ""
@@ -209,10 +233,8 @@ class Tree:
         if isinstance(node, yaml.MappingNode):
             # HA's loader (annotatedyaml, constructors.py) flattens the merges and then warns about a key that
             # appears twice. The check has to run on the pairs in that order, before they are turned into a dict.
-            own = {id(k): k for k, _ in node.value if k.tag != MERGE_TAG}
-            merge = next((k for k, _ in node.value if k.tag == MERGE_TAG), None)
             loader.flatten_mapping(node)
-            self._find_duplicates(node, loader, rel, own, merge)
+            self._find_duplicates(node, loader, rel)
             out = _mark(LDict(), node, rel)
             out.key_lines = {}
             for key_node, value_node in node.value:
@@ -229,12 +251,14 @@ class Tree:
             return out
         raise LoadError(f"{rel}: unexpected YAML node")
 
-    def _find_duplicates(self, node, loader, rel, own, merge):
+    def _find_duplicates(self, node, loader, rel):
         """Record each key a mapping repeats once its merges are applied, as annotatedyaml does: it walks the
         flattened pairs (merged keys first, then the mapping's own) and warns when a key was seen before."""
-        if id(node) in self._checked:
+        entry = self._doc[id(node)]
+        if entry[3]:
             return  # an anchored mapping reached again through an alias
-        self._checked.add(id(node))
+        entry[3] = True
+        own, merge = entry[0], entry[1]
         seen = {}  # key -> (line, merged?)
         for key_node, _ in node.value:
             if not isinstance(key_node, yaml.ScalarNode):
@@ -249,8 +273,10 @@ class Tree:
                     where = (merge.start_mark.line + 1, merge.start_mark.column + 1)
                 else:
                     where = (line, key_node.start_mark.column + 1)
-                self.duplicates.append(
-                    DuplicateKey(rel, str(key_node.value), first, line, *where, first_merged, merged))
+                written = str(key_node.value)
+                logged = str(key) if not isinstance(key, tuple) else written
+                self.duplicates.append(DuplicateKey(rel, written, first, line, *where, first_merged, merged,
+                                                    "" if logged == written else logged))
             seen[key] = (line, merged)
 
     # --- includes -----------------------------------------------------------

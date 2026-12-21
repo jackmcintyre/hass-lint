@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import textwrap
 
 import pytest
@@ -592,3 +593,66 @@ def test_the_new_rules_are_registered_and_on_by_default(tree, capsys):
     from hass_lint.rules import CODES
 
     assert {"K203", "K204", "L101"} <= set(CODES) and not {"K203", "K204", "L101"} & DEFAULT_OFF
+
+
+# --- K203 fix round: one run, many files; labels; the key as HA logs it -------------------
+
+
+def test_k203_every_file_of_many_is_checked(tree, capsys):
+    """Node ids are reused once a file's nodes are freed; a repeat in a later file must still be reported."""
+    texts = {f"packages/f{n}.yaml": "b1: {name: x, name: y}\n" for n in range(40)}
+    _, lines, _ = tree(texts, capsys=capsys)
+    got = only(lines, "K203")
+    assert len(got) == 40 and len({at(g).split(":")[0] for g in got}) == 40
+    annotatedyaml = pytest.importorskip("annotatedyaml")
+    records = []
+
+    class Catch(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    log = logging.getLogger("annotatedyaml.constructors")
+    handler = Catch(logging.WARNING)
+    log.addHandler(handler)
+    try:
+        for text in texts.values():
+            annotatedyaml.parse_yaml(text)
+    finally:
+        log.removeHandler(handler)
+    warned = len(records)
+    assert warned == len(got)
+
+
+def test_k203_a_merge_source_reached_early_is_not_called_written_twice(tree, capsys):
+    _, lines, _ = tree(
+        {"packages/a.yaml": """
+            base: &base {k: 1}
+            top:
+              <<: &mid
+                <<: *base
+                k: 2
+            other: *mid
+            """},
+        capsys=capsys,
+    )
+    got = only(lines, "K203")
+    assert len(got) == 2 and not any("written twice" in g for g in got)
+
+
+@pytest.mark.parametrize("written, logged", [("on", "True"), ("yes", "True"), ("off", "False"), ("0x1", "1"), ("~", "None")])
+def test_k203_names_the_key_as_ha_logs_it(tree, capsys, written, logged):
+    first = {"on": "true", "yes": "true", "off": "false", "0x1": "1", "~": "null"}[written]
+    _, lines, _ = tree({"packages/a.yaml": f"a:\n  {first}: 1\n  {written}: 2\n"}, capsys=capsys)
+    got = only(lines, "K203")
+    assert len(got) == 1 and f'contains duplicate key "{logged}"' in got[0]
+    assert (f"`{written}` (HA reads it as `{logged}`)" in got[0]) == (written != logged)
+
+
+def test_a_key_that_cannot_be_constructed_keeps_its_own_error(tree, capsys):
+    code, _, err = tree({"packages/a.yaml": "x: {2020-13-45: 1}\n"}, capsys=capsys)
+    assert code == 2 and "internal error (ValueError)" in err
+
+
+def test_a_list_that_holds_itself_does_not_hang_k203(tree, capsys):
+    code, _, err = tree({"packages/a.yaml": "a: &a [1, *a]\n"}, capsys=capsys)
+    assert code == 2 and "internal error" in err

@@ -719,8 +719,10 @@ def k203(model: Model, _config) -> list[Finding]:
         else:
             how = f"it is written twice in this mapping (lines {d.first} and {d.second})"
             fix = "remove one of them"
-        msg = (f"the key `{d.key}` is repeated after YAML merges are applied: {how}. HA keeps one of the values and logs "
-               f"`contains duplicate key \"{d.key}\"` every time it loads the file. {fix[0].upper()}{fix[1:]}. To keep it, "
+        logged = d.logged or d.key
+        shown = f"`{d.key}` (HA reads it as `{d.logged}`)" if d.logged else f"`{d.key}`"
+        msg = (f"the key {shown} is repeated after YAML merges are applied: {how}. HA keeps one of the values and logs "
+               f"`contains duplicate key \"{logged}\"` every time it loads the file. {fix[0].upper()}{fix[1:]}. To keep it, "
                f"add {_ignore_hint('K203')} ({_ANNOTATEDYAML})")
         out.append(Finding(file, line, col, "K203", "duplicate-key", msg))
     return out

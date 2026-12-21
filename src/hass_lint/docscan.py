@@ -119,13 +119,9 @@ def scan(documents) -> list[tuple]:
     return out
 
 
-def duplicates(trees_duplicates, skip_files=()) -> list[tuple]:
-    """K203 usages from the repeated keys the loader recorded, minus files HA does not read as YAML."""
-    return [
-        ("K203", d.file, d.line, d.col, d)
-        for d in trees_duplicates
-        if d.file not in skip_files
-    ]
+def duplicates(found) -> list[tuple]:
+    """K203 usages from the repeated keys the loader recorded."""
+    return [("K203", d.file, d.line, d.col, d) for d in found]
 
 
 __all__ = ["duplicates", "scan"]
