@@ -873,6 +873,9 @@ def test_a_has_value_on_the_id_of_something_that_is_not_a_state_object_is_not_a_
     ("selectattr('entity_id', 'is_state', 'unavailable')", {SUN: ("unavailable", {})}),
     ("selectattr('entity_id', 'is_state', ['5', 'unknown'])", {SUN: ("unknown", {})}),
     ("rejectattr('entity_id', 'is_state', '6')", {SUN: ("unavailable", {})}),
+    # core `helpers/template/extensions/state.py` lines 323-329 (2026.10.1): `state_obj.state == state or (isinstance(state, list)
+    # and state_obj.state in state)`, so a tuple matches nothing and `rejectattr` with one keeps every entity
+    ("rejectattr('entity_id', 'is_state', ('unknown', 'unavailable'))", {SUN: ("unavailable", {})}),
     ("rejectattr('entity_id', 'is_state', 'unavailable')", {SUN: ("unknown", {})}),
     ("selectattr('entity_id', 'is_state_attr', 'x', 1)", {SUN: ("unavailable", {"x": 1})}),
     ("rejectattr('entity_id', 'is_number')", {SUN: ("unavailable", {})}),  # an entity id is never a number: keeps all
@@ -885,6 +888,7 @@ def test_a_loop_filter_on_the_entity_that_does_not_keep_only_entities_with_a_sta
 
 
 @pytest.mark.parametrize("flt", [  # safe or not proved, and reported: only the forms of the README keep a loop quiet
+    "rejectattr('entity_id', 'is_state', ('unknown', 'unavailable'))",
     "rejectattr('entity_id', 'is_state', ['unknown'])",
     "rejectattr('entity_id', 'is_state', ['unavailable', 'on'])",
     "rejectattr('entity_id', 'is_state', v)",

@@ -669,7 +669,7 @@ _NOT_A_STATE = ("unknown", "unavailable", "none", "None", "")  # `is_state` valu
 def _keeps_entities_with_a_state(args: list[str], reject: bool) -> bool:
     """The test of `selectattr('entity_id', TEST, ...)` or `rejectattr(...)` (`args`: TEST and what follows) keeps only entities
     that have a state. `selectattr`: `has_value`, `is_number`, or `is_state` with a string literal or a list of them, none of
-    which a missing state may be. `rejectattr`: only `is_state` with a literal list holding both `unknown` and `unavailable`.
+    which a missing state may be. `rejectattr`: only `is_state` with a literal list (not a tuple) holding both `unknown` and `unavailable`.
     `is_state_attr`, a value that is not a literal and every other test keep some that have none."""
     test = re.fullmatch(r"(['\"])(\w+)\1", args[0]) if args else None
     if not test:
@@ -688,7 +688,8 @@ def _keeps_entities_with_a_state(args: list[str], reject: bool) -> bool:
     if not all(isinstance(v, str) for v in values) or not values:
         return False
     if reject:
-        return isinstance(value, list | tuple) and "unknown" in values and "unavailable" in values
+        # a list only: HA's `is_state` compares a tuple to the state as a whole, so `rejectattr` with one removes nothing
+        return isinstance(value, list) and "unknown" in values and "unavailable" in values
     return all(v not in _NOT_A_STATE for v in values)
 
 

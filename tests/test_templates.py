@@ -1965,7 +1965,6 @@ def test_a_pattern_no_regex_engine_could_compile_does_not_end_the_run(tmp_path, 
     "selectattr('entity_id', 'is_state', ('on',))",
     "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
     "rejectattr('entity_id', 'is_state', [\"unavailable\", 'unknown', 'none', ''])",
-    "rejectattr('entity_id', 'is_state', ('unknown', 'unavailable'))",
 ])
 @pytest.mark.parametrize("source", ["expand('group.x')", "states.sensor"])
 def test_a_loop_filtered_by_a_test_that_keeps_only_entities_with_a_state_is_left_alone(source, flt):
@@ -1977,6 +1976,7 @@ def test_a_loop_filtered_by_a_test_that_keeps_only_entities_with_a_state_is_left
 @pytest.mark.parametrize("flt", [
     "rejectattr('entity_id', 'has_value')",
     "rejectattr('entity_id', 'is_number')",
+    "rejectattr('entity_id', 'is_state', ('unknown', 'unavailable'))",  # a tuple: HA's is_state matches a list only, see the render test
     "rejectattr('entity_id', 'is_state', ['unknown'])",
     "rejectattr('entity_id', 'is_state', ['unavailable', 'on'])",
     "rejectattr('entity_id', 'is_state', ['unknown', v])",
