@@ -1251,6 +1251,26 @@ CASES += [
 ]
 
 
+# --- T102: review fixes, round two (0.8.7) ----------------------------------------------------------
+CASES += [
+    Case("T102", "macro", "a loop kept by rejectattr has_value (the missing ones) vs selectattr has_value",
+         macro("{% for s in expand('group.recall_all') | rejectattr('entity_id', 'has_value') %}{{ s.state | float }}{% endfor %}"),
+         macro("{% for s in expand('group.recall_all') | selectattr('entity_id', 'has_value') %}{{ s.state | float }}{% endfor %}")),
+    Case("T102", "macro", "a loop filtered by is_state 'unavailable' vs by is_state 'on'",
+         macro("{% for s in expand('group.recall_all') | selectattr('entity_id', 'is_state', 'unavailable') %}{{ s.state | float }}{% endfor %}"),
+         macro("{% for s in expand('group.recall_all') | selectattr('entity_id', 'is_state', 'on') %}{{ s.state | float }}{% endfor %}")),
+    Case("T102", "macro", "a regex test on a variable set from .upper() vs set from the state",
+         macro("{% set v = states('sensor.recall_power').upper() %}{% if v | regex_match('^[A-Z0-9]+$') %}{{ v | float }}{% endif %}"),
+         macro("{% set v = states('sensor.recall_power') %}{% if v | regex_match('^[0-9]+$') %}{{ v | float }}{% endif %}")),
+    Case("T102", "macro", "a skip before the read, read in the loop's else vs read in the body",
+         macro("{% for x in y %}{% if not has_value('sensor.recall_power') %}{% continue %}{% endif %}x{% else %}{{ states('sensor.recall_power') | float }}{% endfor %}"),
+         macro("{% for x in y %}{% if not has_value('sensor.recall_power') %}{% continue %}{% endif %}{{ states('sensor.recall_power') | float }}{% else %}x{% endfor %}")),
+    Case("T102", "macro", "a regex test with many quantifiers vs few",
+         macro("{% if states('sensor.recall_power') | regex_match('^.*.*.*.*.*.*.*[0-9]$') %}{{ states('sensor.recall_power') | float }}{% endif %}"),
+         macro("{% if states('sensor.recall_power') | regex_match('^.*[0-9]$') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

@@ -1944,14 +1944,45 @@ def test_a_pattern_the_linter_cannot_compile_does_not_end_the_run(tmp_path, monk
 
 @pytest.mark.parametrize("flt", [
     "selectattr('entity_id', 'has_value')",
-    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
-    "selectattr('entity_id', 'is_number')",
-    "selectattr('entity_id','is_state_attr','x',1)",
+    "selectattr('entity_id','is_number')",
+    "selectattr('entity_id', 'is_state', 'on')",
+    "selectattr('entity_id', \"is_state\", \"on\")",
+    "selectattr('entity_id', 'is_state', ['on', 'off'])",
+    "selectattr('entity_id', 'is_state', ('on',))",
 ])
 @pytest.mark.parametrize("source", ["expand('group.x')", "states.sensor"])
-def test_a_loop_filtered_by_a_test_on_the_entity_is_left_alone(source, flt):
+def test_a_loop_filtered_by_a_test_that_keeps_only_entities_with_a_state_is_left_alone(source, flt):
     assert _conversions("{% for s in " + source + " | " + flt + " %}{{ s.state | float }}{% endfor %}") == 0
     assert _conversions("{% for s in " + source + " | " + flt + " | list %}{{ s.state | float }}{% endfor %}") == 0
+    assert _conversions("{% for s in " + source + " | selectattr('attributes.x', 'defined') | " + flt + " %}{{ s.state | float }}{% endfor %}") == 0
+
+
+@pytest.mark.parametrize("flt", [
+    "rejectattr('entity_id', 'has_value')",
+    "rejectattr('entity_id', 'is_number')",
+    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
+    "rejectattr('entity_id', 'is_state', 'unavailable')",
+    "rejectattr('entity_id', 'is_state', '6')",
+    "selectattr('entity_id', 'is_state', 'unavailable')",
+    "selectattr('entity_id', 'is_state', 'unknown')",
+    "selectattr('entity_id', 'is_state', ['5', 'unknown'])",
+    "selectattr('entity_id', 'is_state', ['on', 'none'])",
+    "selectattr('entity_id', 'is_state', ['on', 'None'])",
+    "selectattr('entity_id', 'is_state', '')",
+    "selectattr('entity_id', 'is_state', [])",
+    "selectattr('entity_id', 'is_state', v)",
+    "selectattr('entity_id', 'is_state', 5)",
+    "selectattr('entity_id', 'is_state', ['on', v])",
+    "selectattr('entity_id', 'is_state')",
+    "selectattr('entity_id', 'is_state', 'on', 'x')",
+    "selectattr('entity_id', 'has_value', 1)",
+    "selectattr('entity_id', 'is_state_attr', 'x', 1)",
+    "selectattr('entity_id', 'number')",
+    "selectattr('entity_id')",
+])
+@pytest.mark.parametrize("source", ["expand('group.x')", "states.sensor"])
+def test_a_loop_filtered_by_any_other_test_on_the_entity_is_reported(source, flt):
+    assert _conversions("{% for s in " + source + " | " + flt + " %}{{ s.state | float }}{% endfor %}") == 1
 
 
 @pytest.mark.parametrize("flt", ["selectattr('entity_id', 'search', 'power')", "rejectattr('entity_id', 'eq', 'x.y')",
@@ -2002,3 +2033,62 @@ def test_has_value_of_an_entity_id_guards_a_state_only_for_a_state_object(origin
         assert _conversions(text) == (1 if origin.startswith("state_attr") else 0), text
     assert _conversions("{% set s = states.sun.sun %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}") == 0
     assert _conversions("{% macro m(s) %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}{% endmacro %}") == 0
+
+
+@pytest.mark.parametrize("pattern", [
+    "'^' + '.*' * 24 + 'X'",
+    "'^' + '.*' * 26 + 'X'",
+    "'^' + '.*' * 90 + 'X'",
+    "'^' + '\\\\w*' * 20 + 'X'",
+    "'^' + '.*?' * 20 + 'X'",
+    "'^' + '[a-z]*' * 20 + 'X'",
+    "'^' + '(.*)' * 26 + 'X'",
+])
+def test_a_pattern_with_many_quantifiers_is_not_evaluated_and_the_lint_stays_quick(pattern):
+    import time
+
+    # the pattern is built here, as the literal the template holds
+    literal = repr(eval(pattern))
+    template = "{% if states('sun.sun') | regex_match(" + literal + ") %}{{ states('sun.sun') | float }}{% endif %}"
+    started = time.monotonic()
+    assert _conversions(template) == 1
+    assert time.monotonic() - started < 1.0
+
+
+@pytest.mark.parametrize(("pattern", "count"), [
+    ("^[0-9.]+$", 0), ("^-?[0-9]+(\\.[0-9]+)?$", 0), ("^\\d+\\.?\\d*$", 0), ("^(?:\\d+\\.){3}\\d+$", 0),
+    ("^.*.*.*.*.*.*$", 1), ("^.*.*.*.*.*.*.*X$", 1), ("^\\*\\+\\?\\{$", 0),
+])
+def test_the_quantifier_bound_counts_unescaped_quantifiers(pattern, count):
+    template = "{% if states('sun.sun') | regex_match('" + pattern + "') %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(template) == count, pattern
+
+
+@pytest.mark.parametrize("origin", [
+    "states('sun.sun').upper()", "states('sun.sun')[3:]", "states('sun.sun') | upper", "states('sun.sun') | replace('a', 'b')",
+    "states.sun.sun | string", "states.sun.sun", "state_attr('sun.sun', 'x') | upper", "states('sun.sun') | float(0)",
+])
+def test_a_variable_set_from_a_transformed_read_is_not_a_regex_subject(origin):
+    text = "{% set v = " + origin + " %}{% if v | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(text) == 1, origin
+    text = "{% set s = " + origin + " %}{% set v = s %}{% if v | regex_match('^[0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}"
+    assert _conversions(text) == 1, origin
+
+
+@pytest.mark.parametrize("origin", [
+    "states('sun.sun')", "states('sun.sun') | string", "states('sun.sun') | lower | trim", "states.sun.sun.state",
+    "states.sun.sun.state | string", "state_attr('sun.sun', 'x')", "(states('sun.sun'))",
+])
+def test_a_variable_set_directly_from_a_state_read_is_a_regex_subject(origin):
+    text = "{% set v = " + origin + " %}{% if v | regex_match('^[0-9]+$') %}{{ v | float }}{% endif %}"
+    assert _conversions(text) == 0, origin
+    text = "{% set s = " + origin + " %}{% set v = s %}{% if v | regex_match('^[0-9]+$') %}{{ v | float }}{% endif %}"
+    assert _conversions(text) == 0, origin
+
+
+def test_a_skip_before_the_read_does_not_guard_the_for_else_block():
+    skip = "{% if not has_value('sun.sun') %}{% continue %}{% endif %}"
+    assert _conversions("{% for x in [] %}" + skip + "x{% else %}{{ states('sun.sun') | float }}{% endfor %}") == 1
+    assert _conversions("{% for x in [] %}" + skip + "{{ states('sun.sun') | float }}{% else %}y{% endfor %}") == 0
+    assert _conversions("{% for s in expand('g.g') %}{% if not is_number(s.state) %}{% continue %}{% endif %}x{% else %}"
+                        "{{ states('sun.sun') | float }}{% endfor %}") == 1

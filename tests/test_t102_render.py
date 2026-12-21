@@ -104,6 +104,7 @@ def render(template: str, entities: dict, **variables):
     env.filters["is_number"] = ha_is_number
     env.filters.update(regex_match=ha_regex_match, regex_search=ha_regex_search)
     env.tests.update(match=ha_regex_match, search=ha_regex_search)
+    env.tests.update(is_state_attr=lambda eid, attr, value: eid in entities and entities[eid][1].get(attr) == value)
     env.tests.update(has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
                      is_state=lambda eid, state: eid in entities and entities[eid][0] in (state if isinstance(state, list) else [state]))
     env.tests["is_number"] = ha_is_number
@@ -820,7 +821,8 @@ def test_a_regex_test_on_anything_but_the_state_string_is_not_a_guard(template):
 
 @pytest.mark.parametrize("template", [
     "{% for s in expand('sun.sun') | selectattr('entity_id', 'has_value') %}{{ s.state | float }}{% endfor %}",
-    "{% for s in expand('sun.sun') | rejectattr('entity_id', 'is_state', ['unknown', 'unavailable']) %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') | selectattr('entity_id', 'is_state', '5') %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') | selectattr('entity_id', 'is_state', ['5', '6']) %}{{ s.state | float }}{% endfor %}",
     "{% for s in states.sun | selectattr('entity_id', 'has_value') | list %}{{ s.state | float }}{% endfor %}",
     "{% for s in expand('sun.sun') %}{% if s.state in ['unknown', 'unavailable'] %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
     "{% for s in expand('sun.sun') %}{% if not is_number(s.state) %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
@@ -849,3 +851,52 @@ def test_a_skip_that_does_not_come_before_the_read_or_test_the_state_is_not_a_gu
 def test_a_has_value_on_the_id_of_something_that_is_not_a_state_object_is_not_a_guard():
     template = "{% set s = state_attr('sun.sun', 'd') %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}"
     assert _flagged(template)
+
+
+@pytest.mark.parametrize(("flt", "entities"), [
+    ("rejectattr('entity_id', 'has_value')", {SUN: ("unavailable", {})}),  # keeps only the missing ones
+    ("selectattr('entity_id', 'is_state', 'unavailable')", {SUN: ("unavailable", {})}),
+    ("selectattr('entity_id', 'is_state', ['5', 'unknown'])", {SUN: ("unknown", {})}),
+    ("rejectattr('entity_id', 'is_state', '6')", {SUN: ("unavailable", {})}),
+    ("rejectattr('entity_id', 'is_state', 'unavailable')", {SUN: ("unknown", {})}),
+    ("selectattr('entity_id', 'is_state_attr', 'x', 1)", {SUN: ("unavailable", {"x": 1})}),
+    ("rejectattr('entity_id', 'is_number')", {SUN: ("unavailable", {})}),  # an entity id is never a number: keeps all
+])
+def test_a_loop_filter_on_the_entity_that_does_not_keep_only_entities_with_a_state_leaves_the_loop_reported(flt, entities):
+    template = "{% for s in expand('sun.sun') | " + flt + " %}{{ s.state | float }}{% endfor %}"
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, entities)
+
+
+@pytest.mark.parametrize("flt", [  # safe or not proved, and reported: only the forms of the README keep a loop quiet
+    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
+    "selectattr('entity_id', 'is_state', v)",
+    "selectattr('entity_id', 'is_state', ['5', ''])",
+    "selectattr('entity_id', 'is_state', 'none')",
+    "selectattr('entity_id', 'is_state', ['5', 'None'])",
+    "selectattr('entity_id', 'is_state', 5)",
+    "selectattr('entity_id', 'is_state')",
+    "selectattr('entity_id', 'has_value', 1)",
+])
+def test_a_loop_filter_that_is_not_one_of_the_guard_forms_is_reported(flt):
+    assert _flagged("{% for s in expand('sun.sun') | " + flt + " %}{{ s.state | float }}{% endfor %}")
+
+
+def test_a_loop_skip_does_not_guard_the_for_else_block():
+    template = "{% for x in [] %}{% if not has_value('sun.sun') %}{% continue %}{% endif %}x{% else %}y{{ states('sun.sun') | float }}{% endfor %}"
+    assert _flagged(template)
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, UNAVAILABLE)
+
+
+@pytest.mark.parametrize("template", [
+    "{% set v = states('sun.sun').upper() %}{% if v | regex_match('^[A-Z0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% set v = states('sun.sun')[3:] %}{% if v | regex_match('^vailable$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% set v = states('sun.sun') | upper %}{% if v | regex_match('^[A-Z0-9]+$') %}{{ states('sun.sun') | float }}{% endif %}",
+    "{% set s = states.sun.sun | string %}{% if s | regex_search('[0-9]') %}{{ states.sun.sun.state | float }}{% endif %}",
+])
+def test_a_regex_test_on_a_variable_set_from_a_transformed_read_is_not_a_guard(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, UNAVAILABLE)

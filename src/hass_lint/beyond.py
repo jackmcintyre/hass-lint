@@ -663,7 +663,28 @@ _DOMAIN = re.compile(r"states\.(\w+)(?![\w.(\[])")  # `states.sensor`: every sta
 # What may follow `expand(...)` or `states.<domain>` in a `{% for %}` and leave a sequence of state objects. A
 # `selectattr` / `rejectattr` on `state` keeps only some states (`selectattr('state', 'is_number')` is a guard), so
 # it is accepted only on another attribute (`entity_id`, `attributes.x`, `domain`).
-_STATE_TESTS = frozenset({"has_value", "is_state", "is_state_attr", "is_number", "number"})  # tests on an entity id that read its state
+_NOT_A_STATE = ("unknown", "unavailable", "none", "None", "")  # `is_state` values that a missing state may have
+
+
+def _keeps_entities_with_a_state(args: list[str]) -> bool:
+    """The test of `selectattr('entity_id', TEST, ...)` (`args`: TEST and what follows) keeps only entities that have a state:
+    `has_value`, `is_number`, or `is_state` with a string literal or a list of them, none of which a missing state may be.
+    `rejectattr`, `is_state_attr`, a value that is not a literal and every other test keep some that have none."""
+    test = re.fullmatch(r"(['\"])(\w+)\1", args[0]) if args else None
+    if not test:
+        return False
+    if test.group(2) in ("has_value", "is_number"):
+        return len(args) == 1
+    if test.group(2) != "is_state" or len(args) != 2:
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            value = ast.literal_eval(args[1])
+    except Exception:
+        return False
+    values = value if isinstance(value, list | tuple) else [value]
+    return bool(values) and all(isinstance(v, str) and v not in _NOT_A_STATE for v in values)
 _SEQ_FILTER = re.compile(r"\s*\|\s*(selectattr|rejectattr|list|sort|reverse)\b")
 _STATE_ITEM = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\[\s*(['\"])state\2\s*\]")
 _STATE_KEY = re.compile(r"([A-Za-z_]\w*)\s*\[\s*(['\"])state\2\s*\]")  # `s['state']`, the key `_mask_strings` blanked
@@ -735,8 +756,8 @@ def _state_sequence(masked: str, raw: str) -> str:
             key = re.fullmatch(r"(['\"])([\w.]+)\1", raw[spans[0][0] : spans[0][1]].strip()) if paren and spans else None
             if not key or key.group(2).split(".")[0] == "state":
                 return ""
-            test = re.fullmatch(r"(['\"])(\w+)\1", raw[spans[1][0] : spans[1][1]].strip()) if len(spans) > 1 else None
-            if key.group(2) == "entity_id" and test and test.group(2) in _STATE_TESTS:
+            if key.group(2) == "entity_id" and f.group(1) == "selectattr" and _keeps_entities_with_a_state(
+                    [raw[lo:hi].strip() for lo, hi in spans[1:]]):
                 return ""  # `selectattr('entity_id', 'has_value')` keeps only entities with a state: a guard
     return head + " | first"
 
@@ -808,7 +829,9 @@ _REGEX_TEST = re.compile(_SUBJECT + r"((?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\
 # What `X` may be for the pattern to have been checked on the right string: a state or one attribute read as it is (`states(x)`,
 # `x.state`, `state_attr(...)`), or a variable holding one. Not `states.x.y` (a state object), `states(x)[3:]` or `.upper()`.
 _REGEX_SUBJECT = re.compile(r"states\s*\([^()]*\)|state_attr\s*\([^()]*\)|[A-Za-z_]\w*(?:\s*\.\s*\w+)*\s*\.\s*state")
-_MAX_PATTERN, _MAX_GROUPS = 200, 10  # a pattern past these is not evaluated at lint time (backtracking can be slow)
+# A pattern past these is not evaluated at lint time (backtracking can be slow: each quantifier adds a power of the length).
+_MAX_PATTERN, _MAX_GROUPS, _MAX_QUANTIFIERS = 200, 10, 6
+_REGEX_ORIGIN = re.compile("(?:" + _REGEX_SUBJECT.pattern + r")(?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\s*\))?)*")
 _MISSING = ("unknown", "unavailable", "None", "none", "")  # what a state, or `str()` of a missing attribute, may be
 
 
@@ -845,8 +868,10 @@ def _regex_guard(raw: str, m, masked: str) -> set[str]:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             pattern = ast.literal_eval(args[0])
-        if not isinstance(pattern, str) or len(pattern) > _MAX_PATTERN or pattern.count("(") > _MAX_GROUPS:
-            return set()  # matching a long pattern or one with many groups can take long: not proved
+        bare = re.sub(r"\\.|\(\?", "", pattern)  # without escapes and the `(?` of `(?:`, `(?i)`: what is left is quantifiers
+        if (not isinstance(pattern, str) or len(pattern) > _MAX_PATTERN or pattern.count("(") > _MAX_GROUPS
+                or len(re.findall(r"[*+?{]", bare)) > _MAX_QUANTIFIERS):
+            return set()  # matching a long pattern, or one with many groups or quantifiers, can take long: not proved
         compiled = re.compile(pattern, re.IGNORECASE if ignorecase else 0)
         find = compiled.match if (m.group(3) or m.group(4)) in ("regex_match", "match") else compiled.search
         if any(find(missing) for missing in _MISSING):
@@ -944,7 +969,10 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
                 out.add(f"nx:{g[3:]}:.state")
         elif g.startswith("rs:"):
             origin = _classify(g[3:], sets, at)[3]
-            if not (origin and _is_state_object(origin[-1])):  # a state object's `str()` is not its state
+            # Only a variable set directly from a state read (a macro parameter has no origin and is left as it is): a
+            # state object's `str()`, or a slice or `.upper()` of the state, is not the string the pattern was checked on.
+            if not origin or (_REGEX_ORIGIN.fullmatch(_unwrap(origin[-1].strip()))
+                              and all(_NAME.fullmatch(_unwrap(r.strip())) for r in origin[:-1])):
                 out.add("n:" + g[3:])
         elif g.startswith("in:"):
             held = _classify(g[3:], sets, at)[3]
@@ -1196,6 +1224,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         own = None
         if word in ("elif", "else") and stack:
             off, branch, kind, _g, false = stack[-1]
+            marks[-1].pop("extra", None)  # a loop's `else` runs when the body never did: no skip came before it
             # the earlier branch did not run: what it assigned does not reach this one
             for o, (dead, _accum) in zip(marks[:-1], marks[-1]["snap"], strict=True):
                 o["dead"] = set(dead)
