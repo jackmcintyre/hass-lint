@@ -425,7 +425,7 @@ def run(cfg, paths) -> list[Finding]:
     findings = [f for code, _slug, _origin, rule in REGISTRY if cfg.enabled(code) for f in rule(model, cfg)]
     findings = [f for f in findings if not _suppressed(f, ignores.get(f.file, {}))] + meta
     notes = [n for tree in trees for n in tree.notes] + extra_notes
-    return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code)), notes
+    return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code, f.message)), notes
 
 
 def _escape(s: str) -> str:

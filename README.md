@@ -150,7 +150,7 @@ K203, K204 and L101 read the YAML as loaded and resolve no template:
 
 - K203 checks each mapping once its merges are applied, as HA's loader does, so a mapping that merges an anchor which itself repeats a key is reported again for the merge. A key spelled two ways that load as one value (`on` and `true`) is one key, as for HA. It reports at the later key when the mapping writes it, and at the `<<` line when both keys come in through merges. A storage-mode dashboard is JSON and is skipped.
 - K204 reads `data:` and `data_template:` of a call whose name is written out. A name, a key or a `data:` that holds a template, or an `!input`, is left alone. It does not read `service_data:` (a dashboard's older key) or the keys under `target:`.
-- L101 reads a literal `controls:` list on a `type: media-player-playback` mapping, wherever it sits. The allowed names are the frontend's list at HA 2026.12.0 (frontend 20261125.4); a later frontend that adds a name would need the list updated, and `ignore[L101]` covers it until then.
+- L101 reads a literal `controls:` list on a `type: media-player-playback` mapping, wherever it sits. An item that holds `{`, `[[` or `$` is left alone, since a template or a custom card may fill it in. The allowed names are the frontend's list at HA 2026.12.0 (frontend 20261125.4); a later frontend that adds a name would need the list updated, and `ignore[L101]` covers it until then.
 
 In custom integrations:
 

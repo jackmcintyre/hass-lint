@@ -11,7 +11,7 @@ Nothing here resolves a template: a name, a key or a value that holds `{{` or `{
 
 from __future__ import annotations
 
-from .loader import Node
+from .loader import Node, Placeholder
 
 # --- K204 script-turn-on-data -------------------------------------------------------
 # Official: homeassistant/components/script/services.py (HA 2026.12.0). SCRIPT_TURN_ONOFF_SCHEMA (:18) is
@@ -23,7 +23,9 @@ from .loader import Node
 SCRIPT_SERVICES = frozenset({"script.turn_on", "script.turn_off", "script.toggle"})
 SCRIPT_DATA_KEYS = frozenset({"variables", "entity_id", "device_id", "area_id", "floor_id", "label_id", "exclude", "metadata"})
 CALL_KEYS = ("action", "service", "perform_action")  # an action step; a dashboard's `perform_action`
-DATA_KEYS = ("data", "data_template")  # cv.SERVICE_SCHEMA CONF_SERVICE_DATA and CONF_SERVICE_DATA_TEMPLATE
+# `data` and `data_template` are both rendered and merged into the one service data the schema checks
+# (helpers/service.py :331-343, async_prepare_call_from_config).
+DATA_KEYS = ("data", "data_template")
 
 # --- L101 unknown-playback-control --------------------------------------------------
 # Official: home-assistant/frontend, src/panels/lovelace/card-features/types.ts, MEDIA_PLAYER_PLAYBACK_CONTROLS
@@ -52,6 +54,15 @@ PLAYBACK_CONTROLS = (
 
 def _templated(value) -> bool:
     return isinstance(value, str) and ("{{" in value or "{%" in value or "{#" in value)
+
+
+def _placeholder(value) -> bool:
+    """A name a custom card layer may fill in before the frontend reads it (`[[var]]`, `${...}`, a template)."""
+    return isinstance(value, str) and ("{" in value or "[[" in value or "$" in value)
+
+
+def _shown(value) -> str:
+    return {None: "null", True: "true", False: "false"}.get(value, str(value)) if not isinstance(value, str) else value
 
 
 def _where(node, file: str, fallback: tuple) -> tuple:
@@ -101,8 +112,10 @@ def scan(documents) -> list[tuple]:
                         out.append(("K204", d_file, lines.get(key, d_line), d_col, (name, str(key), data_key)))
             if node.get("type") == "media-player-playback" and isinstance(node.get("controls"), list):
                 for control in node["controls"]:
-                    if isinstance(control, str) and not _templated(control) and control not in PLAYBACK_CONTROLS:
-                        out.append(("L101", *_where(control, here[0], here[1:]), control))
+                    if isinstance(control, (dict, list, tuple)) or _placeholder(control) or isinstance(control, Placeholder):
+                        continue  # not a name to read, or one a template or a custom card fills in
+                    if control not in PLAYBACK_CONTROLS:  # a string, or a number, boolean or null that is no name
+                        out.append(("L101", *_where(control, here[0], here[1:]), _shown(control)))
     return out
 
 

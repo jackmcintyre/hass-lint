@@ -528,8 +528,34 @@ def test_l101_default_controls_and_other_features_are_quiet(tree, capsys):
     assert only(lines, "L101") == []
 
 
-def test_l101_a_templated_or_non_string_item_is_not_resolved(tree, capsys):
-    _, lines, _ = tree(feature("['{{ c }}', 3, null]"), toml=YAML_BOARD, capsys=capsys)
+def test_l101_a_templated_item_is_not_resolved(tree, capsys):
+    _, lines, _ = tree(feature("['{{ c }}', '[[c]]', '${c}']"), toml=YAML_BOARD, capsys=capsys)
+    assert only(lines, "L101") == []
+
+
+def test_l101_a_number_boolean_or_null_is_no_name(tree, capsys):
+    _, lines, _ = tree(feature("[3, null, true]"), toml=YAML_BOARD, capsys=capsys)
+    got = only(lines, "L101")
+    assert len(got) == 3 and "`3`" in got[0] and "`null`" in got[1] and "`true`" in got[2]
+
+
+def test_l101_an_input_placeholder_is_not_a_name(tree, capsys):
+    _, lines, _ = tree(
+        {
+            "configuration.yaml": "default_config:\n",
+            "blueprints/script/x/s.yaml": """
+                blueprint: {name: X, domain: script}
+                sequence:
+                  - action: x.y
+                    data:
+                      features:
+                        - type: media-player-playback
+                          controls: [!input c]
+                """,
+        },
+        toml='paths = ["."]\n',
+        capsys=capsys,
+    )
     assert only(lines, "L101") == []
 
 
