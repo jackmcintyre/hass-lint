@@ -687,6 +687,17 @@ def _is_state_object(raw: str) -> bool:
     return False
 
 
+def _object_branches(raw: str) -> list[str]:
+    """The state objects an `A if c else B` may hold, each branch on its own; any other value is one."""
+    raw = _unwrap(raw.strip())
+    flat = _flat(_mask_strings(raw))
+    cond = re.search(r"\sif\s", flat)
+    other = re.search(r"\selse\s", flat)
+    if cond and other and cond.start() < other.start():
+        return _object_branches(raw[: cond.start()]) + _object_branches(raw[other.end() :])
+    return [raw]
+
+
 def _state_sequence(masked: str, raw: str) -> str:
     """For the iterable of a `{% for x in ... %}`: `expand(...) | first` or `states.<domain> | first` (what `x` holds,
     named as one element of it) when every item is a state object, else "". Accepted: `expand(...)` and `states.<domain>`
@@ -1187,8 +1198,18 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         if outer and avail_keys(raws[-1] + tail if tail else " ".join([operand_raw, *raws])) & outer:
             return  # the entity's availability template tested this very state or attribute
         keys = _value_keys(operand_raw, via, raws)
+        # An inline `a if c else b` of state objects holds either: a guard on one entity covers only its own branch, so
+        # the entities are not read keys, and the guards must cover every branch (or the variable's own state).
+        branches = _object_branches(raws[-1]) if raws and _is_state_object(raws[-1]) and _tail_of(operand_raw) == ".state" else []
+        branch_keys = [_keys(br + ".state") for br in branches] if len(branches) > 1 else []
+        if branch_keys:
+            keys = _value_keys(operand_raw, via, (*raws[:-1], ""))
         guards = _name_guards(guards, keys, sets.get(sc, Sets()), at)
-        if not keys & guards:
+
+        def covered():
+            return bool(keys & guards) or (bool(branch_keys) and all(bk & guards for bk in branch_keys))
+
+        if not covered():
             # The other way round: a read through an id held in a variable (`state_attr(x, 'a')`, `states(x)`) is also
             # a read of the literal id, which a guard written with the literal covers.
             held = sets.get(sc, Sets())
@@ -1201,7 +1222,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 var, _, sub = g.split(":", 1)[1].partition(":")
                 _k, _r, g_via, g_raws = _classify(var + sub, sets.get(sc, Sets()), at)
                 guards = guards | _value_keys(var + sub, g_via, g_raws)
-        if keys & guards:
+        if covered():
             return  # a guard on this entity or variable runs first
         line, col = pos(line_at)
         conversions.append(Conversion(name, form, rel, line, col, read, via))

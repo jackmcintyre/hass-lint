@@ -1205,6 +1205,21 @@ CASES += [
 ]
 
 
+# --- T102: a guard on one entity and an inline-if object of two (#26) (0.8.7) ------------------------
+CASES += [
+    Case("T102", "macro", "an inline if of two state objects behind a guard on one vs a guard on both",
+         macro("{% set s = states.sensor.recall_power if x else states.sensor.recall_other %}"
+               "{% if has_value('sensor.recall_power') %}{{ s.state | float }}{% endif %}"),
+         macro("{% set s = states.sensor.recall_power if x else states.sensor.recall_other %}"
+               "{% if has_value('sensor.recall_power') and has_value('sensor.recall_other') %}{{ s.state | float }}{% endif %}")),
+    Case("T102", "macro", "an inline if of two state objects behind is_number of one entity vs is_number of the variable's state",
+         macro("{% set s = states.sensor.recall_power if x else states.sensor.recall_other %}"
+               "{% if is_number(states('sensor.recall_other')) %}{{ s.state | float }}{% endif %}"),
+         macro("{% set s = states.sensor.recall_power if x else states.sensor.recall_other %}"
+               "{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

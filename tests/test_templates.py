@@ -1718,3 +1718,69 @@ def test_the_read_of_a_state_object_loop_names_where_it_comes_from():
     assert c.read == "(expand(...) | first).state" and c.via == ("s",)
     (c,) = scan_jinja("{% set s = states['sun.sun'] %}{% set t = s %}{{ t.state | float }}", "t.jinja")[1]
     assert c.read == "states['sun.sun'].state" and c.via == ("t", "s")
+
+
+# --- 0.8.7: a guard on one entity does not cover an inline-if object of two (#26) --------------------------------
+
+_TWO = "{% set s = states.sun.sun if c else states.moon.moon %}"
+
+
+@pytest.mark.parametrize("guard", [
+    "has_value('sun.sun')",
+    "has_value('moon.moon')",
+    "is_number(states('sun.sun'))",
+    "states('moon.moon') | is_number",
+    "states.sun.sun.state is number",
+    "states('sun.sun') not in ['unknown', 'unavailable']",
+    "has_value('sun.sun') or has_value('moon.moon')",
+    "has_value('sun.sun') and c",
+    "has_value('sun.sun') and has_value('sun.moon')",
+    "has_value('sun.sun') | bool",
+])
+def test_a_guard_on_one_entity_does_not_cover_an_inline_if_of_two_state_objects(guard):
+    for text in _shapes(guard, "s.state | float"):
+        assert _conversions(_TWO + text) == 1, text
+        assert _conversions("{% set s = (states.sun.sun if c else states.moon.moon) %}" + text) == 1, text
+        assert _conversions(_TWO + "{% set t = s %}" + text.replace("s.state", "t.state")) == 1, text
+        assert _conversions("{% set s = states.sun.sun if c else states.moon.moon if d else states.sun.sun %}" + text) == 1, text
+
+
+@pytest.mark.parametrize("guard", [
+    "has_value('sun.sun') and has_value('moon.moon')",
+    "is_number(states('sun.sun')) and states('moon.moon') | is_number",
+    "is_number(s.state)",
+    "s.state | is_number",
+    "s.state is number",
+    "s['state'] != 'unavailable'",
+    "s.state not in ['unknown', 'unavailable']",
+    "has_value(s.entity_id)",
+    "is_number(states(s.entity_id))",
+])
+def test_a_guard_on_every_branch_or_on_the_variables_own_state_covers_an_inline_if_of_two_state_objects(guard):
+    for text in _shapes(guard, "s.state | float"):
+        assert _conversions(_TWO + text) == 0, text
+        assert _conversions(_TWO + "{% set t = s %}" + text.replace("s.state", "t.state").replace("s['state']", "t['state']")
+                            .replace("(s.entity_id)", "(t.entity_id)").replace("(s)", "(t)")) == 0, text
+
+
+def test_guards_one_inside_the_other_cover_both_branches_of_an_inline_if():
+    both = "{% if has_value('sun.sun') %}{% if has_value('moon.moon') %}{{ s.state | float }}{% endif %}{% endif %}"
+    assert _conversions(_TWO + both) == 0
+    assert _conversions(_TWO + both.replace("moon.moon", "sun.sun")) == 1
+    assert _conversions(_TWO + "{{ s.state | float if has_value('sun.sun') and has_value('moon.moon') else 0 }}") == 0
+    assert _conversions(_TWO + "{{ has_value('sun.sun') and has_value('moon.moon') and s.state | float }}") == 0
+    assert _conversions(_TWO + "{{ has_value('sun.sun') and s.state | float }}") == 1
+    assert _conversions(_TWO + "{{ s.state | float(0) }}") == 0
+
+
+def test_an_inline_if_that_holds_one_entity_twice_is_covered_by_a_guard_on_it():
+    assert _conversions("{% set s = states.sun.sun if c else states.sun.sun %}{% if has_value('sun.sun') %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% set s = trigger.to_state if c else trigger.to_state %}{% if is_number(trigger.to_state.state) %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% set s = trigger.to_state if c else this %}{% if is_number(trigger.to_state.state) %}{{ s.state | float }}{% endif %}") == 1
+    assert _conversions("{% set s = trigger.to_state if c else this %}{% if is_number(trigger.to_state.state) and is_number(this.state) %}{{ s.state | float }}{% endif %}") == 0
+
+
+def test_a_guard_does_not_cover_the_inline_if_after_the_variable_is_set_to_one_entity():
+    base = _TWO + "{% if has_value('sun.sun') %}"
+    assert _conversions(base + "{% set s = states.sun.sun %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions(base + "{{ s.state | float }}{% endif %}") == 1

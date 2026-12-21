@@ -669,3 +669,36 @@ def test_a_with_binding_does_not_leave_the_block():
 def test_a_macro_parameter_stays_an_origin_t102_does_not_see(template):
     """The caller decides what is passed in: flagging it would hit callers that guard (README, known limits)."""
     assert not _flagged(template)
+
+
+# --- 0.8.7: a guard on one entity does not cover an inline-if object of two (#26) --------------------------------
+
+TWO = "{% set s = states.sun.sun if c else states.moon.moon %}"
+
+
+@pytest.mark.parametrize(("guard", "entities", "c"), [
+    ("has_value('sun.sun')", {SUN: ("5", {}), MOON: ("unavailable", {})}, False),
+    ("has_value('moon.moon')", {SUN: ("unavailable", {}), MOON: ("5", {})}, True),
+    ("is_number(states('sun.sun'))", {SUN: ("5", {}), MOON: ("unknown", {})}, False),
+    ("has_value('sun.sun') or has_value('moon.moon')", {SUN: ("5", {}), MOON: ("unavailable", {})}, False),
+])
+def test_a_guard_on_one_entity_leaves_an_inline_if_of_two_state_objects_raising_in_HA(guard, entities, c):
+    template = TWO + "{% if " + guard + " %}{{ s.state | float }}{% endif %}"
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, entities, c=c)
+
+
+@pytest.mark.parametrize("guard", [
+    "has_value('sun.sun') and has_value('moon.moon')",
+    "is_number(s.state)",
+    "s.state not in ['unknown', 'unavailable']",
+    "has_value(s.entity_id)",
+])
+def test_a_guard_on_every_branch_or_the_variables_own_state_never_raises_in_HA(guard):
+    template = TWO + "{% if " + guard + " %}{{ s.state | float }}{% endif %}"
+    assert not _flagged(template), template
+    for sun in ("5", "unavailable", "unknown"):
+        for moon in ("5", "unavailable", "unknown"):
+            for c in (True, False):
+                render(template, {SUN: (sun, {}), MOON: (moon, {})}, c=c)
