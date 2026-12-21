@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hass-lint"
-version = "0.8.6"
+version = "0.8.7"
 description = "Guardrails for AI-built Home Assistant config: a static linter for HA YAML packages."
 readme = "README.md"
 license = "Apache-2.0"

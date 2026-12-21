@@ -46,8 +46,8 @@ class StateObject:
     """What `states.sun.sun` and `trigger.to_state` are: `.state` is always there, `.attributes` is a dict, and a
     missing key of it is Undefined to Jinja."""
 
-    def __init__(self, state, attributes):
-        self.state, self.attributes = state, attributes
+    def __init__(self, state, attributes, entity_id=""):
+        self.state, self.attributes, self.entity_id = state, attributes, entity_id
 
 
 class States:
@@ -63,8 +63,18 @@ class States:
         if domain.startswith("_") or domain in ("unsafe_callable", "alters_data"):
             raise AttributeError(domain)
         entities = self.entities
-        return type("Domain", (), {"__getattr__": lambda _s, name: StateObject(*entities[f"{domain}.{name}"])
-                                   if f"{domain}.{name}" in entities else (_ for _ in ()).throw(AttributeError(name))})()
+        if "." in domain:  # `states['sun.sun']` is the state object, or none for an entity that does not exist
+            return StateObject(*entities[domain], domain) if domain in entities else None
+
+        def one(_s, name):
+            if f"{domain}.{name}" not in entities:
+                raise AttributeError(name)
+            return StateObject(*entities[f"{domain}.{name}"], f"{domain}.{name}")
+
+        def every(_s):  # `states.sun` iterates the domain's state objects
+            return iter([StateObject(*v, k) for k, v in entities.items() if k.startswith(domain + ".")])
+
+        return type("Domain", (), {"__getattr__": one, "__iter__": every})()
 
 
 def render(template: str, entities: dict, **variables):
@@ -74,11 +84,12 @@ def render(template: str, entities: dict, **variables):
         float=ha_float,
         is_number=ha_is_number,
         states=States(entities),
-        expand=lambda *ids: [StateObject(*entities[i]) for i in ids if i in entities],
+        expand=lambda *ids: [StateObject(*entities[i], i) for i in ids if i in entities],
         state_attr=lambda eid, name: entities[eid][1].get(name) if eid in entities else None,
         has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
     )
     env.filters["is_number"] = ha_is_number
+    env.tests["is_number"] = ha_is_number
     return env.from_string(template).render(x=ID, **variables)
 
 
@@ -559,3 +570,102 @@ def test_a_guard_outside_a_macro_does_not_cover_a_read_in_its_body(template):
 
     with pytest.raises((TemplateError, ValueError)):
         render(template, entities, flip=flip)
+
+
+# --- 0.8.7: more ways to hold a state object (#25) ---------------------------------------------------------------
+
+HERE = {k: v for k, v in SCENARIOS.items() if k != "no entity"}  # T102 assumes the entity exists; R301 checks it
+UNAVAILABLE = {SUN: ("unavailable", {})}
+HELD = [  # a state object in a variable, however it got there; each raises when the entity is unavailable
+    "{% set s = states.sun.sun %}{% set t = s %}{{ t.state | float }}",
+    "{% set s = states.sun.sun %}{% set t = s %}{% set u = t %}{{ u.state | float }}",
+    "{% set s = states['sun.sun'] %}{{ s.state | float }}",
+    "{% set s = states[\"sun.sun\"] %}{{ s.state | float }}",
+    "{% with s = states.sun.sun %}{{ s.state | float }}{% endwith %}",
+    "{% with a = 1, s = states.sun.sun %}{{ s.state | float }}{% endwith %}",
+    "{% for s in expand('sun.sun') %}{{ s.state | float }}{% endfor %}",
+    "{% for s in states.sun %}{{ s.state | float }}{% endfor %}",
+    "{% for s in states.sun | selectattr('attributes', 'defined') %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') | rejectattr('entity_id', 'eq', 'moon.moon') | list %}{{ s.state | float }}{% endfor %}",
+    "{% set s = states.sun.sun %}{{ s['state'] | float }}",
+    "{% set s = states.sun.sun %}{{ s[\"state\"] | float }}",
+    "{% set s = states.sun.sun %}{% set t = s %}{{ t['state'] | float }}",
+    "{% for s in expand('sun.sun') %}{% set t = s %}{{ t.state | float }}{% endfor %}",
+]
+
+
+@pytest.mark.parametrize("template", HELD)
+def test_the_state_of_a_state_object_held_in_a_variable_raises_in_HA_when_the_entity_is_unavailable(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, UNAVAILABLE)
+
+
+GUARDS = ["is_number({r})", "{r} | is_number", "{r} is number", "{r} != 'unavailable'", "{r} not in ['unknown', 'unavailable']"]
+QUIET_HELD = [  # the same shapes, guarded or with a default: never raise
+    "{% set s = states.sun.sun %}{% set t = s %}{% if has_value('sun.sun') %}{{ t.state | float }}{% endif %}",
+    "{% set s = states['sun.sun'] %}{% if has_value('sun.sun') %}{{ s.state | float }}{% endif %}",
+    "{% with s = states.sun.sun %}{% if has_value('sun.sun') %}{{ s.state | float }}{% endif %}{% endwith %}",
+    "{% for s in expand('sun.sun') %}{{ s.state | float(0) }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{{ float(s.state, 0) }}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{{ s['state'] | float(0) }}{% endfor %}",
+    "{% set s = states.sun.sun %}{{ s['state'] | float(0) }}",
+    "{% for s in expand('sun.sun') %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}{% endfor %}",
+    "{% for s in expand('sun.sun') %}{% if is_number(states(s.entity_id)) %}{{ s.state | float }}{% endif %}{% endfor %}",
+    # a loop over something that is not a sequence of state objects, or one that keeps only numeric states
+    "{% for s in ['1', '2'] %}{{ s | float }}{% endfor %}",
+    "{% for s in [state_attr('sun.sun', 'x')] %}{{ s | float(0) }}{% endfor %}",
+    "{% for k, v in states.sun.sun.attributes.items() %}{{ v | float(0) }}{% endfor %}",
+    "{% for s in expand('sun.sun') | selectattr('state', 'is_number') %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') | rejectattr('state', 'in', ['unknown', 'unavailable']) %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') if is_number(s.state) %}{{ s.state | float }}{% endfor %}",
+    "{% for s in states.sun | selectattr('state', 'ne', 'unavailable') | list %}{{ s.state | float }}{% endfor %}",
+]
+
+
+@pytest.mark.parametrize("guard", GUARDS)
+@pytest.mark.parametrize("held", [
+    "{% set s = states.sun.sun %}{% set t = s %}{r}",
+    "{% set s = states['sun.sun'] %}{r}",
+    "{% with s = states.sun.sun %}{r}{% endwith %}",
+    "{% for s in expand('sun.sun') %}{r}{% endfor %}",
+    "{% for s in states.sun %}{r}{% endfor %}",
+])
+def test_a_guard_on_the_state_of_a_variable_holding_a_state_object_never_raises(held, guard):
+    name = "t" if "set t = s" in held else "s"
+    template = held.replace("{r}", "{% if " + guard.format(r=name + ".state") + " %}{{ " + name + ".state | float }}{% endif %}")
+    assert not _flagged(template), template
+    for entities in HERE.values():
+        render(template, entities)
+    if "!= 'unavailable'" not in guard:  # that guard says nothing about `unknown`, as in 0.8.6
+        render(template, {SUN: ("unknown", {})})
+
+
+@pytest.mark.parametrize("template", QUIET_HELD)
+def test_a_guarded_defaulted_or_unrelated_variable_never_raises_in_HA(template):
+    assert not _flagged(template), template
+    for entities in HERE.values():
+        render(template, entities)
+
+
+def test_a_loop_variable_is_not_a_state_object_outside_its_loop_or_after_another_loop_reuses_its_name():
+    inside_out = "{% for s in expand('sun.sun') %}{% endfor %}{{ s.state | float }}"
+    assert not _flagged(inside_out)  # `s` is not defined after the loop: an origin T102 cannot see
+    reused = "{% set s = states.sun.sun %}{% for s in ['1', '2'] %}{{ s | float }}{% endfor %}"
+    assert not _flagged(reused)
+    render(reused, UNAVAILABLE)
+    assert not _flagged("{% set s = states.sun.sun %}{% for s in x %}{{ s.state | float }}{% endfor %}")  # not a state object
+
+
+def test_a_with_binding_does_not_leave_the_block():
+    template = "{% with s = states.sun.sun %}{% endwith %}{{ s.state | float }}"
+    assert not _flagged(template)  # `s` is not defined here
+
+
+@pytest.mark.parametrize("template", [
+    "{% macro mm(s) %}{{ s.state | float }}{% endmacro %}{{ mm(states.sun.sun) }}",
+    "{% macro mm(s) %}{% for t in s %}{{ t.state | float }}{% endfor %}{% endmacro %}{{ mm(expand('sun.sun')) }}",
+])
+def test_a_macro_parameter_stays_an_origin_t102_does_not_see(template):
+    """The caller decides what is passed in: flagging it would hit callers that guard (README, known limits)."""
+    assert not _flagged(template)
