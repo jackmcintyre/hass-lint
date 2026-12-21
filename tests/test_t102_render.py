@@ -726,12 +726,15 @@ def test_a_guard_on_every_branch_or_the_variables_own_state_never_raises_in_HA(g
 
 REGEX_GUARDED = [
     "{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
-    "{% set s = states('sun.sun') %}{% if s | regex_search('[0-9]') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_search('^[0-9]') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('[0-9]') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^\\\\s*[+-]?[0-9]') %}{{ s | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if s is match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if s is search('^-?[0-9]') %}{{ s | float }}{% endif %}",
     "{% if states('sun.sun') | string | trim | lower | regex_match('^[0-9.]+$') %}{{ states('sun.sun') | float }}{% endif %}",
     "{% if states.sun.sun.state | string | regex_match('^[0-9.]+$') %}{{ states.sun.sun.state | float }}{% endif %}",
-    "{% if states('sun.sun') | regex_match('^[A-Z]+$', true) is false %}{% else %}{% endif %}",
+    "{% if states('sun.sun') | regex_match('^[0-9]+$', true) is false %}{% else %}{% endif %}",
     "{% if states('sun.sun') | regex_match('^[0-9]+$', ignorecase=true) %}{{ states('sun.sun') | float }}{% endif %}",
     "{% if states('sun.sun') | regex_match('^[0-9.]+$') and true %}{{ states('sun.sun') | float }}{% endif %}",
     "{{ states('sun.sun') | float if states('sun.sun') | regex_match('^[0-9.]+$') else 0 }}",
@@ -757,6 +760,12 @@ REGEX_NOT_GUARDING = [  # the pattern matches a missing value, or the test is ne
     "{% set s = states('sun.sun') %}{% if s | regex_match('^[a-z]+$') %}{{ s | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if s | regex_search('un') %}{{ s | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if s | regex_match('^[A-Z]+$', true) %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9]*') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9]?') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9]{0,3}') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^[0-9]{,3}') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_search('[0-9]*') %}{{ s | float }}{% endif %}",
+    "{% set s = states('sun.sun') %}{% if s | regex_match('^(?:[0-9]|u)') %}{{ s | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if not s | regex_match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
     "{% set s = states('sun.sun') %}{% if s is not match('^[0-9.]+$') %}{{ s | float }}{% endif %}",
 ]
@@ -792,12 +801,16 @@ def test_a_regex_test_that_is_not_proved_to_miss_the_missing_values_is_not_a_gua
     assert _flagged(template), test
 
 
-def test_the_regex_guard_pattern_is_checked_against_the_missing_values_the_way_HA_matches_it():
-    # HA calls `re.compile(find, flags).match(str(value))`: a pattern that matches 'None' stringifies a missing attribute
-    assert ha_regex_match("unavailable", "^[a-z]+$") and not ha_regex_match("unavailable", "[0-9]")
-    assert ha_regex_match(None, "^None$") and not ha_regex_match(None, "^[0-9.]+$")
-    assert ha_regex_search("unknown", "now") and not ha_regex_search("unknown", "^[0-9]")
-    assert ha_regex_match("UNKNOWN", "^unknown$", True) and not ha_regex_match("UNKNOWN", "^unknown$")
+# What the shape rule accepts: a pattern that starts with a digit class that must match once. HA matches it with `re`
+# (`re.compile(find, flags).match(str(value))`, or `.search`), and none of these matches a missing state, or `str(None)`.
+SHAPE_GUARDS = ["^[0-9.]+$", "^-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?$", "^\\d", "^\\s*[+-]?[0-9]", "^[-+]?[0-9,]+", "^-?\\d{1,3}$", "^[.0-9]+?"]
+
+
+@pytest.mark.parametrize("pattern", SHAPE_GUARDS)
+@pytest.mark.parametrize("missing", ["unknown", "unavailable", "none", "None", "", None, "UNKNOWN"])
+def test_a_pattern_the_shape_rule_accepts_matches_no_missing_value_in_HA(pattern, missing):
+    for ignorecase in (False, True):
+        assert not ha_regex_match(missing, pattern, ignorecase) and not ha_regex_search(missing, pattern, ignorecase)
 
 
 # --- 0.8.7 review: the regex subject, loops filtered or skipped by a test on the entity --------------------------------
@@ -824,6 +837,8 @@ def test_a_regex_test_on_anything_but_the_state_string_is_not_a_guard(template):
     "{% for s in expand('sun.sun') | selectattr('entity_id', 'is_state', '5') %}{{ s.state | float }}{% endfor %}",
     "{% for s in expand('sun.sun') | selectattr('entity_id', 'is_state', ['5', '6']) %}{{ s.state | float }}{% endfor %}",
     "{% for s in states.sun | selectattr('entity_id', 'has_value') | list %}{{ s.state | float }}{% endfor %}",
+    "{% for s in expand('sun.sun') | rejectattr('entity_id', 'is_state', ['unknown', 'unavailable']) %}{{ s.state | float }}{% endfor %}",
+    "{% for s in states.sun | rejectattr('entity_id', 'is_state', ['unavailable', 'unknown', '']) | list %}{{ s.state | float }}{% endfor %}",
     "{% for s in expand('sun.sun') %}{% if s.state in ['unknown', 'unavailable'] %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
     "{% for s in expand('sun.sun') %}{% if not is_number(s.state) %}{% continue %}{% endif %}{{ s.state | float }}{% endfor %}",
     "{% for s in expand('sun.sun') %}{% if not has_value(s.entity_id) %}{% break %}{% endif %}{{ s.state | float }}{% endfor %}",
@@ -870,7 +885,9 @@ def test_a_loop_filter_on_the_entity_that_does_not_keep_only_entities_with_a_sta
 
 
 @pytest.mark.parametrize("flt", [  # safe or not proved, and reported: only the forms of the README keep a loop quiet
-    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
+    "rejectattr('entity_id', 'is_state', ['unknown'])",
+    "rejectattr('entity_id', 'is_state', ['unavailable', 'on'])",
+    "rejectattr('entity_id', 'is_state', v)",
     "selectattr('entity_id', 'is_state', v)",
     "selectattr('entity_id', 'is_state', ['5', ''])",
     "selectattr('entity_id', 'is_state', 'none')",

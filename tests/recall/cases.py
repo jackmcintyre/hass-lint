@@ -1230,15 +1230,15 @@ CASES += [
          macro("{% for e in states.sensor %}{% if e.state | string | regex_match('^[0-9.]+$') %}{{ e.state | float }}{% endif %}{% endfor %}")),
     Case("T102", "macro", "a regex_search with a pattern held in a variable vs a literal pattern",
          macro("{% if states('sensor.recall_power') | regex_search(x) %}{{ states('sensor.recall_power') | float }}{% endif %}"),
-         macro("{% if states('sensor.recall_power') | regex_search('[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
+         macro("{% if states('sensor.recall_power') | regex_search('^[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
 ]
 
 
 # --- T102: review fixes for 0.8.7 --------------------------------------------------------------------
 CASES += [
     Case("T102", "macro", "a regex test on a whole state object vs on its state string",
-         macro("{% if states.sensor.recall_power | regex_search('\\\\d') %}{{ states.sensor.recall_power.state | float }}{% endif %}"),
-         macro("{% if states.sensor.recall_power.state | regex_search('\\\\d') %}{{ states.sensor.recall_power.state | float }}{% endif %}")),
+         macro("{% if states.sensor.recall_power | regex_search('^\\\\d') %}{{ states.sensor.recall_power.state | float }}{% endif %}"),
+         macro("{% if states.sensor.recall_power.state | regex_search('^\\\\d') %}{{ states.sensor.recall_power.state | float }}{% endif %}")),
     Case("T102", "macro", "a regex test on a slice of the state vs on the state",
          macro("{% if states('sensor.recall_power')[3:] | regex_match('^[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}"),
          macro("{% if states('sensor.recall_power') | regex_match('^[0-9]') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
@@ -1265,9 +1265,12 @@ CASES += [
     Case("T102", "macro", "a skip before the read, read in the loop's else vs read in the body",
          macro("{% for x in y %}{% if not has_value('sensor.recall_power') %}{% continue %}{% endif %}x{% else %}{{ states('sensor.recall_power') | float }}{% endfor %}"),
          macro("{% for x in y %}{% if not has_value('sensor.recall_power') %}{% continue %}{% endif %}{{ states('sensor.recall_power') | float }}{% else %}x{% endfor %}")),
-    Case("T102", "macro", "a regex test with many quantifiers vs few",
-         macro("{% if states('sensor.recall_power') | regex_match('^.*.*.*.*.*.*.*[0-9]$') %}{{ states('sensor.recall_power') | float }}{% endif %}"),
-         macro("{% if states('sensor.recall_power') | regex_match('^.*[0-9]$') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
+    Case("T102", "macro", "a regex test whose pattern does not start with a digit vs one that does",
+         macro("{% if states('sensor.recall_power') | regex_match('^(?:.*.*){20}[0-9]$') %}{{ states('sensor.recall_power') | float }}{% endif %}"),
+         macro("{% if states('sensor.recall_power') | regex_match('^[0-9][0-9.]*$') %}{{ states('sensor.recall_power') | float }}{% endif %}")),
+    Case("T102", "macro", "a loop kept by rejectattr is_state of one missing value vs of unknown and unavailable",
+         macro("{% for s in expand('group.recall_all') | rejectattr('entity_id', 'is_state', 'unavailable') %}{{ s.state | float }}{% endfor %}"),
+         macro("{% for s in expand('group.recall_all') | rejectattr('entity_id', 'is_state', ['unknown', 'unavailable']) %}{{ s.state | float }}{% endfor %}")),
 ]
 
 

@@ -666,15 +666,16 @@ _DOMAIN = re.compile(r"states\.(\w+)(?![\w.(\[])")  # `states.sensor`: every sta
 _NOT_A_STATE = ("unknown", "unavailable", "none", "None", "")  # `is_state` values that a missing state may have
 
 
-def _keeps_entities_with_a_state(args: list[str]) -> bool:
-    """The test of `selectattr('entity_id', TEST, ...)` (`args`: TEST and what follows) keeps only entities that have a state:
-    `has_value`, `is_number`, or `is_state` with a string literal or a list of them, none of which a missing state may be.
-    `rejectattr`, `is_state_attr`, a value that is not a literal and every other test keep some that have none."""
+def _keeps_entities_with_a_state(args: list[str], reject: bool) -> bool:
+    """The test of `selectattr('entity_id', TEST, ...)` or `rejectattr(...)` (`args`: TEST and what follows) keeps only entities
+    that have a state. `selectattr`: `has_value`, `is_number`, or `is_state` with a string literal or a list of them, none of
+    which a missing state may be. `rejectattr`: only `is_state` with a literal list holding both `unknown` and `unavailable`.
+    `is_state_attr`, a value that is not a literal and every other test keep some that have none."""
     test = re.fullmatch(r"(['\"])(\w+)\1", args[0]) if args else None
     if not test:
         return False
     if test.group(2) in ("has_value", "is_number"):
-        return len(args) == 1
+        return len(args) == 1 and not reject
     if test.group(2) != "is_state" or len(args) != 2:
         return False
     try:
@@ -683,8 +684,14 @@ def _keeps_entities_with_a_state(args: list[str]) -> bool:
             value = ast.literal_eval(args[1])
     except Exception:
         return False
-    values = value if isinstance(value, list | tuple) else [value]
-    return bool(values) and all(isinstance(v, str) and v not in _NOT_A_STATE for v in values)
+    values = list(value) if isinstance(value, list | tuple) else [value]
+    if not all(isinstance(v, str) for v in values) or not values:
+        return False
+    if reject:
+        return isinstance(value, list | tuple) and "unknown" in values and "unavailable" in values
+    return all(v not in _NOT_A_STATE for v in values)
+
+
 _SEQ_FILTER = re.compile(r"\s*\|\s*(selectattr|rejectattr|list|sort|reverse)\b")
 _STATE_ITEM = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\[\s*(['\"])state\2\s*\]")
 _STATE_KEY = re.compile(r"([A-Za-z_]\w*)\s*\[\s*(['\"])state\2\s*\]")  # `s['state']`, the key `_mask_strings` blanked
@@ -756,8 +763,8 @@ def _state_sequence(masked: str, raw: str) -> str:
             key = re.fullmatch(r"(['\"])([\w.]+)\1", raw[spans[0][0] : spans[0][1]].strip()) if paren and spans else None
             if not key or key.group(2).split(".")[0] == "state":
                 return ""
-            if key.group(2) == "entity_id" and f.group(1) == "selectattr" and _keeps_entities_with_a_state(
-                    [raw[lo:hi].strip() for lo, hi in spans[1:]]):
+            if key.group(2) == "entity_id" and _keeps_entities_with_a_state(
+                    [raw[lo:hi].strip() for lo, hi in spans[1:]], f.group(1) == "rejectattr"):
                 return ""  # `selectattr('entity_id', 'has_value')` keeps only entities with a state: a guard
     return head + " | first"
 
@@ -829,32 +836,39 @@ _REGEX_TEST = re.compile(_SUBJECT + r"((?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\
 # What `X` may be for the pattern to have been checked on the right string: a state or one attribute read as it is (`states(x)`,
 # `x.state`, `state_attr(...)`), or a variable holding one. Not `states.x.y` (a state object), `states(x)[3:]` or `.upper()`.
 _REGEX_SUBJECT = re.compile(r"states\s*\([^()]*\)|state_attr\s*\([^()]*\)|[A-Za-z_]\w*(?:\s*\.\s*\w+)*\s*\.\s*state")
-# A pattern past these is not evaluated at lint time (backtracking can be slow: each quantifier adds a power of the length).
-_MAX_PATTERN, _MAX_GROUPS, _MAX_QUANTIFIERS = 200, 10, 6
 _REGEX_ORIGIN = re.compile("(?:" + _REGEX_SUBJECT.pattern + r")(?:\s*\|\s*(?:string|lower|trim)(?:\s*\(\s*\))?)*")
-_MISSING = ("unknown", "unavailable", "None", "none", "")  # what a state, or `str()` of a missing attribute, may be
+# A pattern that cannot match a missing state, read from its text and never run: it may start with `^` and a sign or spaces
+# (`-?`, `\+?`, `[-+]?`, `\s*`), and then its first atom is a digit (`\d`, or a class of digits, `.`, `-`, `+` and `,` with a
+# digit in it) that must match at least once (no `?`, `*`, `{0` or `{,` after it). Whatever it matches holds one of those characters,
+# which 'unknown', 'unavailable', 'None', 'none' and '' do not. No `|`: an alternative could match anything.
+_DIGIT_CLASS = r"\[(?=[^\]]*(?:[0-9]|\\d))(?:[0-9]-[0-9]|\\d|[0-9]|\\[.+\-,]|[.+,\-])+\]"
+_NUMERIC_START = re.compile(r"(\^)?(?:-\?|\\\+\?|\[-\+\]\?|\[\+-\]\?|\\s\*)*(?:\\d|" + _DIGIT_CLASS + r")(?!\?|\*|\{0|\{,)")
+
+
+def _numeric_start(pattern: str, search: bool) -> bool:
+    """Whether `pattern` starts with a digit (see `_NUMERIC_START`), so it cannot match a missing state. `re.match` anchors at
+    the start; `re.search` needs the `^`."""
+    start = _NUMERIC_START.match(pattern)
+    return bool(start) and "|" not in pattern and (bool(start.group(1)) or not search)
 
 
 def _regex_guard(raw: str, m, masked: str) -> set[str]:
-    """What `X | regex_match(P)` (and `regex_search`, `is match(P)`, `is search(P)`) guards, when `P` is a string literal
-    that Python's `re` does not match against any of `_MISSING`, so the test is false when the value is missing. HA's
-    `regex_match` is `re.compile(find, flags).match(str(value))`, `regex_search` the same with `.search`, and the tests
-    `match` and `search` are the same functions (core `helpers/template/extensions/regex.py`). The arguments are
-    `(find, ignorecase=False)`: a pattern or an `ignorecase` that is not a literal, a third argument and a keyword other
-    than `ignorecase` leave it unresolved, and then it is not a guard. A pattern such as `'^[0-9.]+$'` still lets
+    """What `X | regex_match(P)` (and `regex_search`, `is match(P)`, `is search(P)`) guards, when `P` is a string literal that
+    starts with a digit (`_numeric_start`), so the test is false when the value is missing. HA's `regex_match` is
+    `re.compile(find, flags).match(str(value))`, `regex_search` the same with `.search`, and the tests `match` and `search` are
+    the same functions (core `helpers/template/extensions/regex.py`). The arguments are `(find, ignorecase=False)`; an
+    `ignorecase` that is not `true` or `false`, a third argument and another keyword leave it unresolved, and then it is not a
+    guard (case does not change a digit). The pattern is never compiled or run. A pattern such as `'^[0-9.]+$'` still lets
     '1.2.3' through: the same string-value risk as `x not in ['unknown', 'unavailable']`."""
     open_at = m.end()
     spans = _arg_spans(masked, open_at)
     if not spans or len(spans) > 2 or _args(masked, open_at) is None:
         return set()
     args = [raw[lo:hi].strip() for lo, hi in spans]
-    ignorecase = False
     if len(args) == 2:
         keyed = re.fullmatch(r"ignorecase\s*=\s*(.+)", args[1], re.DOTALL)
-        flag = (keyed.group(1) if keyed else args[1]).strip()
-        if flag not in ("true", "True", "false", "False"):
+        if (keyed.group(1) if keyed else args[1]).strip() not in ("true", "True", "false", "False"):
             return set()
-        ignorecase = flag in ("true", "True")
     subject = m.group(1).strip()
     if _NAME.fullmatch(subject):
         keys = {"rs:" + subject}  # a variable: a state object's `str()` is not its state (see `_name_guards`)
@@ -867,16 +881,11 @@ def _regex_guard(raw: str, m, masked: str) -> set[str]:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            pattern = ast.literal_eval(args[0])
-        bare = re.sub(r"\\.|\(\?", "", pattern)  # without escapes and the `(?` of `(?:`, `(?i)`: what is left is quantifiers
-        if (not isinstance(pattern, str) or len(pattern) > _MAX_PATTERN or pattern.count("(") > _MAX_GROUPS
-                or len(re.findall(r"[*+?{]", bare)) > _MAX_QUANTIFIERS):
-            return set()  # matching a long pattern, or one with many groups or quantifiers, can take long: not proved
-        compiled = re.compile(pattern, re.IGNORECASE if ignorecase else 0)
-        find = compiled.match if (m.group(3) or m.group(4)) in ("regex_match", "match") else compiled.search
-        if any(find(missing) for missing in _MISSING):
-            return set()
-    except Exception:  # a pattern that does not compile (re.error, OverflowError, ...): HA rejects it too, it is no guard
+            pattern = ast.literal_eval(args[0])  # only decodes the string literal
+    except Exception:
+        return set()
+    search = (m.group(3) or m.group(4)) in ("regex_search", "search")
+    if not isinstance(pattern, str) or not _numeric_start(pattern, search):
         return set()
     return keys
 

@@ -1791,13 +1791,15 @@ def test_a_guard_does_not_cover_the_inline_if_after_the_variable_is_set_to_one_e
 
 @pytest.mark.parametrize("guard", [
     "{r} | regex_match('^[0-9.]+$')",
-    "{r} | regex_search('[0-9]')",
+    "{r} | regex_search('^[0-9]')",
+    "{r} | regex_match('[0-9]')",
     "{r} | string | regex_match('^[0-9.]+$')",
     "{r} | string | lower | trim | regex_match('^[0-9.]+$')",
     "{r} | trim() | regex_search(\"^-?[0-9]\")",
     "{r} is match('^[0-9.]+$')",
-    "{r} | string is search('[0-9]')",
-    "{r} | regex_match('^[A-Z]+$')",
+    "{r} | string is search('^[0-9]')",
+    "{r} | regex_match('^-?\\d+(\\.\\d+)?([eE][-+]?\\d+)?$')",
+    "{r} | regex_match('^\\s*[+-]?\\d')",
     "{r} | regex_match('^[0-9.]+$', false)",
     "{r} | regex_match('^[0-9.]+$', ignorecase=False)",
     "{r} | regex_match('^[0-9.]+$', ignorecase=true) == true",
@@ -1806,8 +1808,6 @@ def test_a_guard_does_not_cover_the_inline_if_after_the_variable_is_set_to_one_e
     "x and {r} | regex_match('^[0-9.]+$')",
     "({r} | regex_match('^[0-9.]+$'))",
     "{r} | regex_match('^[\\d.]+$')",
-    "{r} | regex_match('^(\\d+|\\d+[.]\\d+)$')",
-    "{r} | regex_match('^[(]\\d+$')",
 ])
 @pytest.mark.parametrize("read", [
     ("states('sun.sun')", "states('sun.sun') | float"),
@@ -1828,6 +1828,20 @@ def test_a_regex_test_that_does_not_match_a_missing_value_guards_the_value_it_te
 
 @pytest.mark.parametrize("guard", [
     "{r} | regex_match('.*')",
+    "{r} | regex_search('^.*\\d')",
+    "{r} | regex_search('\\d')",
+    "{r} | regex_search('[0-9]')",
+    "{r} | regex_match('^[a-z0-9]')",
+    "{r} | regex_match('^[A-Z]+$')",
+    "{r} | regex_match('^\\d?')",
+    "{r} | regex_match('^\\d*')",
+    "{r} | regex_match('^[0-9]{{0,3}}')",
+    "{r} | regex_match('^[0-9]{{,3}}')",
+    "{r} | regex_match('^[^0-9]')",
+    "{r} | regex_match('^(\\d+|\\d+[.]\\d+)$')",
+    "{r} | regex_match('^[(]\\d+$')",
+    "{r} | regex_match('^\\d|x')",
+    "{r} | regex_match('^(\\d)')",
     "{r} | regex_match('')",
     "{r} | regex_match()",
     "{r} | regex_search('')",
@@ -1890,7 +1904,7 @@ def test_a_regex_test_guards_only_the_value_it_tests():
     "states.sun.sun.attributes",
 ])
 def test_a_regex_test_on_anything_but_the_state_string_is_not_a_guard(subject):
-    for fn in ("regex_match('\\d')", "regex_search('\\d')"):
+    for fn in ("regex_match('\\d')", "regex_search('^\\d')"):
         assert _conversions(f"{{% if {subject} | {fn} %}}{{{{ states('sun.sun') | float }}}}{{% endif %}}") == 1, subject
     assert _conversions("{% if " + subject + " is match('\\d') %}{{ states('sun.sun') | float }}{% endif %}") == 1, subject
 
@@ -1898,10 +1912,10 @@ def test_a_regex_test_on_anything_but_the_state_string_is_not_a_guard(subject):
 @pytest.mark.parametrize("origin", ["states.sun.sun", "trigger.to_state", "this", "expand('sun.sun') | first"])
 def test_a_regex_test_on_a_variable_holding_a_state_object_is_not_a_guard(origin):
     held = "{% set s = " + origin + " %}"
-    assert _conversions(held + "{% if s | regex_search('\\d') %}{{ s.state | float }}{% endif %}") == 1
-    assert _conversions(held + "{% if s.state | string | regex_search('\\d') %}{{ s.state | float }}{% endif %}") == 0
-    assert _conversions("{% set s = states('sun.sun') %}{% if s | regex_search('\\d') %}{{ s | float }}{% endif %}") == 0
-    assert _conversions("{% for s in expand('sun.sun') %}{% if s | regex_search('\\d') %}{{ s.state | float }}{% endif %}{% endfor %}") == 1
+    assert _conversions(held + "{% if s | regex_search('^\\d') %}{{ s.state | float }}{% endif %}") == 1
+    assert _conversions(held + "{% if s.state | string | regex_search('^\\d') %}{{ s.state | float }}{% endif %}") == 0
+    assert _conversions("{% set s = states('sun.sun') %}{% if s | regex_search('^\\d') %}{{ s | float }}{% endif %}") == 0
+    assert _conversions("{% for s in expand('sun.sun') %}{% if s | regex_search('^\\d') %}{{ s.state | float }}{% endif %}{% endfor %}") == 1
 
 
 @pytest.mark.parametrize("pattern", [
@@ -1917,7 +1931,7 @@ def test_a_regex_test_on_a_variable_holding_a_state_object_is_not_a_guard(origin
     "'^' + '(.*)' * 26 + 'X'",
     "'^(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)X'",
 ])
-def test_a_pattern_that_cannot_be_evaluated_is_no_guard_and_never_stops_the_lint(pattern):
+def test_a_pattern_that_does_not_start_with_a_digit_is_no_guard_however_odd_it_is(pattern):
     import time
 
     template = "{% if states('sun.sun') | regex_match(" + pattern + ") %}{{ states('sun.sun') | float }}{% endif %}"
@@ -1927,7 +1941,7 @@ def test_a_pattern_that_cannot_be_evaluated_is_no_guard_and_never_stops_the_lint
     assert count == 1, pattern
 
 
-def test_a_pattern_the_linter_cannot_compile_does_not_end_the_run(tmp_path, monkeypatch, capsys):
+def test_a_pattern_no_regex_engine_could_compile_does_not_end_the_run(tmp_path, monkeypatch, capsys):
     (tmp_path / "packages").mkdir()
     (tmp_path / "packages" / "p.yaml").write_text(
         "template:\n  - sensor:\n      - name: a\n        state: \"{{ states('sensor.a') | float }}\"\n"
@@ -1949,6 +1963,9 @@ def test_a_pattern_the_linter_cannot_compile_does_not_end_the_run(tmp_path, monk
     "selectattr('entity_id', \"is_state\", \"on\")",
     "selectattr('entity_id', 'is_state', ['on', 'off'])",
     "selectattr('entity_id', 'is_state', ('on',))",
+    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
+    "rejectattr('entity_id', 'is_state', [\"unavailable\", 'unknown', 'none', ''])",
+    "rejectattr('entity_id', 'is_state', ('unknown', 'unavailable'))",
 ])
 @pytest.mark.parametrize("source", ["expand('group.x')", "states.sensor"])
 def test_a_loop_filtered_by_a_test_that_keeps_only_entities_with_a_state_is_left_alone(source, flt):
@@ -1960,7 +1977,10 @@ def test_a_loop_filtered_by_a_test_that_keeps_only_entities_with_a_state_is_left
 @pytest.mark.parametrize("flt", [
     "rejectattr('entity_id', 'has_value')",
     "rejectattr('entity_id', 'is_number')",
-    "rejectattr('entity_id', 'is_state', ['unknown', 'unavailable'])",
+    "rejectattr('entity_id', 'is_state', ['unknown'])",
+    "rejectattr('entity_id', 'is_state', ['unavailable', 'on'])",
+    "rejectattr('entity_id', 'is_state', ['unknown', v])",
+    "rejectattr('entity_id', 'is_state', v)",
     "rejectattr('entity_id', 'is_state', 'unavailable')",
     "rejectattr('entity_id', 'is_state', '6')",
     "selectattr('entity_id', 'is_state', 'unavailable')",
@@ -2035,33 +2055,40 @@ def test_has_value_of_an_entity_id_guards_a_state_only_for_a_state_object(origin
     assert _conversions("{% macro m(s) %}{% if has_value(s.entity_id) %}{{ s.state | float }}{% endif %}{% endmacro %}") == 0
 
 
-@pytest.mark.parametrize("pattern", [
-    "'^' + '.*' * 24 + 'X'",
-    "'^' + '.*' * 26 + 'X'",
-    "'^' + '.*' * 90 + 'X'",
-    "'^' + '\\\\w*' * 20 + 'X'",
-    "'^' + '.*?' * 20 + 'X'",
-    "'^' + '[a-z]*' * 20 + 'X'",
-    "'^' + '(.*)' * 26 + 'X'",
-])
-def test_a_pattern_with_many_quantifiers_is_not_evaluated_and_the_lint_stays_quick(pattern):
-    import time
-
-    # the pattern is built here, as the literal the template holds
-    literal = repr(eval(pattern))
-    template = "{% if states('sun.sun') | regex_match(" + literal + ") %}{{ states('sun.sun') | float }}{% endif %}"
-    started = time.monotonic()
-    assert _conversions(template) == 1
-    assert time.monotonic() - started < 1.0
-
-
 @pytest.mark.parametrize(("pattern", "count"), [
-    ("^[0-9.]+$", 0), ("^-?[0-9]+(\\.[0-9]+)?$", 0), ("^\\d+\\.?\\d*$", 0), ("^(?:\\d+\\.){3}\\d+$", 0),
-    ("^.*.*.*.*.*.*$", 1), ("^.*.*.*.*.*.*.*X$", 1), ("^\\*\\+\\?\\{$", 0),
+    ("^[0-9.]+$", 0), ("^-?[0-9]+(\\.[0-9]+)?$", 0), ("^\\d+\\.?\\d*$", 0), ("^\\d+(?:\\.\\d+){3}$", 0),
+    ("^.*.*.*.*.*.*$", 1), ("^.*.*.*.*.*.*.*X$", 1), ("^\\*\\+\\?\\{$", 1),
 ])
-def test_the_quantifier_bound_counts_unescaped_quantifiers(pattern, count):
+def test_the_shape_rule_reads_the_text_of_the_pattern_only(pattern, count):
     template = "{% if states('sun.sun') | regex_match('" + pattern + "') %}{{ states('sun.sun') | float }}{% endif %}"
     assert _conversions(template) == count, pattern
+
+
+@pytest.mark.parametrize("pattern", [
+    "'^(?:.*.*){20}X'",
+    "'^(?:.*.*.*.*){40}X'",
+    "'^(?:(?:.*)*)*X'",
+    "'^' + '.*' * 24 + 'X'",
+    "'^' + '.*' * 90 + 'X'",
+    "'^' + '.*?' * 20 + 'X'",
+    "'(.*)' * 26",
+    "'^' + '(.*)' * 26 + 'X'",
+    "'(a*)*b'",
+    "'^(a+)+$'",
+])
+@pytest.mark.parametrize("use", [
+    "| regex_match({p})", "| regex_search({p})", "is match({p})", "is search({p})", "| string | trim | regex_search({p})",
+])
+def test_no_pattern_is_ever_run_so_a_slow_one_lints_in_a_blink_and_is_no_guard(pattern, use):
+    import time
+
+    literal = repr(eval(pattern))
+    template = "{% if states('sun.sun') " + use.format(p=literal) + " %}{{ states('sun.sun') | float }}{% endif %}"
+    _conversions(template)  # warm up
+    started = time.perf_counter()
+    count = _conversions(template)
+    assert time.perf_counter() - started < 0.1, pattern
+    assert count == 1, pattern
 
 
 @pytest.mark.parametrize("origin", [
