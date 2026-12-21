@@ -9,6 +9,7 @@ Three new rules, all on by default, each with a source in Home Assistant itself.
 - L101 unknown-playback-control: a `controls:` name on a `media-player-playback` card feature that is not in the frontend's `MEDIA_PLAYER_PLAYBACK_CONTROLS` (`src/panels/lovelace/card-features/types.ts`, tag 20261125.4, which HA 2026.12.0 pins; the list is the same at 20261125.7 and 20260930.5, read 22 December 2026). The frontend reads each name from a table keyed by that list, so an unknown name such as `previous` or `play_pause` raises when the feature renders. A number, boolean or null in the list is no name either; a template (`{{`, `[[var]]`, `${`) is left alone.
 - Findings at the same file, line, column and code are now printed in message order, so a run's output no longer depends on set order.
 - Internal: the loader records repeated keys (`Tree.duplicates`) and `docscan.py` reads every loaded document for K204 and L101; no existing rule reads either.
+- On the 11-config sample used for earlier releases, K204 adds one finding (`script.turn_on` with `data: target: script.<name>`, refused by HA's schema) and no other rule changes by a line; K203 and L101 add none.
 - Recall: 1624 of 1697 plantings caught (was 1531 of 1604); the 73 documented gaps are unchanged. The three rules add 93 plantings, 93 caught, with 99 near-miss twins that stayed quiet.
 
 ## 0.8.7 (unreleased)
