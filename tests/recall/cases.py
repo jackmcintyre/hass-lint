@@ -1158,6 +1158,27 @@ CASES += [
 ]
 
 
+# --- T102: .state of a state-object variable (#22), a guard outside a macro (#23) (0.8.6) -------------
+CASES += [
+    Case("T102", "macro", ".state of a variable set from states.x.y vs the same read behind is_number",
+         macro("{% set s = states.sensor.recall_power %}{{ s.state | float }}"),
+         macro("{% set s = states.sensor.recall_power %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")),
+    Case("T102", "macro", ".state of a variable after is_number, then the variable is set to another entity vs not set again",
+         macro("{% set s = states.sensor.recall_power %}{% if is_number(s.state) %}{% set s = states.sensor.recall_other %}"
+               "{{ s.state | float }}{% endif %}"),
+         macro("{% set s = states.sensor.recall_power %}{% if has_value('sensor.recall_power') %}{{ s.state | float }}{% endif %}")),
+    Case("T102", "macro", "a guard outside a macro definition vs the guard inside its body",
+         "{% if has_value('sensor.recall_power') %}{% macro recall() %}{{ states('sensor.recall_power') | float }}{% endmacro %}{% endif %}\n",
+         "{% macro recall() %}{% if has_value('sensor.recall_power') %}{{ states('sensor.recall_power') | float }}{% endif %}{% endmacro %}\n"),
+    Case("T102", "macro", "a guard outside the outer macro, the read after an inner macro vs a guard in the outer body",
+         "{% if has_value('sensor.recall_power') %}{% macro recall() %}{% macro inner() %}x{% endmacro %}{{ states('sensor.recall_power') | float }}{% endmacro %}{% endif %}\n",
+         "{% macro recall() %}{% if has_value('sensor.recall_power') %}{% macro inner() %}x{% endmacro %}{{ states('sensor.recall_power') | float }}{% endif %}{% endmacro %}\n"),
+    Case("T102", "macro", ".state of a variable set from one element of expand() vs behind is_number",
+         macro("{% set s = expand('sensor.recall_power') | first %}{{ s.state | float }}"),
+         macro("{% set s = expand('sensor.recall_power') | first %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")),
+]
+
+
 # --- T105 macro-import-not-found, T106 macro-needs-context (0.8.0) ----------------------------
 # The importing template is a YAML scalar; harness.MACRO_LIBRARY holds recall.jinja and sub/deep.jinja.
 # T106 reads the importing template's variables, which a macro file that imports does not have. Per the HA

@@ -216,6 +216,8 @@ QUIET = [
     # 0.8.4 (#18): an id held in a variable is the literal id, however it is spelled
     "{% set i = ('sun.sun') %}{% if state_attr('sun.sun', 'x') is not none %}{{ state_attr(i, 'x') | float }}{% endif %}",
     "{% set i = 'sun.sun' | lower %}{% if state_attr(i, 'x') is not none %}{{ state_attr('sun.sun', 'x') | float }}{% endif %}",
+    # 0.8.6 (#23): a guard written inside the macro body still covers its read
+    "{% macro mm() %}{% if has_value('sun.sun') %}{{ states('sun.sun') | float }}{% endif %}{% endmacro %}{{ mm() }}",
 ]
 
 
@@ -489,3 +491,71 @@ def test_a_mapping_taken_out_of_expand_or_an_inline_if_has_a_key_state_that_may_
     mapping = ("{% set n_state = expand('sun.sun') | map(attribute='attributes') | first %}"
                "{% if is_number(n_state.state) %}{{ n_state.state | float }}{% endif %}")
     assert raises_in(mapping)
+
+
+# --- 0.8.6: .state of a state-object variable (#22), a guard outside a macro (#23) -------------------------------
+
+SUN, MOON = ("sun.sun", "moon.moon")
+STATE_VARIABLE = [  # the template, and the entities for which the guard passes and the read raises
+    ("{% set s = states.sun.sun %}{{ s.state | float }}", {SUN: ("unavailable", {})}),
+    ("{% set s = expand('sun.sun') | first %}{{ s.state | float }}", {SUN: ("unavailable", {})}),
+    ("{% set s = states.sun.sun %}{% if has_value('moon.moon') %}{{ s.state | float }}{% endif %}",
+     {SUN: ("unavailable", {}), MOON: ("5", {})}),
+    ("{% set s = states.sun.sun %}{% if is_number(s.state) %}{% set s = states.moon.moon %}{{ s.state | float }}{% endif %}",
+     {SUN: ("5", {}), MOON: ("unavailable", {})}),
+]
+
+
+@pytest.mark.parametrize(("template", "entities"), STATE_VARIABLE)
+def test_the_state_of_a_variable_holding_a_state_object_raises_in_HA_when_the_entity_is_unavailable(template, entities):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, entities)
+
+
+@pytest.mark.parametrize("template", [
+    "{% set s = states.sun.sun %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}",
+    "{% set s = states.sun.sun %}{% if has_value('sun.sun') %}{{ s.state | float }}{% endif %}",
+    "{% set s = states.sun.sun %}{% if s.state not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}",
+    "{% set s = states.sun.sun %}{{ s.state | float(0) }}",
+    "{% set s = expand('sun.sun') | first %}{% if is_number(s.state) %}{{ s.state | float }}{% endif %}",
+    "{% macro o() %}{% if has_value('sun.sun') %}{% macro i() %}x{% endmacro %}{{ states('sun.sun') | float }}{% endif %}{% endmacro %}{{ o() }}",
+])
+def test_a_guarded_or_defaulted_state_of_a_state_object_variable_never_raises_in_HA(template):
+    assert not _flagged(template), template
+    for name, entities in SCENARIOS.items():
+        if name != "no entity":  # T102 assumes the entity exists; R301 checks it
+            render(template, entities)
+
+
+def test_a_trigger_or_this_variable_is_reported_as_the_direct_read_is():
+    for obj in ("trigger.to_state", "this"):
+        direct = "{{ " + obj + ".state | float }}"
+        held = "{% set t = " + obj + " %}{{ t.state | float }}"
+        assert _flagged(direct) == _flagged(held) is True
+        for state in ("unavailable", "unknown"):
+            for template in (direct, held):
+                with pytest.raises((TemplateError, ValueError)):
+                    _with_objects(template, state=state)
+        guarded = "{% set t = " + obj + " %}{% if is_number(t.state) %}{{ t.state | float }}{% endif %}"
+        assert not _flagged(guarded)
+        for state in ("unavailable", "unknown", "5"):
+            _with_objects(guarded, state=state)
+
+
+@pytest.mark.parametrize("template", [
+    "{% if has_value('sun.sun') %}{% macro mm() %}{{ states('sun.sun') | float }}{% endmacro %}{% endif %}{{ flip() }}{{ mm() }}",
+    "{% set y = 'sun.sun' %}{% if has_value(y) %}{% macro mm() %}{% set y = 'sun.sun' %}{{ states(y) | float }}{% endmacro %}"
+    "{% endif %}{{ flip() }}{{ mm() }}",
+])
+def test_a_guard_outside_a_macro_does_not_cover_a_read_in_its_body(template):
+    """The guard is true where the macro is defined; the macro is called later, when the entity is unavailable."""
+    assert _flagged(template.replace("{{ flip() }}", "")), template
+    entities = {"sun.sun": ("5", {})}
+
+    def flip():
+        entities["sun.sun"] = ("unavailable", {})
+        return ""
+
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, entities, flip=flip)

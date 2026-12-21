@@ -312,6 +312,8 @@ def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tu
                 memo[offset] = _classify(expr, sets, offset, depth + 1)
             kind, read, via, raws = memo[offset]
             if tailed:
+                if _norm_tail(tailed.group(2)) == ".state" and _is_state_object(raw):
+                    return STATE, _unwrap(raw.strip()) + ".state", (name,), (raw,)  # a state object's own state
                 # A sub-item of a variable (`f['t']`) is read from state only if the variable holds one attribute
                 # (or a sub-item of it), so the sub-item is a value the attribute's own guards do not cover.
                 if kind == STATE and _attr_value((raw, *raws)[-1]):
@@ -814,7 +816,7 @@ def _same_value(old: str, new: str) -> bool:
     a, b = _LITERAL_ID.fullmatch(old), _LITERAL_ID.fullmatch(new)
     if a and b:
         return a.group(2).lower() == b.group(2).lower()
-    return bool(_STATE_OBJECT.fullmatch(old)) and old == new
+    return _is_state_object(old) and re.sub(r"\s+", "", old) == re.sub(r"\s+", "", new)
 
 
 def _flat(s: str) -> str:
@@ -956,7 +958,7 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 hi = mid - 1
         return lo + 1, offset - starts[lo] + 1
 
-    blocks, scope, scopes = list(_blocks(text)), 0, []
+    blocks, scope, scopes, outer_scopes = list(_blocks(text)), 0, [], []  # outer_scopes: the macros we are inside of
     # Each block's branch path: the enclosing if/for blocks, as (offset, branch number), and whether
     # an enclosing `if` test guards it.
     # stack: (offset, branch, kind, subjects the branch's test guards, subjects the earlier tests guard by being false)
@@ -973,11 +975,15 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 mk["accum"] |= names
 
     def live(i):
+        if marks[i]["scope"] != scope:  # a macro body runs wherever the macro is called: a guard outside it says nothing
+            return set()
         return {x for x in stack[i][3] if _guard_name(x) not in marks[i]["dead"]}
 
     for a, b in blocks:  # each block's scope: the macro it sits in, or 0 outside any
         inner = text[a:b].strip().lstrip("-+").strip()
-        if _MACRO_OPEN.match(inner):
+        tag = text.startswith("{%", a - 2)  # a statement, not an expression or a name that is called `macro`
+        if tag and _MACRO_OPEN.match(inner):
+            outer_scopes.append(scope)
             scope = a
         word = inner.split(None, 1)[0] if inner else ""
         if word in ("endif", "endfor") and stack:
@@ -988,7 +994,6 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                     o["dead"], o["accum"] = set(dead), set(accum)
                 elif o["scope"] == mk["scope"]:  # a set in any branch may have run; not out of a macro body
                     o["dead"] |= mk["accum"]
-        tag = text.startswith("{%", a - 2)
         if tag and re.match(r"end(?:call|with|filter)\b", inner) and blocks_open:
             # these blocks scope what is set inside them, as a loop does
             for o, (dead, accum) in zip(marks, blocks_open.pop(), strict=False):
@@ -1032,8 +1037,8 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 revoke(names)
                 for name in names:
                     last_set[scope, name] = ("", paths[-1])
-        if _MACRO_CLOSE.match(inner):
-            scope = 0
+        if tag and _MACRO_CLOSE.match(inner):
+            scope = outer_scopes.pop() if outer_scopes else 0
     block_at = [a for a, _b in blocks]
 
     class Sets(list):
