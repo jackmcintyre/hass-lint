@@ -669,3 +669,10 @@ def test_k203_a_merge_bomb_records_each_repeat_once(tmp_path):
     tree = Tree(root=tmp_path, boundary=tmp_path)
     tree.load_file(tmp_path / "bomb.yaml")
     assert len(tree.duplicates) == levels
+
+
+def test_k203_the_same_anchor_merged_twice_is_a_repeat_on_any_pyyaml(tree, capsys):
+    """HA runs PyYAML 6.0.3, where `<<: [*a, *a]` repeats `k`; 6.0.4 would merge the shared key once.
+    hass-lint flattens merges itself, so the finding does not depend on the installed PyYAML."""
+    _, lines, _ = tree({"packages/a.yaml": "a: &a {k: 1}\nb:\n  <<: [*a, *a]\n"}, capsys=capsys)
+    assert [at(g) for g in only(lines, "K203")] == ["packages/a.yaml:3:3"]

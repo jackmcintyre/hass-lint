@@ -101,7 +101,44 @@ def is_secrets_file(path: Path) -> bool:
 
 
 class _Loader(yaml.SafeLoader):
-    pass
+    def flatten_mapping(self, node):
+        """PyYAML 6.0.3's merge flattening, which is what HA 2026.12 runs (it pins PyYAML==6.0.3). PyYAML 6.0.4
+        changed it: a merged key node reached twice is kept once, and a merge list is no longer reversed. Using
+        one algorithm here keeps hass-lint's findings, and the data it reads, the same whichever PyYAML is
+        installed, and the same as HA's (PyYAML, MIT licence, loader `SafeConstructor.flatten_mapping`)."""
+        merge = []
+        index = 0
+        while index < len(node.value):
+            key_node, value_node = node.value[index]
+            if key_node.tag == MERGE_TAG:
+                del node.value[index]
+                if isinstance(value_node, yaml.MappingNode):
+                    self.flatten_mapping(value_node)
+                    merge.extend(value_node.value)
+                elif isinstance(value_node, yaml.SequenceNode):
+                    submerge = []
+                    for subnode in value_node.value:
+                        if not isinstance(subnode, yaml.MappingNode):
+                            raise yaml.constructor.ConstructorError(
+                                "while constructing a mapping", node.start_mark,
+                                f"expected a mapping for merging, but found {subnode.id}", subnode.start_mark)
+                        self.flatten_mapping(subnode)
+                        submerge.append(subnode.value)
+                    submerge.reverse()
+                    for value in submerge:
+                        merge.extend(value)
+                else:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        f"expected a mapping or list of mappings for merging, but found {value_node.id}",
+                        value_node.start_mark)
+            elif key_node.tag == "tag:yaml.org,2002:value":
+                key_node.tag = "tag:yaml.org,2002:str"
+                index += 1
+            else:
+                index += 1
+        if merge:
+            node.value = merge + node.value
 
 
 def _mark(obj, node, rel):
