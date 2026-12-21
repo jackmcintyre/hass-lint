@@ -100,12 +100,18 @@ def is_secrets_file(path: Path) -> bool:
     return fnmatch.fnmatch(path.name.lower(), "*secrets*.y*ml")
 
 
+# `_Loader.flatten_mapping` below is PyYAML 6.0.3's `SafeConstructor.flatten_mapping` (lib/yaml/constructor.py),
+# copied with the error text written as f-strings and `MERGE_TAG` for the merge tag.
+#   Copyright (c) 2017-2021 Ingy döt Net
+#   Copyright (c) 2006-2016 Kirill Simonov
+# PyYAML is MIT licensed; the full licence text is in LICENSES/PyYAML-MIT.txt, which ships in the sdist and the wheel.
 class _Loader(yaml.SafeLoader):
     def flatten_mapping(self, node):
         """PyYAML 6.0.3's merge flattening, which is what HA 2026.12 runs (it pins PyYAML==6.0.3). PyYAML 6.0.4
-        changed it: a merged key node reached twice is kept once, and a merge list is no longer reversed. Using
-        one algorithm here keeps hass-lint's findings, and the data it reads, the same whichever PyYAML is
-        installed, and the same as HA's (PyYAML, MIT licence, loader `SafeConstructor.flatten_mapping`)."""
+        changed it: a merged key is kept once when its key text is the same Python string object (`id()` of the key
+        node's value, so distinct keys with the same text can be dropped too), and a merge list is no longer
+        reversed. Using one algorithm here keeps hass-lint's findings, and the data it reads, the same whichever
+        PyYAML is installed, and the same as HA's."""
         merge = []
         index = 0
         while index < len(node.value):

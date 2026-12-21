@@ -8,6 +8,7 @@ version = "0.8.8"
 description = "Guardrails for AI-built Home Assistant config: a static linter for HA YAML packages."
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE", "LICENSES/*.txt"]  # hass-lint's own, and the MIT licence of the PyYAML code in loader.py
 requires-python = ">=3.12"
 dependencies = ["PyYAML>=6"]
 classifiers = ["Development Status :: 2 - Pre-Alpha", "Programming Language :: Python :: 3"]
