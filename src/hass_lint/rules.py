@@ -965,7 +965,7 @@ def s102(model: Model, _config) -> list[Finding]:
                              f"that counts as a change. {advice}.")
         cites = "helpers/event.py:1758-1769, helpers/entity.py:1538-1552" if any(not r for _, r, _ in parts) \
             else "components/homeassistant/triggers/state.py:176-209"
-        msg = (f"a state trigger of {_list(hits)} fires again after a template reload: {' '.join(texts)} To keep it, add "
+        msg = (f"a state trigger of {_list(hits)} fires again after a template reload: {' '.join([texts[0], *(x[0].upper() + x[1:] for x in texts[1:])])} To keep it, add "
                f"{_ignore_hint('S102')} ({_RELOAD}: {cites})")
         out.append(Finding(trig.file, trig.line, trig.col, "S102", "reload-refires-trigger", msg))
     return out
