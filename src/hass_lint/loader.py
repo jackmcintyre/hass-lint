@@ -57,6 +57,25 @@ class LStr(str, Node):
 
 
 @dataclass(frozen=True)
+class DuplicateKey:
+    """A key HA's loader warns about: `YAML file ... contains duplicate key "<key>". Check lines A and B`.
+    `line` and `col` are where to act: the later key if the mapping writes it itself, else the `<<` merge."""
+
+    file: str
+    key: str
+    first: int  # 1-based line of the earlier of the two keys
+    second: int  # 1-based line of the later one
+    line: int
+    col: int
+    first_merged: bool  # the earlier key comes in through `<<`
+    second_merged: bool
+    logged: str = ""  # the key as HA logs it (`True` for `on`), when that is not how it is written
+
+
+MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+@dataclass(frozen=True)
 class Placeholder:
     """A `!secret`, `!input`, `!env_var`, an unread include, or an unknown tag: never resolved."""
 
@@ -81,8 +100,51 @@ def is_secrets_file(path: Path) -> bool:
     return fnmatch.fnmatch(path.name.lower(), "*secrets*.y*ml")
 
 
+# `_Loader.flatten_mapping` below is PyYAML 6.0.3's `SafeConstructor.flatten_mapping` (lib/yaml/constructor.py),
+# copied with the error text written as f-strings and `MERGE_TAG` for the merge tag.
+#   Copyright (c) 2017-2021 Ingy döt Net
+#   Copyright (c) 2006-2016 Kirill Simonov
+# PyYAML is MIT licensed; the full licence text is in LICENSES/PyYAML-MIT.txt, which ships in the sdist and the wheel.
 class _Loader(yaml.SafeLoader):
-    pass
+    def flatten_mapping(self, node):
+        """PyYAML 6.0.3's merge flattening, which is what HA 2026.12 runs (it pins PyYAML==6.0.3). PyYAML 6.0.4
+        changed it: a merged key is kept once when its key text is the same Python string object (`id()` of the key
+        node's value, so distinct keys with the same text can be dropped too), and a merge list is no longer
+        reversed. Using one algorithm here keeps hass-lint's findings, and the data it reads, the same whichever
+        PyYAML is installed, and the same as HA's."""
+        merge = []
+        index = 0
+        while index < len(node.value):
+            key_node, value_node = node.value[index]
+            if key_node.tag == MERGE_TAG:
+                del node.value[index]
+                if isinstance(value_node, yaml.MappingNode):
+                    self.flatten_mapping(value_node)
+                    merge.extend(value_node.value)
+                elif isinstance(value_node, yaml.SequenceNode):
+                    submerge = []
+                    for subnode in value_node.value:
+                        if not isinstance(subnode, yaml.MappingNode):
+                            raise yaml.constructor.ConstructorError(
+                                "while constructing a mapping", node.start_mark,
+                                f"expected a mapping for merging, but found {subnode.id}", subnode.start_mark)
+                        self.flatten_mapping(subnode)
+                        submerge.append(subnode.value)
+                    submerge.reverse()
+                    for value in submerge:
+                        merge.extend(value)
+                else:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        f"expected a mapping or list of mappings for merging, but found {value_node.id}",
+                        value_node.start_mark)
+            elif key_node.tag == "tag:yaml.org,2002:value":
+                key_node.tag = "tag:yaml.org,2002:str"
+                index += 1
+            else:
+                index += 1
+        if merge:
+            node.value = merge + node.value
 
 
 def _mark(obj, node, rel):
@@ -90,6 +152,22 @@ def _mark(obj, node, rel):
     obj.line = node.start_mark.line + 1
     obj.col = node.start_mark.column + 1
     return obj
+
+
+_UNUSABLE = object()
+
+
+def _key_value(key_node, loader):
+    """The value HA's loader would hash for this key, or _UNUSABLE (a key _build reports as before)."""
+    if key_node.tag.startswith("!"):
+        return (key_node.tag, key_node.value)
+    try:
+        key = loader.construct_object(key_node)
+        hash(key)
+    except Exception:  # noqa: BLE001
+        loader.recursive_objects.pop(key_node, None)  # else _build's own construct_object reports "recursive node"
+        return _UNUSABLE
+    return key
 
 
 @dataclass
@@ -104,8 +182,11 @@ class Tree:
     boundary: Path
     files: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
+    duplicates: list = field(default_factory=list)  # DuplicateKey, found as each mapping's merges are applied (K203)
     _cache: dict = field(default_factory=dict)
     _stack: list = field(default_factory=list)
+    _dup_seen: set = field(default_factory=set)  # repeats already recorded: a merge bomb repeats one finding millions of times
+    _doc: dict = field(default_factory=dict)  # the file being parsed: {id(mapping node): (own keys, merge key, node, checked?)}
 
     def rel(self, path: Path) -> str:
         try:
@@ -139,6 +220,7 @@ class Tree:
     def _parse(self, text: str, path: Path, rel: str):
         loader = _Loader(text)
         spans = []
+        outer, self._doc = self._doc, {}  # includes are parsed inside this one: each file keeps its own
         try:
             try:
                 node = loader.get_single_node()
@@ -149,9 +231,30 @@ class Tree:
                 raise LoadError(f"{where}: does not parse ({type(err).__name__})") from None
             if node is None:
                 return None, spans
+            self._record_mappings(node)
             return self._build(node, loader, path, rel, spans), spans
         finally:
+            self._doc = outer
             loader.dispose()
+
+    def _record_mappings(self, root):
+        """Which keys each mapping of this file writes itself, before any merge is flattened: flattening a
+        merge source early (an anchor reached through `<<` before it is built) would make its merged keys
+        look written there. The nodes are held, so no id is reused while the file is parsed."""
+        stack, lists = [root], set()
+        while stack:
+            node = stack.pop()
+            if isinstance(node, yaml.MappingNode):
+                if id(node) in self._doc:
+                    continue
+                own = {id(k) for k, _ in node.value if k.tag != MERGE_TAG}
+                merge = next((k for k, _ in node.value if k.tag == MERGE_TAG), None)
+                self._doc[id(node)] = [own, merge, node, False]
+                for k, v in node.value:
+                    stack += [k, v]
+            elif isinstance(node, yaml.SequenceNode) and id(node) not in lists:
+                lists.add(id(node))  # an alias can make a list hold itself
+                stack += node.value
 
     def _build(self, node, loader, path, rel, spans):
         tag = node.tag or ""
@@ -172,7 +275,10 @@ class Tree:
             out.extend(self._build(child, loader, path, rel, spans) for child in node.value)
             return out
         if isinstance(node, yaml.MappingNode):
+            # HA's loader (annotatedyaml, constructors.py) flattens the merges and then warns about a key that
+            # appears twice. The check has to run on the pairs in that order, before they are turned into a dict.
             loader.flatten_mapping(node)
+            self._find_duplicates(node, loader, rel)
             out = _mark(LDict(), node, rel)
             out.key_lines = {}
             for key_node, value_node in node.value:
@@ -188,6 +294,36 @@ class Tree:
                 out.key_lines[key] = key_node.start_mark.line + 1
             return out
         raise LoadError(f"{rel}: unexpected YAML node")
+
+    def _find_duplicates(self, node, loader, rel):
+        """Record each key a mapping repeats once its merges are applied, as annotatedyaml does: it walks the
+        flattened pairs (merged keys first, then the mapping's own) and warns when a key was seen before."""
+        entry = self._doc[id(node)]
+        if entry[3]:
+            return  # an anchored mapping reached again through an alias
+        entry[3] = True
+        own, merge = entry[0], entry[1]
+        seen = {}  # key -> (line, merged?)
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            key = _key_value(key_node, loader)
+            if key is _UNUSABLE:
+                continue
+            line, merged = key_node.start_mark.line + 1, id(key_node) not in own
+            if key in seen:
+                first, first_merged = seen[key]
+                if merged and merge is not None:
+                    where = (merge.start_mark.line + 1, merge.start_mark.column + 1)
+                else:
+                    where = (line, key_node.start_mark.column + 1)
+                written = str(key_node.value)
+                logged = str(key) if not isinstance(key, tuple) else written
+                dup = DuplicateKey(rel, written, first, line, *where, first_merged, merged, "" if logged == written else logged)
+                if dup not in self._dup_seen:  # the same finding again adds nothing
+                    self._dup_seen.add(dup)
+                    self.duplicates.append(dup)
+            seen[key] = (line, merged)
 
     # --- includes -----------------------------------------------------------
 

@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 
 from . import deprecations as dep
+from . import docscan
 from . import integrations as integ_mod
 from .walk import Model
 
@@ -692,6 +693,88 @@ def k202(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- K203 duplicate-key -----------------------------------------------------------------
+# Official: HA loads every YAML file with annotatedyaml (home-assistant-libs/annotatedyaml, 1.0.2 with HA
+# 2026.12.0). constructors.py applies the merges (`loader.flatten_mapping`, :24) and then logs
+# `YAML file %s contains duplicate key "%s". Check lines %d and %d` (:60-66) for a key that appears twice in a
+# mapping, whether both are written there or one comes in through `<<`. The value still resolves (one of the
+# two is kept), but the warning repeats on every load. Read on the pairs after the merge: hass-lint's own loader
+# does the same (loader.Tree._find_duplicates) before it builds a dict, which would hide the repeat.
+# JSON storage dashboards (.storage/lovelace*) are not read by that loader, so they are not checked.
+
+_ANNOTATEDYAML = "annotatedyaml constructors.py, which HA loads every YAML file with (HA 2026.12.0)"
+
+
+def k203(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, d in model.usages:
+        if code != "K203":
+            continue
+        if d.first_merged and d.second_merged:
+            how = f"two merged mappings both set it (lines {d.first} and {d.second})"
+            fix = "remove it from one of them, or merge only one of the two"
+        elif d.first_merged:
+            how = f"a merged anchor sets it (line {d.first}) and this mapping sets it again (line {d.second})"
+            fix = "remove the override here, or drop the key from the anchor if only some users need it"
+        else:
+            how = f"it is written twice in this mapping (lines {d.first} and {d.second})"
+            fix = "remove one of them"
+        logged = d.logged or d.key
+        shown = f"`{d.key}` (HA reads it as `{d.logged}`)" if d.logged else f"`{d.key}`"
+        msg = (f"the key {shown} is repeated after YAML merges are applied: {how}. HA keeps one of the values and logs "
+               f"`contains duplicate key \"{logged}\"` every time it loads the file. {fix[0].upper()}{fix[1:]}. To keep it, "
+               f"add {_ignore_hint('K203')} ({_ANNOTATEDYAML})")
+        out.append(Finding(file, line, col, "K203", "duplicate-key", msg))
+    return out
+
+
+# --- K204 script-turn-on-data ------------------------------------------------------------
+# Official: HA core, homeassistant/components/script/services.py (2026.12.0): SCRIPT_TURN_ONOFF_SCHEMA (:18)
+# takes a target and `variables` only, for script.turn_on (:78), script.turn_off (:82-84) and script.toggle
+# (:87). The entity service schema it is built from (helpers/config_validation.py, :1384 and :1490) also
+# takes the target fields in `data` (entity_id, device_id, area_id, floor_id, label_id, exclude) and the
+# frontend's `metadata`; any other key is refused, "not a valid option at '<key>'". A script's own fields
+# are passed by calling the script (`script.<name>`), or inside `variables:`. Checked in `action:`,
+# `service:` and `perform_action:` (a dashboard's tap action), under `data:` or `data_template:`. A name, a key or `data`
+# that is a template is not resolved, so it is not reported. See docscan.py.
+
+
+def k204(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, (name, key, data_key) in (u for u in model.usages if u[0] == "K204"):
+        msg = (f"`{name}` takes only `variables` in `{data_key}:` (and the target fields), so HA refuses the call "
+               f"with \"not a valid option at '{key}'\". Call the script itself instead, `action: script.<name>` with "
+               f"`{key}` under `data:` (or `perform_action:` on a dashboard), or pass it as `variables: {{{key}: ...}}`. "
+               f"To keep it, add {_ignore_hint('K204')} (HA core 2026.12.0, components/script/services.py "
+               f"SCRIPT_TURN_ONOFF_SCHEMA, which script.turn_on, turn_off and toggle share)")
+        out.append(Finding(file, line, col, "K204", "script-turn-on-data", msg))
+    return out
+
+
+# --- L101 unknown-playback-control -------------------------------------------------------
+# Official: home-assistant/frontend, src/panels/lovelace/card-features/types.ts, MEDIA_PLAYER_PLAYBACK_CONTROLS:
+# a `media-player-playback` card feature takes `controls:` names from that list (docscan.PLAYBACK_CONTROLS, read
+# at tag 20261125.4 on 22 Dec 2026). The frontend looks each name up in a table keyed by the list
+# (media-player-playback-controls.ts), so an unknown name such as `previous` or `play_pause` raises when the
+# feature renders and the row of buttons is not drawn.
+
+
+def l101(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, control in model.usages:
+        if code != "L101":
+            continue
+        close = difflib.get_close_matches(control, docscan.PLAYBACK_CONTROLS, n=1, cutoff=0.5)
+        hint = f" Did you mean `{close[0]}`?" if close else ""
+        msg = (f"`{control}` is not a control of the `media-player-playback` card feature.{hint} The frontend accepts "
+               f"{', '.join(f'`{c}`' for c in docscan.PLAYBACK_CONTROLS)}, and an unknown name makes it fail when "
+               f"the feature renders, so no playback buttons are drawn. Use one of those names. To keep it, add "
+               f"{_ignore_hint('L101')} (home-assistant/frontend src/panels/lovelace/card-features/types.ts, "
+               f"MEDIA_PLAYER_PLAYBACK_CONTROLS, tag 20261125.4)")
+        out.append(Finding(file, line, col, "L101", "unknown-playback-control", msg))
+    return out
+
+
 # --- D1xx deprecated-with-deadline -----------------------------------------------------
 # Official: what HA core raises as a repair, with the version that removes it. The table
 # is generated from core (src/hass_lint/deprecations.py), never typed by hand.
@@ -794,6 +877,9 @@ REGISTRY = (
     ("T106", "macro-needs-context", "official", t106),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
+    ("K203", "duplicate-key", "official", k203),
+    ("K204", "script-turn-on-data", "official", k204),
+    ("L101", "unknown-playback-control", "official", l101),
     ("D101", "deprecated-trigger-behavior", "official", d101),
     ("D102", "deprecated-template-option", "official", d102),
     ("D103", "template-actions-need-trigger", "official", d103),

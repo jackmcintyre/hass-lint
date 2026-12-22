@@ -356,6 +356,47 @@ CASES += [
     # Custom cards' own keys are not read (README, Known limits); nor are template or variable values.
     Case("R301", "card", "custom card key / template value left alone", "- type: tile\n  entity: light.recall_typo\n",
          "- type: custom:recall-card\n  my_light: light.recall_typo\n  entity: \"[[entity]]\"\n  entities:\n    - \"{{ x }}\"\n"),
+    # --- K203 duplicate-key ---------------------------------------------------------------
+    # A storage-mode dashboard is JSON, which HA does not read through the YAML loader: nothing to repeat there.
+    Case("K203", "action", "merged anchor, then the key again",
+         "- action: light.turn_on\n  target: &t\n    entity_id: light.recall_a\n  data:\n    <<: *t\n    entity_id: light.recall_b\n",
+         "- action: light.turn_on\n  target: &t\n    entity_id: light.recall_a\n  data:\n    <<: *t\n    brightness: 20\n"),
+    Case("K203", "action", "key written twice",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    brightness: 10\n    brightness: 20\n",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    brightness: 10\n    transition: 20\n"),
+    Case("K203", "action", "merge list with a shared key",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    <<: [{brightness: 10}, {brightness: 20}]\n",
+         "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n  data:\n    <<: [{brightness: 10}, {transition: 20}]\n"),
+    Case("K203", "card", "anchor on a list item, then the key again",
+         "- &base\n  type: tile\n  entity: light.recall_a\n- <<: *base\n  type: button\n",
+         "- &base\n  type: tile\n  entity: light.recall_a\n- <<: *base\n  name: Lamp\n",
+         quiet=("storage", "storage_default", "storage_sections")),
+    # --- K204 script-turn-on-data -----------------------------------------------------------
+    Case("K204", "action", "action: script.turn_on with a script field",
+         "- action: script.turn_on\n  target:\n    entity_id: script.recall_s\n  data:\n    tile: 1\n",
+         "- action: script.turn_on\n  target:\n    entity_id: script.recall_s\n  data:\n    variables:\n      tile: 1\n"),
+    Case("K204", "action", "service: script.toggle with a script field",
+         "- service: script.toggle\n  target:\n    entity_id: script.recall_s\n  data:\n    tile: 1\n",
+         "- service: script.recall_s\n  data:\n    tile: 1\n"),
+    Case("K204", "action", "data merged from an inline mapping",
+         "- action: script.turn_on\n  target: &t\n    entity_id: script.recall_s\n  data:\n    <<: {tile: 1}\n    entity_id: script.recall_s\n",
+         "- action: script.turn_on\n  target:\n    entity_id: script.recall_s\n  data:\n    entity_id: script.recall_s\n"),
+    Case("K204", "card", "perform_action: script.turn_on with a script field",
+         "- type: button\n  tap_action:\n    action: perform-action\n    perform_action: script.turn_on\n    target:\n      entity_id: script.recall_s\n    data:\n      tile: 1\n",
+         "- type: button\n  tap_action:\n    action: perform-action\n    perform_action: script.recall_s\n    data:\n      tile: 1\n"),
+    Case("K204", "card", "service: script.turn_on (call-service) with a script field",
+         "- type: button\n  hold_action:\n    action: call-service\n    service: script.turn_on\n    data:\n      tile: 1\n      variables: {}\n",
+         "- type: button\n  hold_action:\n    action: call-service\n    service: script.turn_on\n    data:\n      variables:\n        tile: 1\n"),
+    # --- L101 unknown-playback-control ------------------------------------------------------
+    Case("L101", "card", "short control names",
+         "- type: tile\n  entity: light.recall_a\n  features:\n    - type: media-player-playback\n      controls: [previous, media_play_pause]\n",
+         "- type: tile\n  entity: light.recall_a\n  features:\n    - type: media-player-playback\n      controls: [media_previous_track, media_play_pause]\n"),
+    Case("L101", "card", "block-style controls list",
+         "- type: tile\n  entity: light.recall_a\n  features:\n    - type: media-player-playback\n      controls:\n        - power\n        - play_pause\n",
+         "- type: tile\n  entity: light.recall_a\n  features:\n    - type: media-player-volume-slider\n      controls:\n        - power\n        - play_pause\n"),
+    Case("L101", "card", "inside a stack",
+         "- type: vertical-stack\n  cards:\n    - type: tile\n      entity: light.recall_a\n      features:\n        - type: media-player-playback\n          controls: [next]\n",
+         "- type: vertical-stack\n  cards:\n    - type: tile\n      entity: light.recall_a\n      features:\n        - type: media-player-playback\n          controls: [media_next_track]\n"),
 ]
 
 # Shapes T101 does not cover, each with the reason. Planted and expected NOT to be flagged, and counted
