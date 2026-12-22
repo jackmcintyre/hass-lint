@@ -32,6 +32,11 @@ def only(lines, code):
     return [line for line in lines if f" {code} " in line]
 
 
+def advice_of(line):
+    """What an S102 message says to do: between "counts as a change" / "real change" and how to accept it."""
+    return line.split(" change. ", 1)[1].split(". To keep", 1)[0]
+
+
 def at(line):
     return line.split(" ", 1)[0]
 
@@ -85,7 +90,7 @@ REFIRES = {
 }
 QUIET = {
     "to with not_from": 'not_from: [unavailable, unknown]\nto: "on"',
-    "a not_from of unavailable alone: the reload has no unknown step": 'not_from: unavailable\nto: "on"',
+    "a not_from of unavailable alone: an entity with a value takes no unknown step": 'not_from: unavailable\nto: "on"',
     "a from of unknown": 'from: unknown\nto: "on"',
     "a to of unknown": "to: unknown",
     "a from list the blip is not in, with a for": 'from: ["on", unknown]\nfor: "00:00:04"',
@@ -121,12 +126,12 @@ def test_s102_reports_the_return_and_a_fix_that_works(run):
 
 def test_s102_asks_for_not_to_when_the_way_out_fires(run):
     got = hits(run, "- trigger: state\n  entity_id: binary_sensor.test_flag\n  not_from: [unavailable, unknown]\n", "S102")
-    assert "`not_to: [unavailable, unknown]`" in got[0] and "not_from" not in got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
+    assert "`not_to: [unavailable, unknown]`" in got[0] and "not_from" not in advice_of(got[0])
 
 
-def test_s102_a_for_on_unavailable_in_to_is_asked_for_or_dropped(run):
+def test_s102_a_for_on_unavailable_in_to_is_asked_for(run):
     got = hits(run, '- trigger: state\n  entity_id: binary_sensor.test_flag\n  from: "on"\n  to: unavailable\n', "S102")
-    assert "`for:`" in got[0] and "drop `unavailable` from `to:`" in got[0]
+    assert "non-zero `for:`" in got[0]
 
 
 def test_s102_legacy_platform_key_and_list_of_entities(run):
@@ -226,9 +231,9 @@ def test_s102_not_from_and_not_to_do_not_cover_an_entity_without_a_unique_id(run
     assert hits(run, text, "S102") == [], "with a unique_id these are safe"
     got = hits(run, text, "S102", NO_ID)
     assert len(got) == 1 and "has no `unique_id`" in got[0]
-    advice = got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
-    assert "a `unique_id`, or a positive" in advice  # these trigger carry a not_ list, which a unique_id fixes
-    assert "not_from:" not in advice and "not_to:" not in advice  # never offers a fix that does not work there
+    advice = advice_of(got[0])
+    assert "Add a `unique_id`, or replace `not_" in advice  # these triggers carry a not_ list, which a unique_id fixes
+    assert "add `not_" not in advice.lower()  # never offers a new not_ list: it does not work there
     assert "helpers/event.py:1758-1769" in got[0]
 
 
@@ -250,9 +255,8 @@ def test_s102_a_positive_from_is_safe_without_a_unique_id(run):
 
 def test_s102_plain_findings_on_an_entity_without_a_unique_id_do_not_offer_not_from(run):
     got = hits(run, '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n', "S102", NO_ID)
-    advice = got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
     # no from / not_from: a unique_id alone still refires it (HA core, checked with a reload), so the one fix is a positive from
-    assert advice == "a positive `from:` list of the states you want (a `unique_id` alone does not stop it)"
+    assert advice_of(got[0]) == "Add a positive `from:` list of the states you want (a `unique_id` alone does not stop it)"
     assert "not_from" not in got[0] and "not_to" not in got[0] and "`unavailable`" not in got[0]
 
 
@@ -320,10 +324,11 @@ def test_s101_without_a_unique_id_the_return_is_not_ruled_out_by_not_from(run):
     assert "starts the wait again from zero" in got[0] and "removed, for `binary_sensor.test_flag`" in got[0]
 
 
-def test_s101_offers_the_attribute_pattern_not_a_move_and_cites_ha(run):
+def test_s101_states_what_is_restored_offers_no_recipe_and_cites_ha(run):
     got = hits(run, '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n  for: "00:10:00"\n', "S101")
-    assert "attribute of a trigger-based template entity" in got[0] and "`time_pattern`" in got[0] and "`now()`" in got[0]
-    assert "Move the wait" not in got[0] and "does not help, a pending one is lost" in got[0] and "ignore[S101]" in got[0]
+    assert "attributes are restored after a reload" in got[0] and "pending `for:` or delay is not" in got[0]
+    assert "time_pattern" not in got[0] and "now()" not in got[0] and "README" not in got[0]
+    assert "does not help" in got[0] and "ignore[S101]" in got[0]
     assert "state.py:255-279" in got[0] and "helpers/event.py:1278-1286" in got[0] and "2026.12" in got[0]
 
 
@@ -379,7 +384,8 @@ def test_s103_state_based_delay(run):
     code, lines, _ = run({"packages/a.yaml": DELAYED})
     got = only(lines, "S103")
     assert code == 0 and [at(g) for g in got] == ["packages/a.yaml:3:9"]  # a warning: it does not fail the run
-    assert " warning: " in got[0] and "`delay_off` on a state-based template entity: a pending delay restarts on a template reload" in got[0]
+    assert " warning: " in got[0] and "`delay_off` on a state-based template entity: a template reload" in got[0]
+    assert "cut short: it starts again, or, when the delay is a template, ends at once" in got[0]
     assert "starts from" not in got[0] and "already run out is restored" in got[0] and "binary_sensor.py:237-241" in got[0] and "template_entity.py:655" in got[0]
 
 
@@ -576,14 +582,14 @@ def test_is_wait_reads_literal_zero_only():
         assert rl.is_wait(real), real
 
 
-def test_s101_and_s103_no_longer_say_to_move_the_wait(run):
+def test_s101_and_s103_offer_no_way_to_keep_a_wait(run):
     both = run({"packages/a.yaml": DELAYED + "automation:\n  - id: x\n    triggers:\n      - trigger: state\n"
                 "        entity_id: binary_sensor.flag\n        to: \"on\"\n        for: \"00:10:00\"\n    actions: []\n"})[1]
     for code in ("S101", "S103"):
         text = only(both, code)[0]
-        assert "Move the wait" not in text and "move the wait" not in text
-        assert "attribute of a trigger-based template entity" in text and "`time_pattern`" in text and "`now()`" in text
-        assert "trigger_entity.py:63-86" in text and "does not help, a pending one is lost" in text
+        assert "Move the wait" not in text and "time_pattern" not in text and "README" not in text
+        assert "trigger_entity.py:63-86" in text and "pending `for:` or delay is not" in text and "does not help" in text
+        assert f"ignore[{code}]" in text
 
 
 # --- S102: the message gives one fix per case ----------------------------------------------------------------------
@@ -603,19 +609,18 @@ def test_s102_no_unique_id_never_shows_an_unavailable_step(run):
 
 def test_s102_not_from_without_a_unique_id_offers_a_unique_id_or_a_positive_from(run):
     got = hits(run, trig('not_from: [unavailable, unknown]\nto: "on"'), "S102", NO_ID)
-    assert "Add a `unique_id`, or a positive `from:` list. To keep" in got[0]
+    assert "Add a `unique_id`, or replace `not_from:` with a positive `from:` list. To keep" in got[0]
 
 
 def test_s102_both_not_lists_without_a_unique_id_name_both_positive_lists(run):
     got = hits(run, trig("not_from: [unavailable, unknown]\nnot_to: [unavailable, unknown]"), "S102", NO_ID)
-    assert "Add a `unique_id`, or a positive `from:` and `to:` list. To keep" in got[0]
+    assert "Add a `unique_id`, or replace `not_from:` and `not_to:` with a positive `from:` and `to:` list. To keep" in got[0]
 
 
 def test_s102_one_side_with_a_not_list_and_one_without_each_get_their_own_fix(run):
     got = hits(run, trig("not_from: [unavailable, unknown]"), "S102", NO_ID)
-    advice = got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
-    assert advice == ("a positive `to:` list of the states you want (a `unique_id` alone does not stop it) "
-                      "and a `unique_id`, or a positive `from:` list")
+    assert advice_of(got[0]) == ("Add a positive `to:` list of the states you want (a `unique_id` alone does not stop it). "
+                                 "Also add a `unique_id`, or replace `not_from:` with a positive `from:` list")
 
 
 def test_s102_a_registered_and_an_unregistered_target_are_each_described(run):
@@ -692,6 +697,95 @@ def test_a_disabled_trigger_is_not_read(run, off):
 def test_an_enabled_or_templated_trigger_is_read(run, on):
     body = trig(f'to: "on"\nfor: "00:10:00"\nenabled: {on}')
     assert len(hits(run, body, "S101")) == 1 and len(hits(run, body, "S102")) == 1
+
+
+# --- S102: each fix the message gives, applied ----------------------------------------------------------------------
+
+# (entity, trigger as written, the advice, one corrected (entity, trigger) per alternative the advice offers).
+# "U" has a unique_id, "N" has none, "UN" is a trigger on one of each. Plain literals: the triggers were also
+# checked against HA's own state trigger schema outside this repo.
+TEMPLATES = {"U": SENSOR, "N": NO_ID, "UN": SENSOR + "  - binary_sensor:\n      - name: Door open\n        state: \"{{ true }}\"\n"}
+FIX_CASES = [
+    ("U", 'to: "on"', "Add `not_from: [unavailable, unknown]` or an explicit `from:`",
+     [("U", 'to: "on"\nnot_from: [unavailable, unknown]'), ("U", 'to: "on"\nfrom: "off"')]),
+    ("U", "not_from: [unavailable, unknown]", "Add `not_to: [unavailable, unknown]`",
+     [("U", "not_from: [unavailable, unknown]\nnot_to: [unavailable, unknown]")]),
+    ("U", "", "Add `not_to: [unavailable, unknown]`. Also add `not_from: [unavailable, unknown]` or an explicit `from:`",
+     [("U", "not_to: [unavailable, unknown]\nnot_from: [unavailable, unknown]"),
+      ("U", 'not_to: [unavailable, unknown]\nfrom: "off"')]),
+    ("U", 'not_from: unknown\nto: "on"', "Add `unavailable` to `not_from:`",
+     [("U", 'not_from: [unknown, unavailable]\nto: "on"')]),
+    ("U", 'from: [unavailable, "off"]\nto: "on"', "Name only real states in `from:`, not `unavailable`",
+     [("U", 'from: "off"\nto: "on"')]),
+    ("U", 'from: unavailable\nto: "on"', "Name only real states in `from:`, not `unavailable`",
+     [("U", 'from: "off"\nto: "on"')]),
+    ("U", 'from:\nto: "on"', "List the states you want in `from:`", [("U", 'from: "off"\nto: "on"')]),
+    ("U", 'from: "on"\nto:', "List the states you want in `to:`", [("U", 'from: "on"\nto: "off"')]),
+    ("U", 'from: "on"\nnot_to: unknown', "Add `unavailable` to `not_to:`",
+     [("U", 'from: "on"\nnot_to: [unknown, unavailable]')]),
+    ("U", 'from: "on"\nto: ["off", unavailable]', "Take `unavailable` out of `to:`", [("U", 'from: "on"\nto: "off"')]),
+    ("U", 'from: "on"\nto: unavailable', "Give it a non-zero `for:` (the return cancels the hold)",
+     [("U", 'from: "on"\nto: unavailable\nfor: "00:00:05"')]),
+    ("U", 'from: "on"\nto: unavailable\nfor: 0', "Give it a non-zero `for:` (the return cancels the hold)",
+     [("U", 'from: "on"\nto: unavailable\nfor: 5')]),
+    ("N", 'to: "on"', "Add a positive `from:` list of the states you want (a `unique_id` alone does not stop it)",
+     [("N", 'to: "on"\nfrom: "off"')]),
+    ("N", 'from:\nto: "on"', "List the states you want in `from:` (a `unique_id` alone does not stop it)",
+     [("N", 'from: "off"\nto: "on"')]),
+    ("N", "", "Add a positive `from:` list of the states you want (a `unique_id` alone does not stop it). "
+     "Also add a positive `to:` list of the states you want (a `unique_id` alone does not stop it)",
+     [("N", 'from: "off"\nto: "on"')]),
+    ("N", 'not_from: [unavailable, unknown]\nto: "on"', "Add a `unique_id`, or replace `not_from:` with a positive `from:` list",
+     [("U", 'not_from: [unavailable, unknown]\nto: "on"'), ("N", 'from: "off"\nto: "on"')]),
+    ("N", 'not_from: unknown\nto: "on"',
+     "Add a `unique_id` and add `unavailable` to `not_from:`, or replace `not_from:` with a positive `from:` list",
+     [("U", 'not_from: [unknown, unavailable]\nto: "on"'), ("N", 'from: "off"\nto: "on"')]),
+    ("N", 'from: "on"\nnot_to: unknown',
+     "Add a `unique_id` and add `unavailable` to `not_to:`, or replace `not_to:` with a positive `to:` list",
+     [("U", 'from: "on"\nnot_to: [unknown, unavailable]'), ("N", 'from: "on"\nto: "off"')]),
+    ("N", 'from: ["on", unavailable]\nnot_to: [unavailable, unknown]',
+     "Add a `unique_id` and name only real states in `from:`, not `unavailable`, or replace `not_to:` with a positive `to:` list",
+     [("U", 'from: "on"\nnot_to: [unavailable, unknown]'), ("N", 'from: ["on", unavailable]\nto: "off"')]),
+    ("N", "not_from: [unavailable, unknown]\nnot_to: [unavailable, unknown]",
+     "Add a `unique_id`, or replace `not_from:` and `not_to:` with a positive `from:` and `to:` list",
+     [("U", "not_from: [unavailable, unknown]\nnot_to: [unavailable, unknown]"), ("N", 'from: "off"\nto: "on"')]),
+    ("N", "not_from: unknown",
+     "Add a positive `to:` list of the states you want (a `unique_id` alone does not stop it). "
+     "Also add a `unique_id` and add `unavailable` to `not_from:`, or replace `not_from:` with a positive `from:` list",
+     [("U", 'not_from: [unknown, unavailable]\nto: "on"'), ("N", 'from: "off"\nto: "on"')]),
+]
+
+
+def on_flag(entity, body):
+    ids = "[binary_sensor.test_flag, binary_sensor.door_open]" if entity == "UN" else "binary_sensor.test_flag"
+    return f"- trigger: state\n  entity_id: {ids}\n" + textwrap.indent(body, "  ")
+
+
+@pytest.mark.parametrize("entity, written, advice, fixed", FIX_CASES)
+def test_s102_each_suggested_fix_quiets_it(run, entity, written, advice, fixed):
+    got = hits(run, on_flag(entity, written), "S102", TEMPLATES[entity])
+    assert len(got) == 1 and advice_of(got[0]) == advice
+    for target, body in fixed:
+        assert hits(run, on_flag(target, body), "S102", TEMPLATES[target]) == [], (target, body)
+
+
+@pytest.mark.parametrize("written", ['to: "on"', "", 'not_from: unknown\nto: "on"'])
+def test_s102_one_positive_list_answers_a_trigger_on_both_kinds_of_entity(run, written):
+    got = hits(run, on_flag("UN", written), "S102", TEMPLATES["UN"])
+    assert len(got) == 1 and "add `not_" not in got[0].lower()  # a new not_ list would not cover the entity with no unique_id
+    assert hits(run, on_flag("UN", 'from: "off"\nto: "on"'), "S102", TEMPLATES["UN"]) == []
+
+
+@pytest.mark.parametrize("read", ["trigger['from_state']", 'trigger["to_state"]', "trigger [ 'from_state' ]"])
+def test_s102_a_subscripted_read_of_the_transition_counts(run, read):
+    cond = "'" + "{{ " + read.replace("'", "''") + ".state }}'"
+    assert only(run({"packages/a.yaml": guarded(cond)})[1], "S102") == []
+
+
+@pytest.mark.parametrize("read", ["trigger['id']", "trigger['from_state\\\"]"])
+def test_s102_another_subscript_does_not_count(run, read):
+    cond = "'" + "{{ " + read.replace("'", "''") + " }}'"
+    assert len(only(run({"packages/a.yaml": guarded(cond)})[1], "S102")) == 1
 
 
 # --- S103: a warning by default, an error on request --------------------------------------------------------------
@@ -775,18 +869,6 @@ def test_s104_leaves_other_ids_alone(run, case):
 def test_s104_own_id_read_of_a_trigger_based_entity_is_left_alone(run):
     body = TRIGGER_SENSOR.replace('state: "{{ true }}"', "state: \"{{ states('binary_sensor.test_flag') }}\"")
     assert only(run({"packages/a.yaml": body})[1], "S104") == []
-
-
-def test_the_readme_example_for_keeping_a_wait_is_clean(run):
-    import pathlib, re  # noqa: PLC0415
-
-    readme = (pathlib.Path(__file__).resolve().parent.parent / "README.md").read_text()
-    example = re.search(r"### Keeping a wait across a reload.*?```yaml\n(.*?)```", readme, re.S).group(1)
-    body = example + ("automation:\n  - id: motion_held_on\n    triggers:\n      - trigger: state\n"
-                      "        entity_id: binary_sensor.motion_held\n        not_from: [unavailable, unknown]\n"
-                      "        to: \"on\"\n    actions: []\n")
-    code, lines, _ = run({"packages/a.yaml": body})
-    assert [x for x in lines if " S1" in x] == [] and code == 0
 
 
 # --- select, ignore and the replay -----------------------------------------------------------------------------
