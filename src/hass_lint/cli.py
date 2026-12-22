@@ -7,6 +7,7 @@ the fix. `--format github` prints GitHub Actions annotations instead.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import re
 import sys
 from pathlib import Path
@@ -423,6 +424,7 @@ def run(cfg, paths) -> list[Finding]:
                     )
                 )
     findings = [f for code, _slug, _origin, rule in REGISTRY if cfg.enabled(code) for f in rule(model, cfg)]
+    findings = [dataclasses.replace(f, severity=cfg.severity[f.code]) if f.code in cfg.severity else f for f in findings]
     findings = [f for f in findings if not _suppressed(f, ignores.get(f.file, {}))] + meta
     notes = [n for tree in trees for n in tree.notes] + extra_notes
     return sorted(set(findings), key=lambda f: (f.file, f.line, f.col, f.code, f.message)), notes

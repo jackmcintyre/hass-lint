@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore", "templates", "dashboards", "integrations"}
+KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore", "severity", "templates", "dashboards", "integrations"}
 # Off unless selected: K202 is a recommendation HA says it has no plans to enforce, and on
 # older configs it fires on nearly every automation (5,417 times on the Dec 2026 corpus).
 DEFAULT_OFF = {"K202"}
@@ -33,6 +33,8 @@ class Config:
     routes: dict = field(default_factory=dict)
     select: list[str] | None = None  # None: the default set
     ignore: list[str] = field(default_factory=list)
+    # A rule's severity, where it differs from the rule's own: `[severity]` maps a rule code to "error" or "warning".
+    severity: dict[str, str] = field(default_factory=dict)
 
     def enabled(self, code: str) -> bool:
         """Ruff-style: `select` replaces the default set (every rule but DEFAULT_OFF); a code
@@ -88,6 +90,19 @@ def _codes(value, key, where) -> list[str]:
     return value
 
 
+def _severity(raw, where) -> dict:
+    from .rules import CODES  # noqa: PLC0415 - rules imports nothing from here
+
+    if not isinstance(raw, dict):
+        raise ConfigError(f'{where}: `severity` is a table of rule codes, such as `S103 = "error"`')
+    for code, level in raw.items():
+        if code not in CODES:
+            raise ConfigError(f"{where}: `severity` names no rule: {code} (rules: {', '.join(CODES)})")
+        if level not in ("error", "warning"):
+            raise ConfigError(f'{where}: `severity` for {code} is "error" or "warning", not {level!r}')
+    return dict(raw)
+
+
 def load(config_path: Path | None, inventory_override: Path | None) -> Config:
     if config_path is None:
         default = Path("hass-lint.toml")
@@ -118,6 +133,8 @@ def load(config_path: Path | None, inventory_override: Path | None) -> Config:
         for key in ("select", "ignore"):
             if key in raw:
                 cfg.__dict__[key] = _codes(raw[key], key, config_path)
+        if "severity" in raw:
+            cfg.severity = _severity(raw["severity"], config_path)
         if "inventory" in raw and inventory_override is None:
             inventory_override = cfg.root / raw["inventory"]
     if inventory_override is not None:

@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import textwrap
 from pathlib import Path
@@ -258,6 +259,23 @@ def _import(place: str, item: str) -> dict[str, str]:
     return files
 
 
+def _reload(place: str, text: str) -> dict[str, str]:
+    """A whole document with a `template:` and an `automation:` key, planted inline, in one package, as two included
+    files, and as two packages (the entity in one, its trigger in the other)."""
+    parts = re.split(r"(?m)^(?=[a-z_]+:)", text)
+    sections = {p.split(":", 1)[0]: p for p in parts if p.strip()}
+    package = "homeassistant:\n  packages: !include_dir_named packages\n"
+    return {
+        "inline": {"configuration.yaml": text},
+        "package": {"configuration.yaml": package, "packages/recall.yaml": text},
+        "split": {"configuration.yaml": "template: !include templates.yaml\nautomation: !include automations.yaml\n",
+                  "templates.yaml": textwrap.dedent(sections["template"].split("\n", 1)[1]),
+                  "automations.yaml": textwrap.dedent(sections["automation"].split("\n", 1)[1])},
+        "two_packages": {"configuration.yaml": package, "packages/entities.yaml": sections["template"],
+                         "packages/automations.yaml": sections["automation"]},
+    }[place]
+
+
 LOVELACE = ("default_config:\nlovelace:\n  dashboards:\n    recall-board:\n      mode: yaml\n"
             "      filename: boards/recall.yaml\n      title: Recall\n")
 
@@ -272,10 +290,11 @@ PLACEMENTS = {
     "integration": (_integration, ["custom_components", "integrations_key", "hacs_repo"], []),
     "import": (_import, ["action_data", "condition", "template_entity", "trigger_template", "script", "package",
                          "macro_file", "automation_trigger", "block_trigger"], []),
+    "reload": (_reload, ["inline", "package", "split", "two_packages"], []),
     "card": (_card, ["storage", "storage_default", "storage_sections", "yaml_dashboard", "stack", "ui_lovelace",
                      "dashboards_key"], []),
 }
-FILE_KINDS = {"macro", "card", "integration", "import"}  # planted as files of their own, not inside a container
+FILE_KINDS = {"macro", "card", "integration", "import", "reload"}  # planted as files of their own, not inside a container
 STEP_PLACES = {"condition_step", "repeat_sequence", "script"}
 CONTAINERS = ["include", "inline", "package", "blueprint"]
 
