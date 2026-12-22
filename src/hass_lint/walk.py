@@ -145,8 +145,12 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-_BLIP_STATE = re.compile(r"\btrigger\s*\.\s*(from|to)_state\s*\.\s*state\b")
-_BLIP_VALUE = re.compile(r"\b(?:unavailable|unknown)\b")
+# `trigger.from_state.state not in [... 'unavailable' ...]` or `... != 'unavailable'`: a test that keeps the blip out. The
+# same words in a positive test (`== 'unavailable'`, `in ['unavailable']`) keep only the blip, so they are no guard.
+_BLIP_STATE = re.compile(
+    r"\btrigger\s*\.\s*(from|to)_state\s*\.\s*state\s*(?:not\s+in\s*[\[(][^\])]*\b(?:unavailable|unknown)\b"
+    r"|!=\s*['\"](?:unavailable|unknown)['\"])"
+)
 _BLIP_BRANCH = re.compile(r"\btrigger\s*\.\s*(?:id|idx)\b|\bor\b")
 
 
@@ -159,7 +163,7 @@ def _blip_guards(conditions) -> tuple[bool, bool]:
         text = cond if isinstance(cond, str) else None
         if isinstance(cond, dict) and cond.get("condition") == "template":
             text = cond.get("value_template")
-        if not isinstance(text, str) or _BLIP_BRANCH.search(text) or not _BLIP_VALUE.search(text):
+        if not isinstance(text, str) or _BLIP_BRANCH.search(text):
             continue
         for side in _BLIP_STATE.findall(text):
             seen[side] = True

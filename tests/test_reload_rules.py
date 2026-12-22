@@ -640,6 +640,8 @@ def test_s102_a_condition_on_the_old_state_drops_the_blip(run, cond):
         "\"{{ trigger.from_state.state not in ['unavailable'] or trigger.id == 'x' }}\"",  # an or: not a guard
         "\"{{ trigger.id == 'a' or trigger.from_state.state != 'unavailable' }}\"",
         "\"{{ trigger.from_state.state == 'off' }}\"",  # names neither unavailable nor unknown
+        "\"{{ trigger.from_state.state == 'unavailable' }}\"",  # keeps only the blip
+        "\"{{ trigger.from_state.state in ['unavailable', 'unknown'] }}\"",
     ],
 )
 def test_s102_a_condition_that_does_not_drop_the_blip_still_flags(run, cond):
