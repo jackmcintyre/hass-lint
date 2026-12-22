@@ -77,7 +77,6 @@ def hits(run, trigger, code, template=SENSOR):
 REFIRES = {
     "to, no from": 'to: "on"',
     "to with a for, no from": 'to: "on"\nfor: "00:15:00"',
-    "to with a not_from that misses unknown": "not_from: unavailable\nto: \"on\"",
     "no filters at all": "",
     "not_to with no from side": "not_to: [unavailable, unknown]",
     "not_from with no to side": "not_from: [unavailable, unknown]",
@@ -86,6 +85,10 @@ REFIRES = {
 }
 QUIET = {
     "to with not_from": 'not_from: [unavailable, unknown]\nto: "on"',
+    "a not_from of unavailable alone: the reload has no unknown step": 'not_from: unavailable\nto: "on"',
+    "a from of unknown": 'from: unknown\nto: "on"',
+    "a to of unknown": "to: unknown",
+    "a from list the blip is not in, with a for": 'from: ["on", unknown]\nfor: "00:00:04"',
     "to, not_from, for and a list of states": 'not_from:\n  - unavailable\n  - unknown\nto: [Idle, "off"]\nfor: "00:05:00"',
     "from and to": 'from: "on"\nto: "off"',
     "from on, to off or unavailable, with a for": 'from: "on"\nto: ["off", unavailable]\nfor: "00:00:05"',
@@ -320,7 +323,7 @@ def test_s101_without_a_unique_id_the_return_is_not_ruled_out_by_not_from(run):
 def test_s101_offers_the_attribute_pattern_not_a_move_and_cites_ha(run):
     got = hits(run, '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n  for: "00:10:00"\n', "S101")
     assert "attribute of a trigger-based template entity" in got[0] and "`time_pattern`" in got[0] and "`now()`" in got[0]
-    assert "Move the wait" not in got[0] and "does not help, it restarts too" in got[0] and "ignore[S101]" in got[0]
+    assert "Move the wait" not in got[0] and "does not help, a pending one is lost" in got[0] and "ignore[S101]" in got[0]
     assert "state.py:255-279" in got[0] and "helpers/event.py:1278-1286" in got[0] and "2026.12" in got[0]
 
 
@@ -397,6 +400,12 @@ def test_s103_a_trigger_based_entity_is_left_alone(run):
     assert only(run({"packages/a.yaml": body})[1], "S103") == []
 
 
+@pytest.mark.parametrize("zero", ["0", '"00:00:00"', '{seconds: 0}', '{minutes: "0"}'])
+def test_s103_a_zero_delay_is_no_delay(run, zero):
+    body = DELAYED.replace('delay_off: "00:05:00"', f"delay_on: {zero}")
+    assert only(run({"packages/a.yaml": body})[1], "S103") == []
+
+
 def test_s103_no_delay_is_fine(run):
     assert only(run({"packages/a.yaml": SENSOR})[1], "S103") == []
 
@@ -438,6 +447,8 @@ READS_THIS = {
     "inside a block scalar": 'state: >-\n  {% set last = this.state %}\n  {{ last == \'on\' }}',
     "in the availability": 'state: "{{ true }}"\navailability: "{{ this.state != \'off\' }}"',
     "in a variable": 'state: "{{ v }}"\nvariables:\n  v: "{{ this.state }}"',
+    "beside an attribute called action": 'state: "{{ true }}"\nattributes:\n  action: "{{ \'idle\' }}"\n  since: "{{ this.attributes.since }}"',
+    "beside an attribute called service": 'state: "{{ true }}"\nattributes:\n  service: idle\n  since: "{{ this.attributes.since }}"',
     "in a list of templates": 'state: "{{ true }}"\noptions:\n  - "{{ this.state }}"',
 }
 HARMLESS = {
@@ -452,6 +463,8 @@ HARMLESS = {
     "an action call that is one mapping": 'state: "{{ true }}"\nselect_option:\n  action: input_select.select_option\n  data:\n    option: "{{ this.state }}"',
     "an action that runs on a call": 'state: "{{ true }}"\nturn_on:\n  - action: light.turn_on\n    data:\n      brightness: "{{ this.attributes.level }}"',
     "no this": 'state: "{{ true }}"',
+    "a single action with no action key": 'state: "{{ true }}"\nselect_option:\n  event: picked\n  event_data:\n    was: "{{ this.state }}"',
+    "a single variables step": 'state: "{{ true }}"\nturn_on:\n  variables:\n    was: "{{ this.state }}"',
 }
 
 
@@ -543,7 +556,7 @@ def test_s101_a_trigger_based_target_follows_the_same_rule(run):
     assert len(hits(run, trig('to: "on"\nfor: "00:00:04"'), "S101", TRIGGER_SENSOR)) == 1
 
 
-ZERO = ['"00:00:00"', '"0:00:00"', "0", '"0"', "{seconds: 0}", "{hours: 0, minutes: 0}", '"00:00"', '"0.0"']
+ZERO = ['"00:00:00"', '"0:00:00"', "0", '"0"', "{seconds: 0}", "{hours: 0, minutes: 0}", '"00:00"', '"0.0"', '{minutes: "0"}']
 
 
 @pytest.mark.parametrize("zero", ZERO)
@@ -556,9 +569,11 @@ def test_s101_any_other_for_is_a_wait(run, real):
     assert len(hits(run, trig(f'to: "on"\nfor: {real}'), "S101")) == 1
 
 
-def test_has_for_reads_literal_zero_only():
-    assert not rl.has_for({"for": "00:00:00"}) and not rl.has_for({"for": {"seconds": 0}}) and not rl.has_for({})
-    assert rl.has_for({"for": {"seconds": 5}}) and rl.has_for({"for": "{{ x }}"}) and rl.has_for({"for": "00:00:01"})
+def test_is_wait_reads_literal_zero_only():
+    for zero in (None, 0, "00:00:00", {}, {"seconds": 0}, {"minutes": "0", "seconds": 0.0}):
+        assert not rl.is_wait(zero), zero
+    for real in (5, "00:00:01", "{{ x }}", {"seconds": 5}, {"minutes": "0", "seconds": "{{ 0 }}"}):
+        assert rl.is_wait(real), real
 
 
 def test_s101_and_s103_no_longer_say_to_move_the_wait(run):
@@ -568,7 +583,7 @@ def test_s101_and_s103_no_longer_say_to_move_the_wait(run):
         text = only(both, code)[0]
         assert "Move the wait" not in text and "move the wait" not in text
         assert "attribute of a trigger-based template entity" in text and "`time_pattern`" in text and "`now()`" in text
-        assert "trigger_entity.py:63-86" in text and "does not help, it restarts too" in text
+        assert "trigger_entity.py:63-86" in text and "does not help, a pending one is lost" in text
 
 
 # --- S102: the message gives one fix per case ----------------------------------------------------------------------
@@ -615,58 +630,68 @@ def test_s102_a_registered_and_an_unregistered_target_are_each_described(run):
 GUARD = '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n'
 
 
-def guarded(cond):
-    return package(GUARD, SENSOR) .replace("    actions: []", f"    conditions:\n      - {cond}\n    actions: []")
+def guarded(cond, template=SENSOR):
+    return package(GUARD, template).replace("    actions: []", f"    conditions:\n      - {cond}\n    actions: []")
 
 
-@pytest.mark.parametrize(
-    "cond",
-    [
-        '"{{ trigger.from_state.state not in [\'unavailable\', \'unknown\'] }}"',
-        '"{{ trigger.from_state.state != \'unavailable\' and trigger.from_state.state != \'unknown\' }}"',
-        '"{{ trigger.from_state.state in [\'off\', \'on\'] and trigger.from_state.state != \'unavailable\' }}"',
-        "{condition: template, value_template: \"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"}",
-    ],
-)
-def test_s102_a_condition_on_the_old_state_drops_the_blip(run, cond):
-    _, lines, _ = run({"packages/a.yaml": guarded(cond)})
+# Any enabled condition that reads the old or new state: the author handles the transition, right or wrong (a static
+# check cannot judge the expression), so S102 is quiet.
+HANDLES = {
+    "not in": "\"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"",
+    "a list held in a variable": "\"{% set bad = ['unavailable'] %}{{ trigger.from_state.state not in bad }}\"",
+    "is_number": '"{{ is_number(trigger.from_state.state) }}"',
+    "the new state": "\"{{ trigger.to_state.state == 'on' }}\"",
+    "a wrong guard is not judged": "\"{{ trigger.from_state.state != 'unknown' }}\"",
+    "value_template": '{condition: template, value_template: "{{ trigger.from_state is not none }}"}',
+    "nested under not": '{condition: not, conditions: ["{{ trigger.from_state.state == \'unavailable\' }}"]}',
+    "nested under or": '{condition: or, conditions: ["{{ trigger.id == \'a\' }}", "{{ trigger.from_state.state }}"]}',
+    "a templated enabled": '{condition: template, enabled: "{{ true }}", value_template: "{{ trigger.from_state.state }}"}',
+}
+IGNORED = {
+    "no read of the transition": "\"{{ is_state('input_boolean.home', 'on') }}\"",
+    "the trigger id only": "\"{{ trigger.id == 'x' }}\"",
+    "a disabled condition": '{condition: template, enabled: false, value_template: "{{ trigger.from_state.state }}"}',
+    "a disabled string": '{condition: template, enabled: "off", value_template: "{{ trigger.from_state.state }}"}',
+    "nested under a disabled one": '{condition: and, enabled: false, conditions: ["{{ trigger.from_state.state }}"]}',
+    "inside a Jinja comment": '"{# trigger.from_state.state != 1 #}{{ true }}"',
+    "in the alias only": '{condition: template, alias: "trigger.from_state", value_template: "{{ true }}"}',
+}
+
+
+@pytest.mark.parametrize("template", [SENSOR, NO_ID], ids=["unique_id", "no_unique_id"])
+@pytest.mark.parametrize("case", HANDLES)
+def test_s102_a_condition_that_reads_the_transition_is_left_to_the_author(run, case, template):
+    _, lines, _ = run({"packages/a.yaml": guarded(HANDLES[case], template)})
     assert only(lines, "S102") == []
 
 
-@pytest.mark.parametrize(
-    "cond",
-    [
-        "\"{{ is_state('input_boolean.home', 'on') }}\"",  # says nothing about the blip
-        "\"{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}\"",  # the way out, not the return
-        "\"{{ trigger.from_state.state not in ['unavailable'] or trigger.id == 'x' }}\"",  # an or: not a guard
-        "\"{{ trigger.id == 'a' or trigger.from_state.state != 'unavailable' }}\"",
-        "\"{{ trigger.from_state.state == 'off' }}\"",  # names neither unavailable nor unknown
-        "\"{{ trigger.from_state.state == 'unavailable' }}\"",  # keeps only the blip
-        "\"{{ trigger.from_state.state in ['unavailable', 'unknown'] }}\"",
-    ],
-)
-def test_s102_a_condition_that_does_not_drop_the_blip_still_flags(run, cond):
-    _, lines, _ = run({"packages/a.yaml": guarded(cond)})
+@pytest.mark.parametrize("case", IGNORED)
+def test_s102_any_other_condition_does_not_count(run, case):
+    _, lines, _ = run({"packages/a.yaml": guarded(IGNORED[case])})
     assert len(only(lines, "S102")) == 1
-
-
-def test_s102_a_condition_on_the_old_state_does_not_help_an_entity_without_a_unique_id(run):
-    # with no state at all `trigger.from_state.state` is undefined, and `not in [...]` passes (checked in HA core)
-    _, lines, _ = run({"packages/a.yaml": package(GUARD, NO_ID).replace(
-        "    actions: []", "    conditions:\n      - \"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"\n    actions: []")})
-    assert len(only(lines, "S102")) == 1
-
-
-def test_s102_a_condition_on_the_new_state_drops_the_way_out(run):
-    body = package('- trigger: state\n  entity_id: binary_sensor.test_flag\n  not_from: [unavailable, unknown]\n').replace(
-        "    actions: []", "    conditions:\n      - \"{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}\"\n    actions: []")
-    assert only(run({"packages/a.yaml": body})[1], "S102") == []
 
 
 def test_s102_a_condition_in_another_automation_does_not_count(run):
-    body = guarded("\"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"") + (
+    body = guarded(HANDLES["not in"]) + (
         "  - id: other\n    triggers:\n      - trigger: state\n        entity_id: binary_sensor.test_flag\n        to: \"on\"\n    actions: []\n")
     assert len(only(run({"packages/a.yaml": body})[1], "S102")) == 1
+
+
+def test_a_condition_does_not_quiet_s101(run):
+    body = guarded(HANDLES["not in"]).replace('        to: "on"\n', '        to: "on"\n        for: "00:10:00"\n')
+    assert len(only(run({"packages/a.yaml": body})[1], "S101")) == 1
+
+
+@pytest.mark.parametrize("off", ["false", "no", '"false"', "0"])
+def test_a_disabled_trigger_is_not_read(run, off):
+    body = trig(f'to: "on"\nfor: "00:10:00"\nenabled: {off}')
+    assert hits(run, body, "S101") == [] and hits(run, body, "S102") == []
+
+
+@pytest.mark.parametrize("on", ["true", '"{{ false }}"'])
+def test_an_enabled_or_templated_trigger_is_read(run, on):
+    body = trig(f'to: "on"\nfor: "00:10:00"\nenabled: {on}')
+    assert len(hits(run, body, "S101")) == 1 and len(hits(run, body, "S102")) == 1
 
 
 # --- S103: a warning by default, an error on request --------------------------------------------------------------
@@ -729,7 +754,7 @@ NOT_OWN_ID = {
     "an id that starts the same": 'state: "{{ states(\'binary_sensor.flag_two\') == \'on\' }}"',
     "states.domain.object of another": 'state: "{{ states.binary_sensor.flag_two.state == \'on\' }}"',
     "the own id in a plain string": 'state: "{{ true }}"\nname: "binary_sensor.flag"',
-    "the own id as the only entity it reads (another entity of that name, this one is `_2`)": 'state: "{{ states(\'binary_sensor.flag\') | title }}"',
+    "the own id as the only entity it reads (another entity may hold it: not judged)": 'state: "{{ states(\'binary_sensor.flag\') | title }}"',
     "an action call on its own id": 'state: "{{ true }}"\nselect_option:\n  action: input_select.select_option\n  data:\n    option: "{{ states(\'binary_sensor.flag\') }}"',
     "the own id as a state in a derived icon": 'state: "{{ true }}"\nicon: "{{ \'mdi:a\' if states(\'binary_sensor.flag\') == \'on\' else \'mdi:b\' }}"',
 }
@@ -775,10 +800,13 @@ def test_the_s_family_is_selectable(run):
     assert [x for x in lines if " S10" in x] == []
 
 
-def test_legs_are_in_a_fixed_order():
+def test_firing_walks_the_reload_legs_and_no_other():
+    assert rl.firing({}, True) == [(rl.ANY, "unavailable"), ("unavailable", rl.ANY)]
+    assert rl.firing({}, False) == [(rl.ANY, None), (None, rl.ANY)]
+    assert rl.firing({"for": 5}, True) == [("unavailable", rl.ANY)]
     trig = {"to": "on"}
-    assert rl.legs(trig, True) == rl.legs(trig, True)
-    assert rl.firing(trig, True)[0] == ("unavailable", "on")
+    assert rl.firing(trig, True) == [("unavailable", "on")]
+    assert rl.firing({"to": "unknown"}, True) == [] and rl.firing({"from": "unknown"}, True) == []
     assert rl.firing({"to": "on", "not_from": ["unavailable", "unknown"]}, True) == []
     assert rl.firing({"to": "on", "not_from": ["unavailable", "unknown"]}, False) == [(None, "on")]
     assert rl.firing({"from": "off", "to": "on"}, False) == []

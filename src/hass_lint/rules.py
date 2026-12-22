@@ -17,7 +17,7 @@ from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
 from . import reload as rl
-from .walk import Model
+from .walk import Model, is_disabled
 
 # The docs are not versioned; they are read at the HA release the deprecation table
 # was generated from (tools/gen_deprecations.py).
@@ -792,8 +792,9 @@ _TRIGGER_FACT = (
 _KEEP_WAIT = (
     "To keep a wait across a reload, store when the condition started in an attribute of a trigger-based template "
     "entity (it is restored after a reload, components/template/trigger_entity.py:63-86), re-render it on a "
-    "`time_pattern` trigger, and compare that time with `now()`; the README has an example. Moving the wait into "
-    "that entity's own `for:` or `delay_*` does not help, it restarts too."
+    "`time_pattern` trigger, and compare that time with `now()`. Clear the time only when the source has a real value "
+    "that ends the condition, not while it is unavailable or missing, which is what a reload makes it; the README has "
+    "an example. Moving the wait into that entity's own `for:` or `delay_*` does not help, a pending one is lost."
 )
 
 
@@ -862,10 +863,22 @@ def s101(model: Model, _config) -> list[Finding]:
 # out only for an entity with a `unique_id`: without one the reload removes the entity and adds it back with
 # `old_state` none, and process_state_match(..., invert=True) (helpers/event.py:1758-1769) matches none against a
 # `not_` list, so the trigger fires anyway. The fixes that work there are a `unique_id` (for a trigger that has the
-# `not_` list) or a positive `from:` / `to:` (a `unique_id` alone does not stop a trigger with no from side). A
-# top-level condition on `trigger.from_state.state` / `trigger.to_state.state` against unavailable or unknown drops
-# the blip, but only for an entity with a `unique_id`: with none the old state is none, and `none.state` is undefined,
-# which `not in [...]` passes (every claim here was run against HA core with a reload: hass-lint's reload table).
+# `not_` list) or a positive `from:` / `to:` (a `unique_id` alone does not stop a trigger with no from side). An
+# automation with an enabled condition that reads `trigger.from_state` or `trigger.to_state` is left alone: its author
+# handles the transition, and whether the expression handles it rightly cannot be judged from the YAML.
+
+_TRANSITION = re.compile(r"\btrigger\s*\.\s*(?:from|to)_state\b")
+
+
+def _reads_transition(cond) -> bool:
+    """Whether an enabled condition (or one nested in it) reads the trigger's old or new state."""
+    if isinstance(cond, str):
+        return bool(_TRANSITION.search(_strip_comments(cond)))
+    if isinstance(cond, list):
+        return any(map(_reads_transition, cond))
+    if isinstance(cond, dict) and not is_disabled(cond):
+        return any(_reads_transition(v) for k, v in cond.items() if k not in ("alias", "note"))
+    return False
 
 
 def _named(state) -> str:
@@ -902,15 +915,12 @@ def s102(model: Model, _config) -> list[Finding]:
     out = []
     for trig, hits, lacking in _state_triggers(model):
         node = trig.node
+        if _reads_transition(trig.conditions):
+            continue
         parts = []
         for ids, registered in ((lacking, False), ([h for h in hits if h not in lacking], True)):
-            legs = [
-                leg for leg in rl.firing(node, registered)
-                # a guard drops the blip only when the old (new) state is the string `unavailable` / `unknown`: with
-                # none, `trigger.from_state.state` is undefined, which `not in [...]` passes (checked in HA core)
-                if not ((trig.from_guard and leg[0] in rl.GAPS) or (trig.to_guard and leg[1] in rl.GAPS))
-            ]
-            if ids and legs:
+            legs = rl.firing(node, registered) if ids else []
+            if legs:
                 parts.append((ids, registered, legs))
         if not parts:
             continue
@@ -948,7 +958,7 @@ def _state_based(model: Model):
 def s103(model: Model, _config) -> list[Finding]:
     out = []
     for ent in _state_based(model):
-        kept = [k for k in ("delay_on", "delay_off") if ent.node.get(k) is not None]
+        kept = [k for k in ("delay_on", "delay_off") if rl.is_wait(ent.node.get(k))]
         if not kept:
             continue
         keys = " and ".join(f"`{k}`" for k in kept)
@@ -977,7 +987,6 @@ _THIS_STATE = re.compile(
     r"\bthis\s*\.\s*(?:state|last_changed|last_updated|last_reported)\b"
     r"|\b(?:states|is_state|has_value|state_translated)\s*\(\s*this\.entity_id\b"
 )
-_JINJA_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
 _DERIVED = ("icon", "picture", "name", "attributes")  # drawn again once the entity's own state is written
 
 
@@ -993,18 +1002,27 @@ def _own_id_reads(entity_id: str):
 
 
 def _templates(value):
-    """The template strings in a value that render on the first render: a mapping that is an action call (`select_option:
-    {action: ...}`) and a list of mappings (an action sequence: turn_on, set_value ...) run on a call, so they are skipped."""
+    """The template strings in a value, comments dropped. A list of mappings is an action sequence (turn_on,
+    set_value ...), which runs on a call, so it is skipped."""
     if isinstance(value, str):
         if "{{" in value or "{%" in value:
-            yield _JINJA_COMMENT.sub("", value)
+            yield _strip_comments(value)
     elif isinstance(value, dict):
-        if "action" not in value and "service" not in value:
-            for v in value.values():
-                yield from _templates(v)
+        for v in value.values():
+            yield from _templates(v)
     elif isinstance(value, list) and not any(isinstance(v, dict) for v in value):
         for v in value:
             yield from _templates(v)
+
+
+def _rendered(ent) -> list:
+    """(key, value) of each option that renders with the entity. Of the options that are mappings only `attributes`
+    and `variables` do; any other is one action call (`select_option:`, `turn_on:`), which runs on a call."""
+    return [
+        (k, v)
+        for k, v in ent.node.items()
+        if k not in ("delay_on", "delay_off") and (k in ("attributes", "variables") or not isinstance(v, dict))
+    ]
 
 
 _ANY_READ = re.compile(r"\bstates\b|\b(?:is_state|is_state_attr|state_attr|has_value|state_translated|expand)\s*\(")
@@ -1025,10 +1043,10 @@ def _reads_this(value, own_state=True, own_id=None) -> bool:
 
 
 def _mirrors(ent) -> bool:
-    """Whether every entity the template reads is the one that has this entity's own id. An entity cannot take its state
-    from itself, so that id is another entity with the same name: HA gives this one a `_2` id, and the read is not a
-    self-read. Only the id the config would give it from its name can collide, and nothing here can tell."""
-    texts = [t for k, v in ent.node.items() if k not in ("delay_on", "delay_off") for t in _templates(v)]
+    """Whether the only entity the template reads is a state read of the id this entity's name gives it. Another entity
+    may already hold that id (HA then gives this one a `_2` id and the read is not a self-read); a static check cannot
+    tell, so the shape is not reported."""
+    texts = [t for _, v in _rendered(ent) for t in _templates(v)]
     reads = sum(len(_ANY_READ.findall(t)) for t in texts)
     attrs, state = _own_id_reads(ent.entity_id)
     # a read of its own attributes is the memory idiom (a `since` kept in an attribute), not a mirror
@@ -1038,7 +1056,7 @@ def _mirrors(ent) -> bool:
 def s104(model: Model, _config) -> list[Finding]:
     out = []
     for ent in _state_based(model):
-        reads = [(k, v) for k, v in ent.node.items() if k not in ("delay_on", "delay_off")]
+        reads = _rendered(ent)
         if not any(_reads_this(v, k not in _DERIVED) for k, v in reads) and not (
             ent.entity_id
             and any(_reads_this(v, k not in _DERIVED, ent.entity_id) for k, v in reads)

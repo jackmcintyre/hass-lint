@@ -89,8 +89,7 @@ class StateTrigger:
     line: int
     col: int
     entity_ids: list  # the literal ids, lower-cased
-    from_guard: bool = False  # a top-level condition tests `trigger.from_state.state` against unavailable / unknown
-    to_guard: bool = False  # the same for `trigger.to_state.state`
+    conditions: list = field(default_factory=list)  # the automation's `conditions:`
 
 
 @dataclass
@@ -145,29 +144,9 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-# `trigger.from_state.state not in [... 'unavailable' ...]` or `... != 'unavailable'`: a test that keeps the blip out. The
-# same words in a positive test (`== 'unavailable'`, `in ['unavailable']`) keep only the blip, so they are no guard.
-_BLIP_STATE = re.compile(
-    r"\btrigger\s*\.\s*(from|to)_state\s*\.\s*state\s*(?:not\s+in\s*[\[(][^\])]*\b(?:unavailable|unknown)\b"
-    r"|!=\s*['\"](?:unavailable|unknown)['\"])"
-)
-_BLIP_BRANCH = re.compile(r"\btrigger\s*\.\s*(?:id|idx)\b|\bor\b")
-
-
-def _blip_guards(conditions) -> tuple[bool, bool]:
-    """(from, to): whether a top-level condition of an automation tests the trigger's old or new state against
-    `unavailable` / `unknown`, which drops the blip a template reload makes (S102). Only a plain template
-    condition counts, and not one that branches on the trigger (`trigger.id`) or on `or`."""
-    seen = {"from": False, "to": False}
-    for cond in conditions:
-        text = cond if isinstance(cond, str) else None
-        if isinstance(cond, dict) and cond.get("condition") == "template":
-            text = cond.get("value_template")
-        if not isinstance(text, str) or _BLIP_BRANCH.search(text):
-            continue
-        for side in _BLIP_STATE.findall(text):
-            seen[side] = True
-    return seen["from"], seen["to"]
+def is_disabled(node) -> bool:
+    """A literal `enabled: false` (or a spelling `cv.boolean` reads as false) on a trigger or condition."""
+    return str(node.get("enabled")).strip().lower() in ("false", "no", "off", "0", "disable")
 
 
 def _as_list(value):
@@ -229,7 +208,8 @@ class _Walker:
             kind = trig.get("trigger", trig.get("platform"))
             fb = self._pos(trig, (0, 0))
             self.item("trigger", trig)
-            if automation and kind == "state":
+            # a trigger with `enabled: false` is never attached (helpers/trigger/__init__.py); a templated one may be
+            if automation and kind == "state" and not is_disabled(trig):
                 self.state_trigger(trig, fb)
             if "entity_id" in trig:  # state, numeric_state, zone, calendar ...
                 self.ids(trig["entity_id"], "trigger", fb)
@@ -337,10 +317,8 @@ class _Walker:
             self.triggers(auto.get(key), automation=True)
         for key in ("conditions", "condition"):
             self.conditions(auto.get(key))
-        if len(self.m.state_triggers) > first:
-            from_guard, to_guard = _blip_guards([c for k in ("conditions", "condition") for c in _as_list(auto.get(k))])
-            for trig in self.m.state_triggers[first:]:
-                trig.from_guard, trig.to_guard = from_guard, to_guard
+        for trig in self.m.state_triggers[first:]:
+            trig.conditions = [c for k in ("conditions", "condition") for c in _as_list(auto.get(k))]
         for key in ("actions", "action"):
             self.actions(auto.get(key))
 
@@ -488,4 +466,4 @@ def walk(files, blueprints=()) -> Model:
     return model
 
 
-__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "StateTrigger", "TemplateEntity", "slugify", "walk"]
+__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "StateTrigger", "TemplateEntity", "is_disabled", "slugify", "walk"]

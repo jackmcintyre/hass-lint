@@ -62,20 +62,15 @@ def fires(trigger, old, new) -> bool:
     return not (not_to is not None and new in not_to)
 
 
-_ZERO_TIME = re.compile(r"^\s*0+(?::0+){0,2}(?:\.0+)?\s*$")
+_ZERO_TIME = re.compile(r"\s*0+(?:\.0+)?(?::0+(?:\.0+)?){0,2}\s*")
 
 
-def has_for(trigger) -> bool:
-    """Whether the trigger holds a real wait: a `for:` that is not a literal zero duration (`0`, `"00:00:00"`,
-    `{seconds: 0}`), which HA runs at once with nothing to cancel (state.py:231, `if not time_delta`)."""
-    value = trigger.get("for")
-    if not value:
-        return False
+def is_wait(value) -> bool:
+    """Whether a `for:` or `delay_*` is a real wait: not missing and not a literal zero duration (`0`, `"00:00:00"`,
+    `{minutes: "0"}`), which HA runs at once with nothing to cancel (state.py:231, `if not time_delta`)."""
     if isinstance(value, dict):
-        return not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0 for v in value.values())
-    if isinstance(value, str):
-        return not _ZERO_TIME.match(value)
-    return True
+        return any(is_wait(v) for v in value.values())
+    return bool(value) and not _ZERO_TIME.fullmatch(str(value))
 
 
 def _named(trigger) -> list:
@@ -85,33 +80,21 @@ def _named(trigger) -> list:
     return sorted(named - set(GAPS))
 
 
-def legs(trigger, registered: bool) -> list:
-    """The (old, new) states a reload walks an entity through, in a fixed order. `registered` is whether the entity
-    has a `unique_id`. With one, the reload writes `unavailable` over its state and the new entity writes its first
-    state over that. Without one the reload removes the entity from the state machine (new state none) and adds it
-    back (old state none): it never takes an `unavailable` step. The leg names are those HA writes: unavailable,
-    unknown, no state, a state the trigger names, or any other."""
-    out = []
-    reals = [ANY, *_named(trigger)]
-    if registered:
-        for real in reals:
-            out += [(real, "unavailable"), ("unavailable", real), ("unknown", real), (real, "unknown")]
-        out += [("unavailable", "unknown"), ("unknown", "unavailable")]
-    else:
-        for real in reals:
-            out += [(real, None), (None, real)]
-    return out
-
-
 def firing(trigger, registered: bool) -> list:
-    """Every leg of the reload that fires this trigger. A `for:` excuses a leg into unavailable, unknown or no state:
-    it only arms a wait, which the next real state cancels (state.py:255-271), so only the way back counts."""
-    held = has_for(trigger)
-    return [
-        (old, new)
-        for old, new in legs(trigger, registered)
-        if not (held and (new is None or new in GAPS)) and fires(trigger, old, new)
-    ]
+    """Every leg of the reload that fires this trigger, as (old, new) states; None is a missing state. `registered` is
+    whether the entity has a `unique_id`. With one, the reload writes `unavailable` over its value and the new entity
+    writes the value back; without one the reload removes the entity and adds it back, and it never takes an
+    `unavailable` step. A `for:` excuses the way out: it only arms a wait, which the value coming back cancels
+    (state.py:255-271)."""
+    gone = "unavailable" if registered else None
+    held = is_wait(trigger.get("for"))
+    out = []
+    for real in (ANY, *_named(trigger)):
+        if not held and fires(trigger, real, gone):
+            out.append((real, gone))
+        if fires(trigger, gone, real):
+            out.append((gone, real))
+    return out
 
 
 def waits(trigger, registered: bool) -> bool:
@@ -124,7 +107,7 @@ def waits(trigger, registered: bool) -> bool:
     the state (new state none) and `_check_same_state` gives up first (state.py:256). A `from:` that is only
     `unavailable` is the one list the blip itself equals, so the wait is lost; one that also names a real state is
     kept, because the wait was armed from the real one."""
-    if not has_for(trigger):
+    if not is_wait(trigger.get("for")):
         return False
     to = as_set(trigger.get("to")) or {None}
     if to <= set(GAPS) and "to" in trigger:
@@ -144,4 +127,4 @@ def restarts(trigger, registered: bool) -> bool:
     return any(fires(trigger, back, state) for state in to)
 
 
-__all__ = ["ANY", "GAPS", "firing", "fires", "legs", "readable", "restarts", "waits"]
+__all__ = ["ANY", "GAPS", "firing", "fires", "is_wait", "readable", "restarts", "waits"]
