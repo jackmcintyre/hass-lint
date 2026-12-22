@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
+from . import reload as rl
 from .walk import Model
 
 # The docs are not versioned; they are read at the HA release the deprecation table
@@ -775,6 +776,203 @@ def l101(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- S1xx state across a template reload ---------------------------------------------------
+# Official: HA core 2026.12.0. `template.reload` (components/template/services.py:15-43) removes every entity of the
+# template platform and creates them again (helpers/reload.py:92-97 and helpers/entity_platform.py:1211-1235). An entity
+# with a `unique_id` is written as `unavailable` while it is gone; one without is removed from the state machine
+# (helpers/entity.py:1538-1552). reload.py has the replay each rule reads.
+
+_RELOAD = "HA core 2026.12.0"
+_TRIGGER_FACT = (
+    "A trigger-based template entity restores its state and attributes after a reload "
+    "(components/template/trigger_entity.py:63-86)."
+)
+
+
+def _known(model: Model) -> dict:
+    """The template entities the config defines, by entity id (hass-lint's own declare logic)."""
+    known: dict = {}
+    for entity in model.template_entities:
+        if entity.entity_id:
+            known.setdefault(entity.entity_id, []).append(entity)
+    return known
+
+
+def _list(ids) -> str:
+    return ", ".join(f"`{i}`" for i in ids)
+
+
+def _state_triggers(model: Model):
+    """(trigger, hits, lacking): each automation state trigger that names a template entity the config defines.
+    `hits` are those entity ids; `lacking` the ones with no `unique_id` on any declaration."""
+    known = _known(model)
+    for trig in model.state_triggers:
+        node = trig.node
+        if node.get("attribute") or not rl.readable(node):
+            continue  # from / to then compare an attribute, which a reload reports differently: not read
+        hits = [e for e in dict.fromkeys(trig.entity_ids) if e in known]
+        if hits:
+            yield trig, hits, [e for e in hits if not any(t.unique_id for t in known[e])]
+
+
+# --- S101 reload-cancels-for ------------------------------------------------------------
+# Official: a state trigger's `for:` is an async_track_same_state wait (components/homeassistant/triggers/state.py:255-279)
+# that helpers/event.py:1278-1286 cancels the moment the entity is no longer in the state that started it, and
+# `_check_same_state` (state.py:255-271) counts a missing state, and any other value, as no longer the same. A reload
+# takes a template entity to unavailable (or removes it), so a pending wait on one is cancelled. With `from:` or
+# `not_from:` ruling the return out nothing starts it again; without them the return starts a new wait from zero. A
+# trigger whose `to:` is only unavailable or unknown is the hold that guards the way out, and is left alone.
+
+
+def s101(model: Model, _config) -> list[Finding]:
+    out = []
+    for trig, hits, lacking in _state_triggers(model):
+        node = trig.node
+        if not rl.waits(node):
+            continue
+        again = rl.restarts(node, not lacking)
+        fate = (
+            "The return then starts the wait again from zero, so a wait that was nearly over starts over."
+            if again
+            else "Nothing starts it again, because `from:` or `not_from:` rules the return out, so the wait is lost."
+        )
+        gone = "unavailable" if not lacking else f"unavailable (removed, for {_list(lacking)}, which has no `unique_id`)"
+        msg = (f"`for:` on a state trigger of {_list(hits)} does not survive a template reload: the reload takes the entity "
+               f"to {gone} and back, which cancels the pending wait. {fate} Move the wait into a trigger-based "
+               f"template entity and trigger on that. {_TRIGGER_FACT} To keep it, add {_ignore_hint('S101')} "
+               f"({_RELOAD}: components/homeassistant/triggers/state.py:255-279, helpers/event.py:1278-1286)")
+        out.append(Finding(trig.file, trig.line, trig.col, "S101", "reload-cancels-for", msg))
+    return out
+
+
+# --- S102 reload-refires-trigger --------------------------------------------------------
+# Official: the trigger tests the old and new state against from / not_from and to / not_to and nothing else
+# (state.py:176-209), so the return `unavailable -> <state>` fires a trigger that has no `from:` or `not_from:`
+# (and a trigger with no `to:` fires on the way out as well). `not_from: [unavailable, unknown]` rules the return
+# out only for an entity with a `unique_id`: without one the reload removes the entity and adds it back with
+# `old_state` none, and process_state_match(..., invert=True) (helpers/event.py:1758-1769) matches none against a
+# `not_` list, so the trigger fires anyway. The fixes that work there are a `unique_id` or a positive `from:` / `to:`.
+
+
+def _named(state) -> str:
+    return {None: "no state", rl.ANY: "any state"}.get(state, f"`{state}`")
+
+
+def s102(model: Model, _config) -> list[Finding]:
+    out = []
+    for trig, hits, lacking in _state_triggers(model):
+        node = trig.node
+        legs = rl.firing(node, not lacking)
+        if not legs:
+            continue
+        back = [leg for leg in legs if leg[0] in (*rl.GAPS, None)]
+        away = [leg for leg in legs if leg[1] in (*rl.GAPS, None) and leg not in back]
+        shown = back[0] if back else away[0]
+        how = f"{_named(shown[0])} -> {_named(shown[1])}"
+        if lacking:
+            fixes = []
+            if back:
+                fixes.append("a positive `from:` list of the states you want")
+            if away:
+                fixes.append("a positive `to:` list of the states you want")
+            msg = (f"a state trigger of {_list(hits)} fires again after a template reload ({how}): {_list(lacking)} has no "
+                   f"`unique_id`, so the reload removes it and adds it back with no old state, and `not_from` and `not_to` "
+                   f"match that (a missing state is not in their list), so they do not stop it. Give "
+                   f"{'it' if len(lacking) == 1 else 'them'} a `unique_id`, or use {' and '.join(fixes)}. To keep it, "
+                   f"add {_ignore_hint('S102')} ({_RELOAD}: helpers/event.py:1758-1769, helpers/entity.py:1538-1552)")
+        else:
+            fixes = []
+            if away and node.get("to") is None:
+                fixes.append("`not_to: [unavailable, unknown]`")
+            if any(leg[1] == "unavailable" for leg in away) and node.get("to") is not None:
+                fixes.append("`for:` (the return cancels the hold), or drop `unavailable` from `to:`")
+            if back:
+                fixes.append("`not_from: [unavailable, unknown]` or an explicit `from:`")
+            msg = (f"a state trigger of {_list(hits)} fires again after a template reload ({how}): the reload takes the "
+                   f"entity to unavailable and back, and this trigger reads that as a real change. Add {', and '.join(fixes)}. "
+                   f"To keep it, add {_ignore_hint('S102')} ({_RELOAD}: components/homeassistant/triggers/state.py:176-209)")
+        out.append(Finding(trig.file, trig.line, trig.col, "S102", "reload-refires-trigger", msg))
+    return out
+
+
+# --- S103 reload-restarts-delay ---------------------------------------------------------
+# Official: a state-based template binary sensor holds `delay_on` / `delay_off` in a call_later that
+# `_call_on_remove_callbacks` cancels (components/template/binary_sensor.py:237-241), so a pending delay restarts on
+# a reload. A state that had already settled is restored when the entity is created again (template_entity.py:655,
+# binary_sensor.py:139,173-176), so only a delay still counting down is lost. A trigger-based entity is left alone.
+
+
+def _state_based(model: Model):
+    return [e for e in model.template_entities if not e.trigger_based]
+
+
+def s103(model: Model, _config) -> list[Finding]:
+    out = []
+    for ent in _state_based(model):
+        kept = [k for k in ("delay_on", "delay_off") if ent.node.get(k) is not None]
+        if not kept:
+            continue
+        keys = " and ".join(f"`{k}`" for k in kept)
+        msg = (f"{keys} on a state-based template entity: a pending delay restarts on a template reload, because the reload "
+               f"removes the entity and creates it again, and a delay still counting down is cancelled (a delay that had "
+               f"already run out is restored as it was). If a "
+               f"restart matters, move the wait into a trigger-based template entity. {_TRIGGER_FACT} To keep it, "
+               f"add {_ignore_hint('S103')} ({_RELOAD}: components/template/binary_sensor.py:237-241, "
+               f"template_entity.py:655)")
+        out.append(Finding(ent.file, ent.line, ent.col, "S103", "reload-restarts-delay", msg))
+    return out
+
+
+# --- S104 reload-resets-this ------------------------------------------------------------
+# Official: the first render of a state-based template entity runs in async_added_to_hass, before the entity has
+# written a state (template_entity.py:520-558, 647-655), and `this` reads the state machine (helpers/template/states.py:
+# 470-476): `unavailable` for an entity with a `unique_id`, whose removal wrote it, and `unknown` for one without. A
+# template that reads its own state or attributes therefore sees that, not its last value, after a reload. Reads
+# that only derive from the entity's own state (an `icon`, `picture`, `name`, or an attribute worked out from
+# `this.state`) are drawn again as soon as the state is written, so they are not reported; reads of its own
+# attributes (`this.attributes`, `state_attr(this.entity_id, ...)`) and of its own state in any other template are.
+# A bare `this.entity_id` is only a name. Many reads cope with unavailable, so this is a warning.
+
+_THIS_ATTRS = re.compile(r"\bthis\s*(?:\.\s*attributes\b|\[)|\b(?:state_attr|is_state_attr)\s*\(\s*this\.entity_id\b")
+_THIS_STATE = re.compile(
+    r"\bthis\s*\.\s*(?:state|last_changed|last_updated|last_reported)\b"
+    r"|\b(?:states|is_state|has_value|state_translated)\s*\(\s*this\.entity_id\b"
+)
+_JINJA_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
+_DERIVED = ("icon", "picture", "name", "attributes")  # drawn again once the entity's own state is written
+
+
+def _reads_this(value, own_state=True) -> bool:
+    """Whether a template value reads the entity's own attributes, or (when `own_state`) its own state, through `this`."""
+    if isinstance(value, str):
+        if "{{" not in value and "{%" not in value:
+            return False
+        text = _JINJA_COMMENT.sub("", value)
+        return bool(_THIS_ATTRS.search(text) or (own_state and _THIS_STATE.search(text)))
+    if isinstance(value, dict):
+        return any(_reads_this(v, own_state) for v in value.values())
+    if isinstance(value, list):
+        # a list of mappings is an action sequence (turn_on, set_value ...): it runs on a call, not on the first render
+        return not any(isinstance(v, dict) for v in value) and any(_reads_this(v, own_state) for v in value)
+    return False
+
+
+def s104(model: Model, _config) -> list[Finding]:
+    out = []
+    for ent in _state_based(model):
+        if not any(_reads_this(v, k not in _DERIVED) for k, v in ent.node.items() if k not in ("delay_on", "delay_off")):
+            continue
+        first = "`unavailable`" if ent.unique_id else "`unknown` (it has no `unique_id`)"
+        msg = (f"this state-based template entity reads its own state or attributes through `this`: on the first render "
+               f"after a template reload `this.state` is {first} and `this.attributes` do not hold its last values, because the "
+               f"reload removed the entity's state before creating it again. A value it keeps there is gone, and a state "
+               f"worked out from it is wrong until the entity renders again. Allow for that value, or make the entity "
+               f"trigger-based. {_TRIGGER_FACT} If the read copes with it, add {_ignore_hint('S104')} "
+               f"({_RELOAD}: components/template/template_entity.py:520-558, helpers/template/states.py:470-476)")
+        out.append(Finding(ent.file, ent.line, ent.col, "S104", "reload-resets-this", msg, "warning"))
+    return out
+
+
 # --- D1xx deprecated-with-deadline -----------------------------------------------------
 # Official: what HA core raises as a repair, with the version that removes it. The table
 # is generated from core (src/hass_lint/deprecations.py), never typed by hand.
@@ -880,6 +1078,10 @@ REGISTRY = (
     ("K203", "duplicate-key", "official", k203),
     ("K204", "script-turn-on-data", "official", k204),
     ("L101", "unknown-playback-control", "official", l101),
+    ("S101", "reload-cancels-for", "official", s101),
+    ("S102", "reload-refires-trigger", "official", s102),
+    ("S103", "reload-restarts-delay", "official", s103),
+    ("S104", "reload-resets-this", "official", s104),
     ("D101", "deprecated-trigger-behavior", "official", d101),
     ("D102", "deprecated-template-option", "official", d102),
     ("D103", "template-actions-need-trigger", "official", d103),

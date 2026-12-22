@@ -20,6 +20,9 @@ Kinds and where they are planted:
   action data, a template condition, a template entity's state, a script's variables, in a package and
   in a macro file that imports. Lines after `### <file>` add files.
 
+- reload: a whole YAML document with a `template:` and an `automation:` key (S101, S102), planted inline in
+  configuration.yaml, in one package, split into two included files and split across two packages.
+
 `quiet` names places where the rule must stay silent by design, even on `bad`: T101 skips a
 repeat's while/until, and R301 skips blueprints (their ids come from `!input`).
 
@@ -1406,4 +1409,91 @@ CASES += [
          imp("{% import 'recall.jinja' as m %}{% for x in [m] %}{{ x.by_this() }}{% endfor %}"),
          imp("{% import 'recall.jinja' as m %}{% for m in [1] %}{{ m }}{% endfor %}{{ m.pure('x.y') }}"),
          quiet=NO_THIS),
+]
+
+# --- S1xx state across a template reload ----------------------------------------------------------------------
+# S101 and S102 need a template entity and an automation that triggers on it, so they are planted as whole documents
+# (kind "reload"); S103 and S104 read one template entity (kind "template"). Entity names are generic.
+TPL_ID = 'template:\n  - binary_sensor:\n      - name: Recall flag\n        unique_id: recall_flag\n        state: "{{ true }}"\n'
+TPL_NO_ID = 'template:\n  - binary_sensor:\n      - name: Recall flag\n        state: "{{ true }}"\n'
+TPL_TRIG = ('template:\n  - triggers:\n      - trigger: time_pattern\n        minutes: /5\n    binary_sensor:\n'
+            '      - name: Recall flag\n        unique_id: recall_flag\n        state: "{{ true }}"\n')
+
+
+def reload_doc(trigger, template=TPL_ID):
+    return template + "automation:\n  - id: recall\n    triggers:\n" + ind(trigger, 6) + "    actions: []\n"
+
+
+def ind(text, n):
+    return "".join(" " * n + line if line.strip() else line for line in text.splitlines(True))
+
+
+CASES += [
+    # --- S101 reload-cancels-for ----------------------------------------------------------------
+    Case("S101", "reload", "to with a for",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:10:00"\n'),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n')),
+    Case("S101", "reload", "not_from, to and a for, the wait is lost",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  not_from: [unavailable, unknown]\n  to: "on"\n'
+                    '  for:\n    minutes: 5\n'),
+         reload_doc('- trigger: state\n  entity_id: input_boolean.recall_helper\n  not_from: [unavailable, unknown]\n  to: "on"\n'
+                    '  for:\n    minutes: 5\n')),
+    Case("S101", "reload", "a for on a trigger-based template entity, as a list entity_id",
+         reload_doc('- trigger: state\n  entity_id: [input_boolean.recall_helper, binary_sensor.recall_flag]\n  from: "on"\n'
+                    '  to: "off"\n  for: "00:10:00"\n', TPL_TRIG),
+         reload_doc('- trigger: state\n  entity_id: [input_boolean.recall_helper, binary_sensor.recall_flag]\n  from: "on"\n'
+                    '  to: unavailable\n  for: "00:00:05"\n', TPL_TRIG)),
+    Case("S101", "reload", "a for that is a template",
+         reload_doc("- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: \"on\"\n  for: \"{{ 10 }}:00\"\n"),
+         reload_doc("- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: \"on\"\n")),
+    # --- S102 reload-refires-trigger ------------------------------------------------------------
+    Case("S102", "reload", "to with no from",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n'),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  not_from: [unavailable, unknown]\n  to: "on"\n')),
+    Case("S102", "reload", "no filters at all",
+         reload_doc("- trigger: state\n  entity_id: binary_sensor.recall_flag\n"),
+         reload_doc("- trigger: state\n  entity_id: binary_sensor.recall_flag\n  not_from: [unavailable, unknown]\n"
+                    "  not_to: [unavailable, unknown]\n")),
+    Case("S102", "reload", "not_from on an entity with no unique_id",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  not_from: [unavailable, unknown]\n  to: "on"\n',
+                    TPL_NO_ID),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "off"\n  to: "on"\n', TPL_NO_ID)),
+    Case("S102", "reload", "not_to on an entity with no unique_id",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "on"\n  not_to: [unavailable, unknown]\n',
+                    TPL_NO_ID),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "on"\n  to: ["off", "heat"]\n', TPL_NO_ID)),
+    Case("S102", "reload", "a list of entities, on a trigger-based template entity",
+         reload_doc('- trigger: state\n  entity_id:\n    - input_boolean.recall_helper\n    - binary_sensor.recall_flag\n  to: "on"\n',
+                    TPL_TRIG),
+         reload_doc('- trigger: state\n  entity_id:\n    - input_boolean.recall_helper\n    - binary_sensor.recall_flag\n'
+                    '  not_from: [unavailable, unknown]\n  to: "on"\n', TPL_TRIG)),
+    Case("S102", "reload", "to unavailable with no for",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "on"\n  to: unavailable\n'),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "on"\n  to: unavailable\n  for: "00:00:05"\n')),
+    # --- S103 reload-restarts-delay -------------------------------------------------------------
+    Case("S103", "template", "delay_off on a state-based binary sensor",
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      delay_off: "00:05:00"\n      state: "{{ true }}"\n',
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ true }}"\n'),
+    Case("S103", "template", "delay_on as a mapping, no unique_id",
+         '- binary_sensor:\n    - name: Recall flag\n      delay_on:\n        seconds: 30\n      state: "{{ true }}"\n',
+         '- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  binary_sensor:\n    - name: Recall flag\n'
+         '      delay_on:\n        seconds: 30\n      state: "{{ true }}"\n'),
+    # --- S104 reload-resets-this ----------------------------------------------------------------
+    Case("S104", "template", "this.state in the state",
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.state == \'on\' }}"\n',
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.entity_id == \'x\' }}"\n'),
+    Case("S104", "template", "state_attr(this.entity_id, ...) in a block scalar",
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: >-\n'
+         "        {% set seen = state_attr(this.entity_id, 'seen') %}\n        {{ seen is none }}\n",
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: >-\n'
+         "        {% set seen = state_attr('sensor.recall_power', 'seen') %}\n        {{ seen is none }}\n"),
+    Case("S104", "template", "this.attributes in an attribute; the state in an icon is only drawn again",
+         '- binary_sensor:\n    - name: Recall flag\n      state: "{{ true }}"\n      attributes:\n'
+         "        since: \"{{ this.attributes.since or now() }}\"\n",
+         '- binary_sensor:\n    - name: Recall flag\n      state: "{{ true }}"\n'
+         "      icon: \"{{ 'mdi:a' if this.state == 'on' else 'mdi:b' }}\"\n"),
+    Case("S104", "template", "this.state in a trigger-based entity is kept",
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.state }}"\n',
+         '- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  binary_sensor:\n    - name: Recall flag\n'
+         '      unique_id: recall_flag\n      state: "{{ this.state }}"\n'),
 ]

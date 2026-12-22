@@ -67,6 +67,31 @@ class Item:
 
 
 @dataclass
+class TemplateEntity:
+    """An entity of a `template:` block, for the reload rules (S1xx)."""
+
+    node: object
+    file: str
+    line: int
+    col: int
+    domain: str
+    entity_id: str | None  # as hass-lint declares it; None when the name is a template
+    unique_id: bool  # the entity's own `unique_id` is set (a block-level one alone does not register it)
+    trigger_based: bool  # the block has `triggers:`
+
+
+@dataclass
+class StateTrigger:
+    """A `trigger: state` of an automation (not a template block's, not a wait_for_trigger)."""
+
+    node: object
+    file: str
+    line: int
+    col: int
+    entity_ids: list  # the literal ids, lower-cased
+
+
+@dataclass
 class Model:
     refs: list[Ref] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
@@ -78,6 +103,8 @@ class Model:
     usages: list = field(default_factory=list)  # (code, file, line, col, detail): T103 and T104, from every template
     integrations: list = field(default_factory=list)  # integrations.Integration (Q rules)
     imports: list = field(default_factory=list)  # macros.Import, from YAML templates and macro files (T105, T106)
+    template_entities: list = field(default_factory=list)  # TemplateEntity, from `template:` blocks (S1xx)
+    state_triggers: list = field(default_factory=list)  # StateTrigger, from automations (S101, S102)
     # {config folder ("" for every file): {HA's import name: (path, over 5 MiB?, macros.MacroFile or None
     # if not read)}}; None when no library is known
     library: dict | None = None
@@ -168,18 +195,28 @@ class _Walker:
 
     # --- triggers ---------------------------------------------------------
 
-    def triggers(self, value):
+    def triggers(self, value, automation=False):
         for trig in _as_list(value):
             if not isinstance(trig, dict):
                 continue
             kind = trig.get("trigger", trig.get("platform"))
             fb = self._pos(trig, (0, 0))
             self.item("trigger", trig)
+            if automation and kind == "state":
+                self.state_trigger(trig, fb)
             if "entity_id" in trig:  # state, numeric_state, zone, calendar ...
                 self.ids(trig["entity_id"], "trigger", fb)
             self._target(trig, "trigger", fb)  # purpose-specific triggers (select.selection_changed ...)
             if kind == "zone" and "zone" in trig:
                 self.ids(trig["zone"], "trigger", fb)
+
+    def state_trigger(self, trig, fb):
+        """The literal entity ids of an automation's state trigger (S101, S102)."""
+        ids = []
+        for item in _as_list(trig.get("entity_id")):
+            if _is_literal(item):
+                ids += [part.strip().lower() for part in str(item).split(",") if ENTITY_ID.match(part.strip())]
+        self.m.state_triggers.append(StateTrigger(trig, self.path, fb[0], fb[1], ids))
 
     # --- conditions -------------------------------------------------------
 
@@ -269,7 +306,7 @@ class _Walker:
             return
         self.item("automation", auto)
         for key in ("triggers", "trigger"):  # HA refuses both; walk both so nothing is missed
-            self.triggers(auto.get(key))
+            self.triggers(auto.get(key), automation=True)
         for key in ("conditions", "condition"):
             self.conditions(auto.get(key))
         for key in ("actions", "action"):
@@ -290,13 +327,19 @@ class _Walker:
             self.conditions(block.get(key))
         for key in ("actions", "action"):
             self.actions(block.get(key))
+        trigger_based = "triggers" in block or "trigger" in block
         for domain, items in block.items():
             if domain in ("trigger", "triggers", "condition", "conditions", "action", "actions", "variables", "unique_id"):
                 continue
             for item in _as_list(items):
                 if isinstance(item, dict):
                     self.item("entity", item, domain)
-                    self.declare_entity(domain, item)
+                    entity = self.declare_entity(domain, item)
+                    here = self.m.items[-1]
+                    unique = item.get("unique_id") is not None
+                    self.m.template_entities.append(
+                        TemplateEntity(item, here.file, here.line, here.col, str(domain), entity, unique, trigger_based)
+                    )
                     for value in item.values():  # turn_on, set_temperature ... are action lists
                         if isinstance(value, list) and any(isinstance(x, dict) for x in value):
                             self.actions(value)
@@ -304,22 +347,24 @@ class _Walker:
     # --- declarations -----------------------------------------------------
 
     def declare(self, entity_id):
+        """Declare an id; returns it (lower-cased) when it is a well-formed entity id, else None."""
         if isinstance(entity_id, str) and ENTITY_ID.match(entity_id):
             self.m.declared.add(entity_id.lower())
+            return entity_id.lower()
+        return None
 
     def declare_entity(self, domain, item):
         """A template entity or a legacy platform entity: id from default_entity_id, object_id or name."""
         explicit = item.get("default_entity_id")
         if _is_literal(explicit):
-            self.declare(str(explicit))
-            return
+            return self.declare(str(explicit))
         object_id = item.get("object_id")
         if _is_literal(object_id):
-            self.declare(f"{domain}.{object_id}")
-            return
+            return self.declare(f"{domain}.{object_id}")
         name = item.get("name")
         if _is_literal(name):
-            self.declare(f"{domain}.{slugify(str(name))}")
+            return self.declare(f"{domain}.{slugify(str(name))}")
+        return None
 
     def package(self, data):
         if not isinstance(data, dict):
@@ -411,4 +456,4 @@ def walk(files, blueprints=()) -> Model:
     return model
 
 
-__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "slugify", "walk"]
+__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "StateTrigger", "TemplateEntity", "slugify", "walk"]
