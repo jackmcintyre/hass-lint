@@ -449,6 +449,7 @@ HARMLESS = {
     "a comment that names this": 'state: "{# this.state is not read #}{{ true }}"',
     "text that is not a template": 'state: "{{ true }}"\nunique_id: flag\n# this.state\n',
     "the word this in a plain string": 'state: "{{ true }}"\nname: "Look at this. Now"',
+    "an action call that is one mapping": 'state: "{{ true }}"\nselect_option:\n  action: input_select.select_option\n  data:\n    option: "{{ this.state }}"',
     "an action that runs on a call": 'state: "{{ true }}"\nturn_on:\n  - action: light.turn_on\n    data:\n      brightness: "{{ this.attributes.level }}"',
     "no this": 'state: "{{ true }}"',
 }
@@ -711,21 +712,25 @@ def test_severity_must_be_a_table(run):
 
 # --- S104: a read of the entity's own id ------------------------------------------------------------------------
 
+OTHER = "states('binary_sensor.other')"  # a read of another entity beside the own-id read: not a mirror of it
 OWN_ID_READS = {
-    "states('own id')": 'state: "{{ states(\'binary_sensor.flag\') == \'on\' }}"',
-    "states(\"own id\")": 'state: "{{ states(\\"binary_sensor.flag\\") == \'on\' }}"',
-    "is_state(own id)": 'state: "{{ is_state(\'binary_sensor.flag\', \'on\') }}"',
-    "has_value(own id)": 'state: "{{ has_value(\'binary_sensor.flag\') }}"',
-    "state_attr(own id)": 'state: "{{ state_attr(\'binary_sensor.flag\', \'x\') is none }}"',
-    "states.domain.object": 'state: "{{ states.binary_sensor.flag.state == \'on\' }}"',
-    "states.domain.object.attributes": 'state: "{{ states.binary_sensor.flag.attributes.x is defined }}"',
-    "an attribute reading the own id": 'state: "{{ true }}"\nattributes:\n  since: "{{ state_attr(\'binary_sensor.flag\', \'since\') }}"',
+    "states('own id')": f"state: \"{{{{ {OTHER} and states('binary_sensor.flag') == 'on' }}}}\"",
+    "states(\"own id\")": f"state: \"{{{{ {OTHER} and states(\\\"binary_sensor.flag\\\") == 'on' }}}}\"",
+    "is_state(own id)": f"state: \"{{{{ {OTHER} and is_state('binary_sensor.flag', 'on') }}}}\"",
+    "has_value(own id)": f"state: \"{{{{ {OTHER} and has_value('binary_sensor.flag') }}}}\"",
+    "state_attr(own id)": "state: \"{{ state_attr('binary_sensor.flag', 'x') is none }}\"",
+    "states.domain.object": f"state: \"{{{{ {OTHER} and states.binary_sensor.flag.state == 'on' }}}}\"",
+    "states.domain.object.attributes": "state: \"{{ states.binary_sensor.flag.attributes.x is defined }}\"",
+    "the own id beside a loop over states": "state: \"{{ states | selectattr('state', 'eq', 'on') | list | count if states('binary_sensor.flag') else 0 }}\"",
+    "an attribute reading the own id": "state: \"{{ true }}\"\nattributes:\n  since: \"{{ state_attr('binary_sensor.flag', 'since') }}\"",
 }
 NOT_OWN_ID = {
     "another entity": 'state: "{{ states(\'binary_sensor.other\') == \'on\' }}"',
     "an id that starts the same": 'state: "{{ states(\'binary_sensor.flag_two\') == \'on\' }}"',
     "states.domain.object of another": 'state: "{{ states.binary_sensor.flag_two.state == \'on\' }}"',
     "the own id in a plain string": 'state: "{{ true }}"\nname: "binary_sensor.flag"',
+    "the own id as the only entity it reads (another entity of that name, this one is `_2`)": 'state: "{{ states(\'binary_sensor.flag\') | title }}"',
+    "an action call on its own id": 'state: "{{ true }}"\nselect_option:\n  action: input_select.select_option\n  data:\n    option: "{{ states(\'binary_sensor.flag\') }}"',
     "the own id as a state in a derived icon": 'state: "{{ true }}"\nicon: "{{ \'mdi:a\' if states(\'binary_sensor.flag\') == \'on\' else \'mdi:b\' }}"',
 }
 

@@ -1503,7 +1503,7 @@ CASES += [
          '- binary_sensor:\n    - name: Recall flag\n      state: "{{ true }}"\n'
          "      icon: \"{{ 'mdi:a' if this.state == 'on' else 'mdi:b' }}\"\n"),
     Case("S104", "template", "the entity's own literal id",
-         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ is_state(\'binary_sensor.recall_flag\', \'on\') }}"\n',
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ is_state(\'binary_sensor.recall_power\', \'on\') and is_state(\'binary_sensor.recall_flag\', \'on\') }}"\n',
          '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ is_state(\'binary_sensor.recall_power\', \'on\') }}"\n'),
     Case("S104", "template", "this.state in a trigger-based entity is kept",
          '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.state }}"\n',

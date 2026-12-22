@@ -992,34 +992,57 @@ def _own_id_reads(entity_id: str):
     return attrs, state
 
 
+def _templates(value):
+    """The template strings in a value that render on the first render: a mapping that is an action call (`select_option:
+    {action: ...}`) and a list of mappings (an action sequence: turn_on, set_value ...) run on a call, so they are skipped."""
+    if isinstance(value, str):
+        if "{{" in value or "{%" in value:
+            yield _JINJA_COMMENT.sub("", value)
+    elif isinstance(value, dict):
+        if "action" not in value and "service" not in value:
+            for v in value.values():
+                yield from _templates(v)
+    elif isinstance(value, list) and not any(isinstance(v, dict) for v in value):
+        for v in value:
+            yield from _templates(v)
+
+
+_ANY_READ = re.compile(r"\bstates\b|\b(?:is_state|is_state_attr|state_attr|has_value|state_translated|expand)\s*\(")
+
+
 def _reads_this(value, own_state=True, own_id=None) -> bool:
     """Whether a template value reads the entity's own attributes, or (when `own_state`) its own state, through `this`
     or by its own literal entity id."""
-    if isinstance(value, str):
-        if "{{" not in value and "{%" not in value:
-            return False
-        text = _JINJA_COMMENT.sub("", value)
-        attrs, state = [_THIS_ATTRS], []
-        if own_id:
-            by_id = _own_id_reads(own_id)
-            attrs.append(by_id[0])
-            state.append(by_id[1])
-        return any(r.search(text) for r in attrs) or (own_state and any(r.search(text) for r in [_THIS_STATE, *state]))
-    if isinstance(value, dict):
-        return any(_reads_this(v, own_state, own_id) for v in value.values())
-    if isinstance(value, list):
-        # a list of mappings is an action sequence (turn_on, set_value ...): it runs on a call, not on the first render
-        return not any(isinstance(v, dict) for v in value) and any(_reads_this(v, own_state, own_id) for v in value)
-    return False
+    attrs, state = [_THIS_ATTRS], [_THIS_STATE]
+    if own_id:
+        by_id = _own_id_reads(own_id)
+        attrs.append(by_id[0])
+        state.append(by_id[1])
+    return any(
+        any(r.search(text) for r in attrs) or (own_state and any(r.search(text) for r in state))
+        for text in _templates(value)
+    )
+
+
+def _mirrors(ent) -> bool:
+    """Whether every entity the template reads is the one that has this entity's own id. An entity cannot take its state
+    from itself, so that id is another entity with the same name: HA gives this one a `_2` id, and the read is not a
+    self-read. Only the id the config would give it from its name can collide, and nothing here can tell."""
+    texts = [t for k, v in ent.node.items() if k not in ("delay_on", "delay_off") for t in _templates(v)]
+    reads = sum(len(_ANY_READ.findall(t)) for t in texts)
+    attrs, state = _own_id_reads(ent.entity_id)
+    # a read of its own attributes is the memory idiom (a `since` kept in an attribute), not a mirror
+    return reads > 0 and not any(attrs.search(t) for t in texts) and reads == sum(len(state.findall(t)) for t in texts)
 
 
 def s104(model: Model, _config) -> list[Finding]:
     out = []
     for ent in _state_based(model):
-        if not any(
-            _reads_this(v, k not in _DERIVED, ent.entity_id)
-            for k, v in ent.node.items()
-            if k not in ("delay_on", "delay_off")
+        reads = [(k, v) for k, v in ent.node.items() if k not in ("delay_on", "delay_off")]
+        if not any(_reads_this(v, k not in _DERIVED) for k, v in reads) and not (
+            ent.entity_id
+            and any(_reads_this(v, k not in _DERIVED, ent.entity_id) for k, v in reads)
+            and not _mirrors(ent)
         ):
             continue
         first = "`unavailable`" if ent.unique_id else "`unknown` (it has no `unique_id`)"
