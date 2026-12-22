@@ -223,8 +223,8 @@ def test_s102_not_from_and_not_to_do_not_cover_an_entity_without_a_unique_id(run
     assert hits(run, text, "S102") == [], "with a unique_id these are safe"
     got = hits(run, text, "S102", NO_ID)
     assert len(got) == 1 and "has no `unique_id`" in got[0]
-    advice = got[0].split("Give ", 1)[1].split(". To keep", 1)[0]
-    assert "a `unique_id`" in advice and "positive" in advice
+    advice = got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
+    assert "a `unique_id`, or a positive" in advice  # these trigger carry a not_ list, which a unique_id fixes
     assert "not_from:" not in advice and "not_to:" not in advice  # never offers a fix that does not work there
     assert "helpers/event.py:1758-1769" in got[0]
 
@@ -247,8 +247,10 @@ def test_s102_a_positive_from_is_safe_without_a_unique_id(run):
 
 def test_s102_plain_findings_on_an_entity_without_a_unique_id_do_not_offer_not_from(run):
     got = hits(run, '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n', "S102", NO_ID)
-    advice = got[0].split("Give ", 1)[1].split(". To keep", 1)[0]
-    assert "not_from:" not in advice and "positive `from:`" in advice
+    advice = got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
+    # no from / not_from: a unique_id alone still refires it (HA core, checked with a reload), so the one fix is a positive from
+    assert advice == "a positive `from:` list of the states you want (a `unique_id` alone does not stop it)"
+    assert "not_from" not in got[0] and "not_to" not in got[0] and "`unavailable`" not in got[0]
 
 
 def test_s102_an_entity_with_a_unique_id_somewhere_counts_as_registered(run):
@@ -315,9 +317,10 @@ def test_s101_without_a_unique_id_the_return_is_not_ruled_out_by_not_from(run):
     assert "starts the wait again from zero" in got[0] and "removed, for `binary_sensor.test_flag`" in got[0]
 
 
-def test_s101_fixed_by_a_trigger_based_entity_and_cites_ha(run):
+def test_s101_offers_the_attribute_pattern_not_a_move_and_cites_ha(run):
     got = hits(run, '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n  for: "00:10:00"\n', "S101")
-    assert "trigger-based template entity" in got[0] and "ignore[S101]" in got[0]
+    assert "attribute of a trigger-based template entity" in got[0] and "`time_pattern`" in got[0] and "`now()`" in got[0]
+    assert "Move the wait" not in got[0] and "does not help, it restarts too" in got[0] and "ignore[S101]" in got[0]
     assert "state.py:255-279" in got[0] and "helpers/event.py:1278-1286" in got[0] and "2026.12" in got[0]
 
 
@@ -372,8 +375,8 @@ template:
 def test_s103_state_based_delay(run):
     code, lines, _ = run({"packages/a.yaml": DELAYED})
     got = only(lines, "S103")
-    assert code == 1 and [at(g) for g in got] == ["packages/a.yaml:3:9"]
-    assert "`delay_off` on a state-based template entity: a pending delay restarts on a template reload" in got[0]
+    assert code == 0 and [at(g) for g in got] == ["packages/a.yaml:3:9"]  # a warning: it does not fail the run
+    assert " warning: " in got[0] and "`delay_off` on a state-based template entity: a pending delay restarts on a template reload" in got[0]
     assert "starts from" not in got[0] and "already run out is restored" in got[0] and "binary_sensor.py:237-241" in got[0] and "template_entity.py:655" in got[0]
 
 
@@ -455,7 +458,7 @@ HARMLESS = {
 def test_s104_flags(run, case):
     code, lines, _ = run({"packages/a.yaml": entity(READS_THIS[case])})
     got = only(lines, "S104")
-    assert len(got) == 1 and "reads its own state or attributes through `this`" in got[0]
+    assert len(got) == 1 and "reads its own state or attributes (through `this`" in got[0]
     assert code == 0 and " warning: " in got[0]  # a warning: printed, and the run does not fail
 
 
@@ -488,6 +491,270 @@ def test_s104_delay_and_this_are_two_findings(run):
     body = entity('delay_on: 30\nstate: "{{ this.state }}"')
     codes = sorted(x.split()[1] for x in run({"packages/a.yaml": body})[1] if " S10" in x)
     assert codes == ["S103", "S104"]
+
+
+# --- review r1: shapes checked against real HA core with a reload ---------------------------------------------------
+# Every case below has a row in the real-HA table (evidence r2): what HA does after `template.reload`, and what the rule says.
+
+FOR = "- trigger: state\n  entity_id: binary_sensor.test_flag\n"
+
+
+def trig(body):
+    return FOR + textwrap.indent(body, "  ")
+
+
+KEEPS_THE_WAIT = {
+    "a positive from, a for, no to": 'from: "on"\nfor: "00:00:04"',
+    "a positive from with a not_to": 'from: "on"\nnot_to: [unavailable, unknown]\nfor: "00:00:04"',
+    "a from list": 'from: ["on", "heat"]\nfor: "00:00:04"',
+    "a from list that names unavailable beside a real state": 'from: ["on", unavailable]\nfor: "00:00:04"',
+    "a from of unknown": 'from: unknown\nfor: "00:00:04"',
+}
+
+
+@pytest.mark.parametrize("case", KEEPS_THE_WAIT)
+def test_s101_a_positive_from_with_a_for_and_no_to_keeps_its_wait_with_a_unique_id(run, case):
+    assert hits(run, trig(KEEPS_THE_WAIT[case]), "S101") == []
+
+
+@pytest.mark.parametrize("case", KEEPS_THE_WAIT)
+def test_s101_the_same_shape_without_a_unique_id_loses_it(run, case):
+    # the reload removes the state, new_st is none, and _check_same_state gives up before it reads `from` (state.py:256)
+    got = hits(run, trig(KEEPS_THE_WAIT[case]), "S101", NO_ID)
+    assert len(got) == 1 and "removed, for `binary_sensor.test_flag`, which has no `unique_id`" in got[0]
+
+
+LOSES_THE_WAIT = {
+    "from and to": 'from: "on"\nto: "off"\nfor: "00:00:04"',
+    "only not_from": 'not_from: [unavailable, unknown]\nfor: "00:00:04"',
+    "a from that is only unavailable": 'from: unavailable\nfor: "00:00:04"',
+    "a to beside the from": 'from: "on"\nto: ["off", "heat"]\nfor: "00:00:04"',
+}
+
+
+@pytest.mark.parametrize("case", LOSES_THE_WAIT)
+def test_s101_a_from_only_exempts_the_shape_with_no_to(run, case):
+    assert len(hits(run, trig(LOSES_THE_WAIT[case]), "S101")) == 1
+
+
+def test_s101_a_trigger_based_target_follows_the_same_rule(run):
+    assert hits(run, trig('from: "on"\nfor: "00:00:04"'), "S101", TRIGGER_SENSOR) == []
+    assert len(hits(run, trig('to: "on"\nfor: "00:00:04"'), "S101", TRIGGER_SENSOR)) == 1
+
+
+ZERO = ['"00:00:00"', '"0:00:00"', "0", '"0"', "{seconds: 0}", "{hours: 0, minutes: 0}", '"00:00"', '"0.0"']
+
+
+@pytest.mark.parametrize("zero", ZERO)
+def test_s101_a_for_of_zero_is_no_wait(run, zero):
+    assert hits(run, trig(f'to: "on"\nfor: {zero}'), "S101") == []
+
+
+@pytest.mark.parametrize("real", ['"00:00:01"', "1", "{seconds: 1}", '"{{ 0 }}"', "{seconds: \"{{ 0 }}\"}", '"00:01:00"'])
+def test_s101_any_other_for_is_a_wait(run, real):
+    assert len(hits(run, trig(f'to: "on"\nfor: {real}'), "S101")) == 1
+
+
+def test_has_for_reads_literal_zero_only():
+    assert not rl.has_for({"for": "00:00:00"}) and not rl.has_for({"for": {"seconds": 0}}) and not rl.has_for({})
+    assert rl.has_for({"for": {"seconds": 5}}) and rl.has_for({"for": "{{ x }}"}) and rl.has_for({"for": "00:00:01"})
+
+
+def test_s101_and_s103_no_longer_say_to_move_the_wait(run):
+    both = run({"packages/a.yaml": DELAYED + "automation:\n  - id: x\n    triggers:\n      - trigger: state\n"
+                "        entity_id: binary_sensor.flag\n        to: \"on\"\n        for: \"00:10:00\"\n    actions: []\n"})[1]
+    for code in ("S101", "S103"):
+        text = only(both, code)[0]
+        assert "Move the wait" not in text and "move the wait" not in text
+        assert "attribute of a trigger-based template entity" in text and "`time_pattern`" in text and "`now()`" in text
+        assert "trigger_entity.py:63-86" in text and "does not help, it restarts too" in text
+
+
+# --- S102: the message gives one fix per case ----------------------------------------------------------------------
+
+
+def test_s102_registered_return_and_way_out_keep_their_fixes(run):
+    got = hits(run, trig('to: "on"'), "S102")
+    assert "`not_from: [unavailable, unknown]` or an explicit `from:`" in got[0] and "`unavailable` -> `on`" in got[0]
+
+
+def test_s102_no_unique_id_never_shows_an_unavailable_step(run):
+    for body in ('to: "on"', 'not_from: [unavailable, unknown]\nto: "on"', 'from: "on"\nnot_to: [unavailable, unknown]'):
+        got = hits(run, trig(body), "S102", NO_ID)
+        shown = got[0].split("(", 1)[1].split(")", 1)[0]
+        assert "no state" in shown and "unavailable" not in shown and "unknown" not in shown
+
+
+def test_s102_not_from_without_a_unique_id_offers_a_unique_id_or_a_positive_from(run):
+    got = hits(run, trig('not_from: [unavailable, unknown]\nto: "on"'), "S102", NO_ID)
+    assert "Add a `unique_id`, or a positive `from:` list. To keep" in got[0]
+
+
+def test_s102_both_not_lists_without_a_unique_id_name_both_positive_lists(run):
+    got = hits(run, trig("not_from: [unavailable, unknown]\nnot_to: [unavailable, unknown]"), "S102", NO_ID)
+    assert "Add a `unique_id`, or a positive `from:` and `to:` list. To keep" in got[0]
+
+
+def test_s102_one_side_with_a_not_list_and_one_without_each_get_their_own_fix(run):
+    got = hits(run, trig("not_from: [unavailable, unknown]"), "S102", NO_ID)
+    advice = got[0].split("Add ", 1)[1].split(". To keep", 1)[0]
+    assert advice == ("a positive `to:` list of the states you want (a `unique_id` alone does not stop it) "
+                      "and a `unique_id`, or a positive `from:` list")
+
+
+def test_s102_a_registered_and_an_unregistered_target_are_each_described(run):
+    template = SENSOR + "  - binary_sensor:\n      - name: Door open\n        state: \"{{ true }}\"\n"
+    text = "- trigger: state\n  entity_id: [binary_sensor.test_flag, binary_sensor.door_open]\n  to: \"on\"\n"
+    got = hits(run, text, "S102", template)
+    assert len(got) == 1
+    assert "takes `binary_sensor.test_flag` to unavailable and back" in got[0]
+    assert "`binary_sensor.door_open` has no `unique_id`" in got[0]
+
+
+GUARD = '- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n'
+
+
+def guarded(cond):
+    return package(GUARD, SENSOR) .replace("    actions: []", f"    conditions:\n      - {cond}\n    actions: []")
+
+
+@pytest.mark.parametrize(
+    "cond",
+    [
+        '"{{ trigger.from_state.state not in [\'unavailable\', \'unknown\'] }}"',
+        '"{{ trigger.from_state.state != \'unavailable\' and trigger.from_state.state != \'unknown\' }}"',
+        '"{{ trigger.from_state.state in [\'off\', \'on\'] and trigger.from_state.state != \'unavailable\' }}"',
+        "{condition: template, value_template: \"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"}",
+    ],
+)
+def test_s102_a_condition_on_the_old_state_drops_the_blip(run, cond):
+    _, lines, _ = run({"packages/a.yaml": guarded(cond)})
+    assert only(lines, "S102") == []
+
+
+@pytest.mark.parametrize(
+    "cond",
+    [
+        "\"{{ is_state('input_boolean.home', 'on') }}\"",  # says nothing about the blip
+        "\"{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}\"",  # the way out, not the return
+        "\"{{ trigger.from_state.state not in ['unavailable'] or trigger.id == 'x' }}\"",  # an or: not a guard
+        "\"{{ trigger.id == 'a' or trigger.from_state.state != 'unavailable' }}\"",
+        "\"{{ trigger.from_state.state == 'off' }}\"",  # names neither unavailable nor unknown
+    ],
+)
+def test_s102_a_condition_that_does_not_drop_the_blip_still_flags(run, cond):
+    _, lines, _ = run({"packages/a.yaml": guarded(cond)})
+    assert len(only(lines, "S102")) == 1
+
+
+def test_s102_a_condition_on_the_old_state_does_not_help_an_entity_without_a_unique_id(run):
+    # with no state at all `trigger.from_state.state` is undefined, and `not in [...]` passes (checked in HA core)
+    _, lines, _ = run({"packages/a.yaml": package(GUARD, NO_ID).replace(
+        "    actions: []", "    conditions:\n      - \"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"\n    actions: []")})
+    assert len(only(lines, "S102")) == 1
+
+
+def test_s102_a_condition_on_the_new_state_drops_the_way_out(run):
+    body = package('- trigger: state\n  entity_id: binary_sensor.test_flag\n  not_from: [unavailable, unknown]\n').replace(
+        "    actions: []", "    conditions:\n      - \"{{ trigger.to_state.state not in ['unavailable', 'unknown'] }}\"\n    actions: []")
+    assert only(run({"packages/a.yaml": body})[1], "S102") == []
+
+
+def test_s102_a_condition_in_another_automation_does_not_count(run):
+    body = guarded("\"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"") + (
+        "  - id: other\n    triggers:\n      - trigger: state\n        entity_id: binary_sensor.test_flag\n        to: \"on\"\n    actions: []\n")
+    assert len(only(run({"packages/a.yaml": body})[1], "S102")) == 1
+
+
+# --- S103: a warning by default, an error on request --------------------------------------------------------------
+
+
+def test_s103_severity_can_be_raised_per_rule(run):
+    code, lines, _ = run({"packages/a.yaml": DELAYED}, toml='paths = ["packages"]\n[severity]\nS103 = "error"\n')
+    got = only(lines, "S103")
+    assert code == 1 and len(got) == 1 and " warning: " not in got[0]
+
+
+def test_severity_can_lower_a_rule_too(run):
+    body = package('- trigger: state\n  entity_id: binary_sensor.test_flag\n  to: "on"\n')
+    code, lines, _ = run({"packages/a.yaml": body}, toml='paths = ["packages"]\n[severity]\nS102 = "warning"\n')
+    assert code == 0 and " warning: " in only(lines, "S102")[0]
+
+
+def test_severity_leaves_the_other_rules_alone(run):
+    body = DELAYED + "automation:\n  - id: x\n    triggers:\n      - trigger: state\n        entity_id: binary_sensor.flag\n        to: \"on\"\n    actions: []\n"
+    code, lines, _ = run({"packages/a.yaml": body}, toml='paths = ["packages"]\n[severity]\nS103 = "error"\n')
+    assert " warning: " not in only(lines, "S103")[0] and " warning: " not in only(lines, "S102")[0] and code == 1
+
+
+@pytest.mark.parametrize(
+    "table, message",
+    [
+        ('S999 = "error"', "names no rule: S999"),
+        ('S10 = "error"', "names no rule: S10"),  # a code, not a prefix: no globs
+        ('S103 = "fatal"', 'is "error" or "warning"'),
+        ("S103 = true", 'is "error" or "warning"'),
+        ('"S1*" = "error"', "names no rule"),
+    ],
+)
+def test_severity_config_errors(run, table, message):
+    code, _, err = run({"packages/a.yaml": SENSOR}, toml=f'paths = ["packages"]\n[severity]\n{table}\n')
+    assert code == 2 and message in err
+
+
+def test_severity_must_be_a_table(run):
+    code, _, err = run({"packages/a.yaml": SENSOR}, toml='paths = ["packages"]\nseverity = "error"\n')
+    assert code == 2 and "`severity` is a table" in err
+
+
+# --- S104: a read of the entity's own id ------------------------------------------------------------------------
+
+OWN_ID_READS = {
+    "states('own id')": 'state: "{{ states(\'binary_sensor.flag\') == \'on\' }}"',
+    "states(\"own id\")": 'state: "{{ states(\\"binary_sensor.flag\\") == \'on\' }}"',
+    "is_state(own id)": 'state: "{{ is_state(\'binary_sensor.flag\', \'on\') }}"',
+    "has_value(own id)": 'state: "{{ has_value(\'binary_sensor.flag\') }}"',
+    "state_attr(own id)": 'state: "{{ state_attr(\'binary_sensor.flag\', \'x\') is none }}"',
+    "states.domain.object": 'state: "{{ states.binary_sensor.flag.state == \'on\' }}"',
+    "states.domain.object.attributes": 'state: "{{ states.binary_sensor.flag.attributes.x is defined }}"',
+    "an attribute reading the own id": 'state: "{{ true }}"\nattributes:\n  since: "{{ state_attr(\'binary_sensor.flag\', \'since\') }}"',
+}
+NOT_OWN_ID = {
+    "another entity": 'state: "{{ states(\'binary_sensor.other\') == \'on\' }}"',
+    "an id that starts the same": 'state: "{{ states(\'binary_sensor.flag_two\') == \'on\' }}"',
+    "states.domain.object of another": 'state: "{{ states.binary_sensor.flag_two.state == \'on\' }}"',
+    "the own id in a plain string": 'state: "{{ true }}"\nname: "binary_sensor.flag"',
+    "the own id as a state in a derived icon": 'state: "{{ true }}"\nicon: "{{ \'mdi:a\' if states(\'binary_sensor.flag\') == \'on\' else \'mdi:b\' }}"',
+}
+
+
+@pytest.mark.parametrize("case", OWN_ID_READS)
+def test_s104_flags_a_read_by_the_entitys_own_literal_id(run, case):
+    _, lines, _ = run({"packages/a.yaml": entity(OWN_ID_READS[case])})
+    got = only(lines, "S104")
+    assert len(got) == 1 and "by its own entity id" in got[0] and " warning: " in got[0]
+
+
+@pytest.mark.parametrize("case", NOT_OWN_ID)
+def test_s104_leaves_other_ids_alone(run, case):
+    assert only(run({"packages/a.yaml": entity(NOT_OWN_ID[case])})[1], "S104") == []
+
+
+def test_s104_own_id_read_of_a_trigger_based_entity_is_left_alone(run):
+    body = TRIGGER_SENSOR.replace('state: "{{ true }}"', "state: \"{{ states('binary_sensor.test_flag') }}\"")
+    assert only(run({"packages/a.yaml": body})[1], "S104") == []
+
+
+def test_the_readme_example_for_keeping_a_wait_is_clean(run):
+    import pathlib, re  # noqa: PLC0415
+
+    readme = (pathlib.Path(__file__).resolve().parent.parent / "README.md").read_text()
+    example = re.search(r"### Keeping a wait across a reload.*?```yaml\n(.*?)```", readme, re.S).group(1)
+    body = example + ("automation:\n  - id: motion_held_on\n    triggers:\n      - trigger: state\n"
+                      "        entity_id: binary_sensor.motion_held\n        not_from: [unavailable, unknown]\n"
+                      "        to: \"on\"\n    actions: []\n")
+    code, lines, _ = run({"packages/a.yaml": body})
+    assert [x for x in lines if " S1" in x] == [] and code == 0
 
 
 # --- select, ignore and the replay -----------------------------------------------------------------------------

@@ -1446,7 +1446,17 @@ CASES += [
     Case("S101", "reload", "a for that is a template",
          reload_doc("- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: \"on\"\n  for: \"{{ 10 }}:00\"\n"),
          reload_doc("- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: \"on\"\n")),
+    Case("S101", "reload", "a from with a for and no to: lost without a unique_id, kept with one",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "on"\n  for: "00:10:00"\n', TPL_NO_ID),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  from: "on"\n  for: "00:10:00"\n')),
+    Case("S101", "reload", "a for of zero is no wait",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:00:10"\n'),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:00:00"\n')),
     # --- S102 reload-refires-trigger ------------------------------------------------------------
+    Case("S102", "reload", "a condition that drops the blip is the opt-out",
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n'),
+         reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n').replace(
+             "    actions: []", "    conditions:\n      - \"{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}\"\n    actions: []")),
     Case("S102", "reload", "to with no from",
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n'),
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  not_from: [unavailable, unknown]\n  to: "on"\n')),
@@ -1492,6 +1502,9 @@ CASES += [
          "        since: \"{{ this.attributes.since or now() }}\"\n",
          '- binary_sensor:\n    - name: Recall flag\n      state: "{{ true }}"\n'
          "      icon: \"{{ 'mdi:a' if this.state == 'on' else 'mdi:b' }}\"\n"),
+    Case("S104", "template", "the entity's own literal id",
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ is_state(\'binary_sensor.recall_flag\', \'on\') }}"\n',
+         '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ is_state(\'binary_sensor.recall_power\', \'on\') }}"\n'),
     Case("S104", "template", "this.state in a trigger-based entity is kept",
          '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.state }}"\n',
          '- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  binary_sensor:\n    - name: Recall flag\n'

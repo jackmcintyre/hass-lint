@@ -89,6 +89,8 @@ class StateTrigger:
     line: int
     col: int
     entity_ids: list  # the literal ids, lower-cased
+    from_guard: bool = False  # a top-level condition tests `trigger.from_state.state` against unavailable / unknown
+    to_guard: bool = False  # the same for `trigger.to_state.state`
 
 
 @dataclass
@@ -141,6 +143,27 @@ def slugify(text: str) -> str:
     """Close to HA's slugify for plain names: lower case, runs of other characters to `_`."""
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+_BLIP_STATE = re.compile(r"\btrigger\s*\.\s*(from|to)_state\s*\.\s*state\b")
+_BLIP_VALUE = re.compile(r"\b(?:unavailable|unknown)\b")
+_BLIP_BRANCH = re.compile(r"\btrigger\s*\.\s*(?:id|idx)\b|\bor\b")
+
+
+def _blip_guards(conditions) -> tuple[bool, bool]:
+    """(from, to): whether a top-level condition of an automation tests the trigger's old or new state against
+    `unavailable` / `unknown`, which drops the blip a template reload makes (S102). Only a plain template
+    condition counts, and not one that branches on the trigger (`trigger.id`) or on `or`."""
+    seen = {"from": False, "to": False}
+    for cond in conditions:
+        text = cond if isinstance(cond, str) else None
+        if isinstance(cond, dict) and cond.get("condition") == "template":
+            text = cond.get("value_template")
+        if not isinstance(text, str) or _BLIP_BRANCH.search(text) or not _BLIP_VALUE.search(text):
+            continue
+        for side in _BLIP_STATE.findall(text):
+            seen[side] = True
+    return seen["from"], seen["to"]
 
 
 def _as_list(value):
@@ -305,10 +328,15 @@ class _Walker:
         if not isinstance(auto, dict):
             return
         self.item("automation", auto)
+        first = len(self.m.state_triggers)
         for key in ("triggers", "trigger"):  # HA refuses both; walk both so nothing is missed
             self.triggers(auto.get(key), automation=True)
         for key in ("conditions", "condition"):
             self.conditions(auto.get(key))
+        if len(self.m.state_triggers) > first:
+            from_guard, to_guard = _blip_guards([c for k in ("conditions", "condition") for c in _as_list(auto.get(k))])
+            for trig in self.m.state_triggers[first:]:
+                trig.from_guard, trig.to_guard = from_guard, to_guard
         for key in ("actions", "action"):
             self.actions(auto.get(key))
 
