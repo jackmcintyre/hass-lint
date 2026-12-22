@@ -12,8 +12,8 @@ Four new rules, all on by default, for what a template reload does to a template
 - Opt out with `# hass-lint: ignore[S101] <reason>` on the line above the trigger or the entity, like any rule.
 - S101 and S102 read automations only: `wait_for_trigger`, template-block triggers and scripts are not read (README, Known limits).
 - Internal: `walk` records each `template:` entity (`Model.template_entities`) and each automation state trigger (`Model.state_triggers`); `reload.py` replays the reload against a trigger. `declare_entity` returns the id it declares.
-CORPUS_PLACEHOLDER
-- Recall: planted whole documents (an entity and its automation) are a new kind in `tests/recall/`, placed inline, in a package, in two included files and in two packages. 1682 of 1755 plantings caught (was 1624 of 1697); the 73 documented gaps are unchanged. The four rules add 58 plantings, 58 caught, with 58 near-miss twins that stayed quiet.
+- On a public corpus of 11 configs, the four rules add 195 findings and no existing rule changes (+0, -0 on every other code, default and all-rules runs): S101 35, S102 85, S103 59 and S104 16. Each was read by hand and none is a false positive by the rule's own definition; reading them found five S104 false positives (a read inside an action call, and a state read of the id another entity of the same name holds), which are fixed above. S103 and S104 are warnings, so the default run fails on the 120 S101 and S102 findings only.
+- Recall: planted whole documents (an entity and its automation) are a new kind in `tests/recall/`, placed inline, in a package, in two included files and in two packages. 1697 of 1770 plantings caught (was 1624 of 1697); the 73 documented gaps are unchanged. The four rules add 73 plantings, 73 caught, with 73 near-miss twins that stayed quiet.
 
 ## 0.8.8 (unreleased)
 
