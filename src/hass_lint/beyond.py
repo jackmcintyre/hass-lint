@@ -471,9 +471,14 @@ def _keys(expr: str) -> set[str]:
         end, _tail_stop, tail = _attr_tail(expr, m)
         out.add(f"x:{ident}:{attr}:{tail}" if tail else f"a:{ident}:{attr}")
         spans.append((m.start(), end))
+    masked = _mask_strings(expr)
+    expanded = [(m.end(), m.end() - 1 + _close(masked[m.end() - 1 :])) for m in _EXPAND_CALL.finditer(masked)]
     for m in _ID_IN.finditer(expr):
         if not any(lo <= m.start() < hi for lo, hi in spans):
-            out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
+            ident = (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower()
+            # its own key, so `has_value('group.x')` does not guard `expand('group.x') | first` (#28)
+            members = ident.startswith(("group.", "zone.")) and any(lo <= m.start() < hi for lo, hi in expanded)
+            out.add(("e:expand:" if members else "e:") + ident)
     if _NAME.fullmatch(expr.strip()):
         out.add("n:" + expr.strip())
     named = _NAME_TAIL.fullmatch(expr.strip())
@@ -658,6 +663,7 @@ def _own_state(key: str) -> bool:
 
 
 _EXPAND_ONE = re.compile(r"expand\s*\(")
+_EXPAND_CALL = re.compile(r"(?<![\w.])expand\s*\(")
 _PICK_ONE = re.compile(r"\s*(?:\|\s*(?:first|last)\b|\[\s*-?\d+\s*\])\s*")
 _DOMAIN = re.compile(r"states\.(\w+)(?![\w.(\[])")  # `states.sensor`: every state of a domain, not `states.sensor.x`
 # What may follow `expand(...)` or `states.<domain>` in a `{% for %}` and leave a sequence of state objects. A
@@ -819,7 +825,9 @@ def _state_keys(subject: str, none: bool = False) -> set[str]:
     passes and `float` raises. A bare name `f` may hold an attribute, so it is `ns:f` (see `_name_guards`).
     A list with `none` in it (`none`: a missing attribute is none, so it is in the list) guards a `state_attr(...)`
     read as `is not none` does, and a variable holding one; not a key or a `states.x.y.attributes.z` path, which
-    are Undefined when missing."""
+    are Undefined when missing. On a whole state object they guard nothing: it is never equal to a string (#28)."""
+    if _STATE_OBJECT.fullmatch(subject.strip()):
+        return set()
     keys = _keys(subject)
     out = {k for k in keys if k.startswith("e:") or (k.startswith("nx:") and _own_state(k))}
     out |= _defer({k for k in keys if k.startswith("nx:") and _deferred_state(k)})
@@ -962,7 +970,9 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
     out = set(guards)
     for g in guards:
         if g.startswith("ns:") and not derived:
-            out.add("n:" + g[3:])
+            origin = _classify(g[3:], sets, at)[3]
+            if not (origin and _holds_state_object(origin[0], origin[1:])):  # `s not in [...]`: always true
+                out.add("n:" + g[3:])
         elif g.startswith("nn:") and attribute:
             # Only a variable set, directly or through other variables, from one bare `state_attr(...)`: a filter or
             # `~` after it (`| replace(',', '.')`, `| string`) turns a missing attribute into the string 'None', and

@@ -296,7 +296,7 @@ PLACEMENTS = {
 }
 FILE_KINDS = {"macro", "card", "integration", "import", "reload"}  # planted as files of their own, not inside a container
 STEP_PLACES = {"condition_step", "repeat_sequence", "script"}
-CONTAINERS = ["include", "inline", "package", "blueprint"]
+CONTAINERS = ["include", "inline", "package", "blueprint", "blueprint_file"]
 
 
 def places(case) -> list[tuple[str, str]]:
@@ -310,7 +310,7 @@ def places(case) -> list[tuple[str, str]]:
         return [(p, "file") for p in main_places]
     out = [(p, "include") for p in main_places]
     for container in CONTAINERS[1:]:
-        if container == "blueprint" and case.kind == "template":
+        if container.startswith("blueprint") and case.kind == "template":
             continue  # template blueprints are not checked (a note, not a finding)
         out.append((main_places[0], container))
     out += [(p, "include") for p in extra]
@@ -318,7 +318,8 @@ def places(case) -> list[tuple[str, str]]:
 
 
 def is_quiet(case, place: str, container: str) -> bool:
-    return place in case.quiet or container in case.quiet
+    # a lone blueprint file is linted as one in blueprints/ is, so it is quiet for the same cases
+    return place in case.quiet or container in case.quiet or (container == "blueprint_file" and "blueprint" in case.quiet)
 
 
 def files_for(case, item: str, place: str, container: str) -> dict[str, str]:
@@ -329,11 +330,12 @@ def files_for(case, item: str, place: str, container: str) -> dict[str, str]:
     if case.kind in FILE_KINDS:
         return {"configuration.yaml": "default_config:\n", **PLACEMENTS[case.kind][0](place, item)}
     kind, text = PLACEMENTS[case.kind][0](place, item)
-    if container == "blueprint":
+    if container.startswith("blueprint"):
         domain = "script" if kind == "script" else "automation"
-        return {"configuration.yaml": "default_config:\n",
-                f"blueprints/{domain}/recall/recall.yaml":
-                    f"blueprint:\n  name: Recall\n  domain: {domain}\n" + text}
+        blueprint = f"blueprint:\n  name: Recall\n  domain: {domain}\n" + text
+        if container == "blueprint_file":  # a repo that holds one blueprint and no configuration.yaml
+            return {"somewhere/recall.yaml": blueprint}
+        return {"configuration.yaml": "default_config:\n", f"blueprints/{domain}/recall/recall.yaml": blueprint}
     block = {
         "automation": "automation:\n" + ind("- id: recall\n" + ind(text, 2), 2),
         "script": "script:\n" + ind("recall:\n" + ind(text, 2), 2),

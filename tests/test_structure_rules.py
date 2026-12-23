@@ -648,14 +648,14 @@ def test_k203_names_the_key_as_ha_logs_it(tree, capsys, written, logged):
     assert (f"`{written}` (HA reads it as `{logged}`)" in got[0]) == (written != logged)
 
 
-def test_a_key_that_cannot_be_constructed_keeps_its_own_error(tree, capsys):
+def test_a_key_that_cannot_be_constructed_is_a_parse_error(tree, capsys):
     code, _, err = tree({"packages/a.yaml": "x: {2020-13-45: 1}\n"}, capsys=capsys)
-    assert code == 2 and "internal error (ValueError)" in err
+    assert code == 2 and "a.yaml:1: does not parse" in err
 
 
 def test_a_list_that_holds_itself_does_not_hang_k203(tree, capsys):
     code, _, err = tree({"packages/a.yaml": "a: &a [1, *a]\n"}, capsys=capsys)
-    assert code == 2 and "internal error" in err
+    assert code == 2 and "a.yaml:1: does not parse" in err
 
 
 def test_k203_a_merge_bomb_records_each_repeat_once(tmp_path):

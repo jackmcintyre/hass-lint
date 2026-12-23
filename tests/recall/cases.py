@@ -8,7 +8,7 @@ in every place real configs put that kind of item, so one case is many checks.
 Kinds and where they are planted:
 - condition: a conditions list item. Planted in automation conditions, an `and`, choose, if, a
   condition step, a repeat's sequence and a script, in an automation that is included, inline,
-  in a package, or in a blueprint. A bare template string is a condition but not a step, so a
+  in a package, in a blueprint or in a lone blueprint file. A bare template string is a condition but not a step, so a
   case marked `step=False` skips the places that need a step.
 - action: an action step, planted in automation actions, choose, if/then, a repeat's sequence,
   parallel and a script, and the same containers.
@@ -1261,6 +1261,27 @@ CASES += [
                "{% if is_number(states('sensor.recall_other')) %}{{ s.state | float }}{% endif %}"),
          macro("{% set s = states.sensor.recall_power if x else states.sensor.recall_other %}"
                "{% if is_number(s.state) %}{{ s.state | float }}{% endif %}")),
+]
+
+
+# --- T102: guards that covered more than they test (#28) (0.10.0) ------------------------------------
+CASES += [
+    Case("T102", "macro", "not in on a whole state object vs on its state",
+         macro("{% set s = states.sensor.recall_power %}{% if s not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}"),
+         macro("{% set s = states.sensor.recall_power %}{% if s.state not in ['unknown', 'unavailable'] %}"
+               "{{ s.state | float }}{% endif %}")),
+    Case("T102", "macro", "has_value of a group before reading a member vs has_value of the member",
+         macro("{% set m = expand('group.recall_all') | first %}{% if has_value('group.recall_all') %}{{ m.state | float }}{% endif %}"),
+         macro("{% set m = expand('group.recall_all') | first %}{% if has_value(m.entity_id) %}{{ m.state | float }}{% endif %}")),
+]
+GAPS += [
+    # An inline `if` over two reads is judged as one value: a guard on either entity is taken to cover both.
+    Case("T102", "macro", "inline if of two state strings behind a guard on one",
+         macro("{% set v = states('sensor.recall_power') if x else states('sensor.recall_other') %}"
+               "{% if has_value('sensor.recall_power') %}{{ v | float }}{% endif %}"), ""),
+    # A comparison in the condition makes the whole expression read as a boolean.
+    Case("T102", "macro", "inline if with a comparison in its condition",
+         macro("{% set v = states('sensor.recall_power') if x == 1 else 0 %}{{ v | float }}"), ""),
 ]
 
 

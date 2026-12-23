@@ -97,7 +97,8 @@ def render(template: str, entities: dict, **variables):
         float=ha_float,
         is_number=ha_is_number,
         states=States(entities),
-        expand=lambda *ids: [StateObject(*entities[i], i) for i in ids if i in entities],
+        expand=lambda *ids: [StateObject(*entities[m], m) for i in ids if i in entities  # a group gives its members
+                             for m in (entities[i][1]["entity_id"] if i.startswith("group.") else [i])],
         state_attr=lambda eid, name: entities[eid][1].get(name) if eid in entities else None,
         has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
     )
@@ -921,3 +922,53 @@ def test_a_regex_test_on_a_variable_set_from_a_transformed_read_is_not_a_guard(t
     assert _flagged(template), template
     with pytest.raises((TemplateError, ValueError)):
         render(template, UNAVAILABLE)
+
+
+# --- 0.10.0 (#28): two guards that covered more than they test ----------------------------------------------------
+# `sun.sun` has a number, `sun.moon` is unavailable, and it is the group's one member.
+ONE_DOWN = {ID: ("5", {}), "sun.moon": ("unavailable", {}), "group.g": ("7", {"entity_id": ["sun.moon"]})}
+OBJECT = "{% set s = states.sun.moon %}"
+MEMBER = "{% set m = expand('group.g') | first %}"
+
+
+@pytest.mark.parametrize("template", [
+    # a state object is never equal to a string, so these tests pass whatever its state is
+    OBJECT + "{% if s not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% if s != 'unavailable' %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% if s in ['unknown', 'unavailable'] %}0{% else %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% set t = s %}{% if t not in ['unknown', 'unavailable'] %}{{ t.state | float }}{% endif %}",
+    # the group has a value; its member does not
+    MEMBER + "{% if has_value('group.g') %}{{ m.state | float }}{% endif %}",
+    MEMBER + "{% if is_number(states('group.g')) %}{{ m.state | float }}{% endif %}",
+])
+def test_a_guard_that_covers_less_than_the_read_is_reported_and_raises(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, ONE_DOWN)
+
+
+@pytest.mark.parametrize("template", [
+    OBJECT + "{% if s.state not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% set v = s.state %}{% if v not in ['unknown', 'unavailable'] %}{{ v | float }}{% endif %}",
+    MEMBER + "{% if has_value(m.entity_id) %}{{ m.state | float }}{% endif %}",
+    MEMBER + "{% if is_number(m.state) %}{{ m.state | float }}{% endif %}",
+    "{% set m = expand('sun.sun') | first %}{% if has_value('sun.sun') %}{{ m.state | float }}{% endif %}",
+])
+def test_a_guard_that_does_cover_the_read_stays_quiet(template):
+    assert not _flagged(template), template
+    render(template, ONE_DOWN)
+
+
+# An inline `if` is judged as in 0.9.0. These never raise, and judging its branches on their own reported them.
+@pytest.mark.parametrize("template", [
+    "{% if has_value('sun.sun') or has_value('sun.moon') %}{{ (states('sun.sun') if states('sun.sun') not in "
+    "['unknown', 'unavailable'] else states('sun.moon')) | float }}{% endif %}",
+    "{% set v = states('sun.sun') if c else states('sun.moon') %}{% if c and has_value('sun.sun') %}"
+    "{{ v | float }}{% endif %}",
+    "{% set v = states('sun.moon') if states('sun.moon') in ['unknown', 'unavailable'] else states('sun.sun') %}"
+    "{% if has_value('sun.sun') %}{{ 0 if v == 'unavailable' else v | float }}{% endif %}",
+    "{{ (float(states('sun.moon'), 5) if mode == 'x' else 0) | round(1) }}",
+])
+def test_a_safe_inline_if_stays_quiet(template):
+    assert not _flagged(template), template
+    render(template, ONE_DOWN, c=True, mode="x")
