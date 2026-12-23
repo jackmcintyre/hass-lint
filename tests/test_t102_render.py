@@ -972,6 +972,57 @@ def test_a_guard_that_does_cover_the_read_stays_quiet(template):
     render(template, ONE_DOWN, c=False)
 
 
+# --- 0.10.0: an inline `if` is read by its branches when its condition makes the whole look like a boolean --------
+@pytest.mark.parametrize("condition", ["mode == 'x'", "not mode", "mode in ['y']", "mode is defined", "mode and x",
+                                       "mode or x"])
+def test_a_comparison_in_the_condition_does_not_hide_an_unguarded_read(condition):
+    template = f"{{% set v = states('sun.moon') if {condition} else states('sun.moon') %}}{{{{ v | float }}}}"
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, ONE_DOWN, mode="x")
+
+
+@pytest.mark.parametrize("template", [
+    "{{ (states('sun.moon') if mode == 'x' else states('sun.sun')) | float }}",
+    "{{ float(states('sun.moon') if mode != 'x' else states('sun.moon')) }}",
+    "{% set v = states('sun.moon') if mode == 'x' %}{{ v | float }}",
+    "{% set v = states('sun.moon') if mode == 'x' else states('sun.sun') | float(0) %}{{ v | float }}",
+    "{% set v = 0 if mode == 'y' else states('sun.moon') if mode == 'x' else 1 %}{{ v | float }}",
+    "{% set v = states('sun.moon') if mode == 'x' else 0 %}{% if has_value('sun.sun') %}{{ v | float }}{% endif %}",
+    # the condition reads the other entity, not the one the branch reads
+    "{% set v = states('sun.moon') if states('sun.sun') | float(0) > 0 else 0 %}{{ v | float }}",
+])
+def test_a_branch_read_behind_a_comparison_is_reported_and_raises(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, ONE_DOWN, mode="x")
+
+
+@pytest.mark.parametrize("template", [
+    "{% set v = 1 if mode == 'x' else 2 %}{{ v | float }}",
+    "{% set v = 1 if states('sun.moon') == 'on' else 2 %}{{ v | float }}",
+    "{% set v = states('sun.moon') if mode == 'x' else 0 %}{% if has_value('sun.moon') %}{{ v | float }}{% endif %}",
+    "{% set v = states('sun.moon') if mode == 'x' else 0 %}{% if is_number(v) %}{{ v | float }}{% endif %}",
+    "{% set v = states('sun.moon') | float(0) if mode == 'x' else states('sun.sun') == 'on' %}{{ v | float }}",
+    # the condition reads what the branch reads: it may be what protects it
+    "{% set v = states('sun.moon') if states('sun.moon') not in ['unknown', 'unavailable'] else 0 %}{{ v | float }}",
+    "{% set v = states('sun.moon') if states('sun.moon') != 'unavailable' else 0 %}{{ v | float }}",
+    "{% set v = states('sun.moon') if states('sun.moon') | float(-1) > 0 else 0 %}{{ v | float }}",
+    "{% set v = states('sun.moon') if states('sun.moon') in ['1', '2'] else 0 %}{{ v | float }}",
+    "{% set n = states('sun.moon') | float(0) %}{% set v = states('sun.moon') if n > 0 else 0 %}{{ v | float }}",
+    "{% set v = states(x) if x == 'sun.moon' and has_value(x) else 0 %}{{ v | float }}",
+    "{% set e = 'sun.moon' %}{% set v = states(e) if states('sun.moon') | float(0) > 0 else 0 %}{{ v | float }}",
+    # the condition rests on it through variables
+    "{% set ok = has_value('sun.moon') %}{% set v = states('sun.moon') if ok and x else 0 %}{{ v | float }}",
+    "{% set bad = states('sun.moon') in ['unknown', 'unavailable'] %}{% set v = states('sun.moon') if not bad else 0 %}{{ v | float }}",
+    "{% set s = states('sun.moon') %}{% set n = s | float(-1) %}{% set v = states('sun.moon') if n > 0 else 0 %}{{ v | float }}",
+    "{% set s = states('sun.moon') %}{% set ok = s != 'unavailable' %}{% set v = s if ok == true else 0 %}{{ v | float }}",
+])
+def test_a_safe_or_guarded_inline_if_behind_a_comparison_stays_quiet(template):
+    assert not _flagged(template), template
+    render(template, ONE_DOWN, mode="x")
+
+
 @pytest.mark.parametrize("availability, flagged", [
     ("has_value('sun.sun')", True),
     ("has_value('sun.sun') and has_value('sun.moon')", False),

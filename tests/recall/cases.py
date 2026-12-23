@@ -1271,6 +1271,10 @@ CASES += [
                "{% if has_value('sensor.recall_power') %}{{ v | float }}{% endif %}"),
          macro("{% set v = states('sensor.recall_power') if x else states('sensor.recall_other') %}"
                "{% if has_value('sensor.recall_power') and has_value('sensor.recall_other') %}{{ v | float }}{% endif %}")),
+    Case("T102", "macro", "an inline if with a comparison in its condition vs a condition that reads what it protects",
+         macro("{% set v = states('sensor.recall_power') if x == 1 else 0 %}{{ v | float }}"),
+         macro("{% set v = states('sensor.recall_power') if states('sensor.recall_power') not in ['unknown', 'unavailable'] else 0 %}"
+               "{{ v | float }}")),
     Case("T102", "macro", "not in on a whole state object vs on its state",
          macro("{% set s = states.sensor.recall_power %}{% if s not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}"),
          macro("{% set s = states.sensor.recall_power %}{% if s.state not in ['unknown', 'unavailable'] %}"

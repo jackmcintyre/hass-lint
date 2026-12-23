@@ -286,13 +286,24 @@ def _close(e: str) -> int:
     return -1
 
 
+def _reads_as_number(e: str) -> bool:
+    """A number or a boolean, by how `e` looks from outside."""
+    return bool(_NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e) or _top_level(e, _COMPARE))
+
+
 def _classify(e: str, sets: list, at: int, depth: int = 0) -> tuple[str, str, tuple, tuple]:
     """(STATE / NUMERIC / UNKNOWN, the state read, the set names passed through, the original text
     of those sets' values)."""
     e = _unwrap(e.strip())
     if depth > 10 or not e:
         return UNKNOWN, "", (), ()
-    if _NUMBER.fullmatch(e) or _NUMERIC_END.search(e) or _top_level_arithmetic(e) or _top_level(e, _COMPARE):
+    if _reads_as_number(e):
+        # `states('sensor.a') if mode == 'x' else states('sensor.b')`: the `==` is the condition's, not the value's
+        for value, _held, _ruled_out, tests in _value_branches(e):
+            if tests and _STATE_READ.search(_mask_strings(value)) and not _STATE_OBJECT.fullmatch(value):
+                found = _classify(value, sets, at, depth + 1)
+                if found[0] == STATE:
+                    return found
         return NUMERIC, "", (), ()
     if re.fullmatch(r"(float|int|as_timestamp|strptime)\s*\((.*)\)", e, re.DOTALL) and _args(e, e.index("(")) is not None:
         return NUMERIC, "", (), ()  # a number, or the call raised: without a default it is reported itself
@@ -959,19 +970,42 @@ def _bare_state_attr(raw: str) -> bool:
     return bool(m) and raw.startswith("state_attr") and raw[_attr_tail(raw, m)[0]:].strip() == ""
 
 
-def _value_branches(raw: str, held: frozenset = frozenset(), ruled_out: tuple = ()) -> list[tuple[str, frozenset, tuple]]:
-    """Each value an inline `A if c else B` may hold, with what its own tests guard (c for A, c being false for B)
-    and what each condition that must be false for it would have guarded if true. Any other value is one branch."""
+def _value_branches(raw: str, held: frozenset = frozenset(), ruled_out: tuple = (), tests: tuple = ()) -> list[tuple]:
+    """Each value an inline `A if c else B` (`else` optional) may hold, as (value, what its own tests guard: c for A
+    and c being false for B, what each condition that must be false for it would have guarded if true, the text of
+    its conditions). Any other value is one branch with no conditions."""
     raw = _unwrap(raw.strip())
     flat = _flat(_mask_strings(raw))
     cond = re.search(r"\sif\s", flat)
     other = re.search(r"\selse\s", flat)
-    if not (cond and other and cond.start() < other.start()):
-        return [(raw, held, ruled_out)]
-    test = raw[cond.end() : other.start()]
+    if not cond or (other and other.start() < cond.start()):
+        return [(raw, held, ruled_out, tests)]
+    test = raw[cond.end() : other.start() if other else len(raw)]
     true = frozenset(_test_guards(test))
-    return (_value_branches(raw[: cond.start()], held | true, ruled_out)
-            + _value_branches(raw[other.end() :], held | _false_guards(test), (*ruled_out, true)))
+    out = _value_branches(raw[: cond.start()], held | true, ruled_out, (*tests, test))
+    if other:
+        out += _value_branches(raw[other.end() :], held | _false_guards(test), (*ruled_out, true), (*tests, test))
+    return out
+
+
+def _subjects(keys: set[str]) -> set[str]:
+    """The entity ids and variable names that guard keys are about."""
+    return {k.split(":", 1)[1].removeprefix("expand:").split(":", 1)[0] for k in keys}
+
+
+def _behind(test: str, sets, at: int) -> set[str]:
+    """Every entity id and variable name `test` rests on: its own, and those of each value its variables were set to,
+    however many sets back (`set x = states(...)`, `set ok = x != 'unavailable'`, `if ok`)."""
+    seen: set[str] = set()
+    todo = [(test, at)]
+    while todo:
+        text, where = todo.pop()
+        seen |= {(m.group(2) or f"{m.group(3)}.{m.group(4)}").lower() for m in _ID_IN.finditer(text)}
+        for name in set(_NAME.findall(_mask_strings(text))) - seen:
+            seen.add(name)
+            if hasattr(sets, "before"):
+                todo += [(raw, offset) for _name, _expr, offset, _path, raw in sets.before(name, where)]
+    return seen
 
 
 def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
@@ -1351,7 +1385,10 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             return
         tail = _chain_tail(operand_raw, raws)
         # `states('sensor.a') if c else states('sensor.b')` may be either read; state objects are handled below
-        choices = [] if raws and _is_state_object(raws[-1]) else _value_branches(raws[-1] if raws else operand_raw)
+        origin = raws[-1] if raws else operand_raw
+        choices = [] if raws and _is_state_object(raws[-1]) else _value_branches(origin)
+        # read as a state only by looking at the branches: the whole looks like a comparison
+        by_branch = any(c[3] for c in choices) and _reads_as_number(_unwrap(origin.strip()))
         available = bool(outer and avail_keys(raws[-1] + tail if tail else " ".join([operand_raw, *raws])) & outer)
         if available and len(choices) < 2:
             return  # the entity's availability template tested this very state or attribute
@@ -1382,9 +1419,20 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
                 return True
             return bool(outer and avail_keys(c_raws[-1] if c_raws else choice) & outer)
 
+        def condition_reads_it(choice, tests):
+            # A condition that reads what the branch reads may be what protects it (`float(0) > 0`, `in ['1']`)
+            _kind, _read, c_via, c_raws = _classify(choice, sets.get(sc, Sets()), at)
+            read = _subjects(_value_keys(choice, c_via, c_raws))
+            if not read:
+                return True  # `states('sensor.' ~ n)`: cannot tell what it reads
+            read |= {_id_held(name, sets.get(sc, Sets()), at) for name in read} - {""}  # `states(x)` with x an id
+            return any(read & _behind(test, sets.get(sc, Sets()), at) for test in tests)
+
         def covered():
+            if by_branch:
+                return bool(own & guards) or all(condition_reads_it(c[0], c[3]) or choice_covered(*c[:3]) for c in choices)
             if len(choices) > 1:  # a guard on one entity does not cover a value that may be the other's (#28)
-                return bool(own & guards) or (bool(available or keys & guards) and all(choice_covered(*c) for c in choices))
+                return bool(own & guards) or (bool(available or keys & guards) and all(choice_covered(*c[:3]) for c in choices))
             return bool(keys & guards) or (bool(branch_keys) and all(bk & guards for bk in branch_keys))
 
         if not covered():
