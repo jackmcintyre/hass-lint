@@ -504,17 +504,17 @@ class _Walker:
     def declare_for_options(self, integration, domain, item):
         """One `select:` or `sensor:` entry under `mqtt:` or `knx:`, for R302: the ids HA 2026.12.0 can give it from
         the YAML. `default_entity_id` sets the object id (MQTT ignores its domain, components/mqtt/entity.py
-        `_init_entity_registry`); else the name, after the device's name for MQTT (`_attr_has_entity_name`). An
-        MQTT entry with no `name` is "MQTT Select" / "MQTT Sensor"; with an empty one and no device it is named
-        `mqtt_<unique_id>`."""
+        `_init_entity_registry`); else the name, after the device's name for MQTT (`_attr_has_entity_name`), which
+        attaches the device only to an entry with a `unique_id`. An MQTT entry with no `name` is "MQTT Select" /
+        "MQTT Sensor"; with an empty one and no device it is named `mqtt_<unique_id>`."""
         default = item.get("default_entity_id")
         if isinstance(default, str) and "." in default:
             self.m.declared_options.add(f"{domain}.{slugify(default.partition('.')[2])}")
             return
-        device = item.get("device")
-        device = device.get("name") if isinstance(device, dict) else None
         name = item.get("name", f"MQTT {domain.title()}" if integration == "mqtt" else None)
         unique_id = item.get("unique_id")
+        device = item.get("device") if integration != "mqtt" or unique_id is not None else None
+        device = device.get("name") if isinstance(device, dict) else None
         full = " ".join(str(part) for part in (device, name) if isinstance(part, str) and part)
         if not full and integration == "mqtt" and isinstance(unique_id, str):
             full = f"mqtt_{unique_id}"

@@ -255,10 +255,14 @@ def test_a_state_from_a_literal_block_with_a_newline_stays_on_one_line(repo, cap
     ("mqtt:\n  - sensor:\n      - name: Wash mode\n        state_topic: x\n", "sensor.wash_mode"),
     ("mqtt extra:\n  - select:\n      name: Other\n      default_entity_id: sensor.wash_mode\n      command_topic: x\n",
      "select.wash_mode"),
-    ("mqtt:\n  - select:\n      name: Mode\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
+    ("mqtt:\n  - select:\n      name: Mode\n      unique_id: u1\n      device: {identifiers: [w], name: Washer}\n"
+     "      command_topic: x\n",
      "select.washer_mode"),
-    ("mqtt:\n  - select:\n      name: null\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
+    ("mqtt:\n  - select:\n      name: null\n      unique_id: u1\n      device: {identifiers: [w], name: Washer}\n"
+     "      command_topic: x\n",
      "select.washer"),
+    ("mqtt:\n  - select:\n      name: Wash mode\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
+     "select.wash_mode"),
     ("mqtt:\n  - select:\n      command_topic: x\n", "select.mqtt_select"),
     ("mqtt:\n  - select:\n      name: null\n      unique_id: abc 1\n      command_topic: x\n", "select.mqtt_abc_1"),
     ("knx:\n  select:\n    - name: Wash mode\n      address: 1/1/1\n", "select.wash_mode"),
@@ -273,8 +277,8 @@ def test_quiet_for_a_select_or_sensor_the_config_declares(repo, capsys, declared
 @pytest.mark.parametrize("declared, entity", [
     ("utility_meter:\n  tariff_meter:\n    source: sensor.e\n", "select.tariff_meter"),
     ("mqtt:\n  - sensor:\n      name: Wash mode\n      state_topic: x\n", "select.wash_mode"),
-    ("mqtt:\n  - select:\n      name: Wash mode\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
-     "select.wash_mode"),
+    ("mqtt:\n  - select:\n      name: Wash mode\n      unique_id: u1\n      device: {identifiers: [w], name: Washer}\n"
+     "      command_topic: x\n", "select.wash_mode"),
 ])
 def test_a_declaration_of_another_entity_changes_nothing(repo, capsys, declared, entity):
     root = repo(declared + condition(entity, "shoulder"))
@@ -310,6 +314,23 @@ def test_a_file_with_no_options_is_said_and_does_not_fail_the_run(repo, capsys, 
     (root / "options.txt").write_text(content)
     code, lines, err = run(capsys)
     assert (code, lines) == (0, []) and "options.txt holds no options, so R302 impossible-state checked nothing" in err
+
+
+@pytest.mark.parametrize("setting", ['ignore = ["R302"]', 'select = ["T"]'])
+def test_an_empty_options_file_is_not_mentioned_when_r302_is_off(repo, capsys, setting):
+    root = repo(condition("sensor.dryer", "Running"))
+    (root / "options.txt").write_text("")
+    (root / "hass-lint.toml").write_text(f'paths = ["a.yaml"]\noptions = "options.txt"\n{setting}\n')
+    code, lines, err = run(capsys)
+    assert (code, lines) == (0, []) and "R302" not in err
+
+
+def test_an_entity_id_split_over_a_line_is_reported_at_the_start_of_the_string(repo, capsys):
+    # The id is not in the written text to find, so the literal has no position of its own.
+    repo('automation:\n  - id: a\n    triggers: []\n    conditions:\n'
+         '      - "{{ is_state(\'sensor.\\\n        dryer\', \'Spin\') }}"\n    actions: []\n')
+    _, lines, _ = run(capsys)
+    assert reported(lines) == ["`Spin`"] and lines[0].startswith("a.yaml:5:9 ")
 
 
 def test_one_templated_entity_beside_a_literal_one_quiets_the_test(repo, capsys):
