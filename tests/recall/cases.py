@@ -1264,6 +1264,23 @@ CASES += [
 ]
 
 
+# --- T102: guards that covered more than they test (#28) (0.10.0) ------------------------------------
+CASES += [
+    Case("T102", "macro", "an inline if of two state strings behind has_value of one entity vs of both",
+         macro("{% set v = states('sensor.recall_power') if x else states('sensor.recall_other') %}"
+               "{% if has_value('sensor.recall_power') %}{{ v | float }}{% endif %}"),
+         macro("{% set v = states('sensor.recall_power') if x else states('sensor.recall_other') %}"
+               "{% if has_value('sensor.recall_power') and has_value('sensor.recall_other') %}{{ v | float }}{% endif %}")),
+    Case("T102", "macro", "not in on a whole state object vs on its state",
+         macro("{% set s = states.sensor.recall_power %}{% if s not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}"),
+         macro("{% set s = states.sensor.recall_power %}{% if s.state not in ['unknown', 'unavailable'] %}"
+               "{{ s.state | float }}{% endif %}")),
+    Case("T102", "macro", "has_value of a group before reading a member vs has_value of the member",
+         macro("{% set m = expand('group.recall_all') | first %}{% if has_value('group.recall_all') %}{{ m.state | float }}{% endif %}"),
+         macro("{% set m = expand('group.recall_all') | first %}{% if has_value(m.entity_id) %}{{ m.state | float }}{% endif %}")),
+]
+
+
 # --- T102: a regex test on a state (0.8.7) -----------------------------------------------------------
 CASES += [
     Case("T102", "macro", "a regex_match whose pattern matches 'unavailable' vs one that does not",

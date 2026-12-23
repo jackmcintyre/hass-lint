@@ -471,9 +471,14 @@ def _keys(expr: str) -> set[str]:
         end, _tail_stop, tail = _attr_tail(expr, m)
         out.add(f"x:{ident}:{attr}:{tail}" if tail else f"a:{ident}:{attr}")
         spans.append((m.start(), end))
+    masked = _mask_strings(expr)
+    expanded = [(m.end(), m.end() - 1 + _close(masked[m.end() - 1 :])) for m in _EXPAND_CALL.finditer(masked)]
     for m in _ID_IN.finditer(expr):
         if not any(lo <= m.start() < hi for lo, hi in spans):
-            out.add("e:" + (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower())
+            ident = (m.group(2) or f"{m.group(3)}.{m.group(4)}").lower()
+            # its own key, so `has_value('group.x')` does not guard `expand('group.x') | first` (#28)
+            members = ident.startswith(("group.", "zone.")) and any(lo <= m.start() < hi for lo, hi in expanded)
+            out.add(("e:expand:" if members else "e:") + ident)
     if _NAME.fullmatch(expr.strip()):
         out.add("n:" + expr.strip())
     named = _NAME_TAIL.fullmatch(expr.strip())
@@ -658,6 +663,7 @@ def _own_state(key: str) -> bool:
 
 
 _EXPAND_ONE = re.compile(r"expand\s*\(")
+_EXPAND_CALL = re.compile(r"(?<![\w.])expand\s*\(")
 _PICK_ONE = re.compile(r"\s*(?:\|\s*(?:first|last)\b|\[\s*-?\d+\s*\])\s*")
 _DOMAIN = re.compile(r"states\.(\w+)(?![\w.(\[])")  # `states.sensor`: every state of a domain, not `states.sensor.x`
 # What may follow `expand(...)` or `states.<domain>` in a `{% for %}` and leave a sequence of state objects. A
@@ -819,7 +825,9 @@ def _state_keys(subject: str, none: bool = False) -> set[str]:
     passes and `float` raises. A bare name `f` may hold an attribute, so it is `ns:f` (see `_name_guards`).
     A list with `none` in it (`none`: a missing attribute is none, so it is in the list) guards a `state_attr(...)`
     read as `is not none` does, and a variable holding one; not a key or a `states.x.y.attributes.z` path, which
-    are Undefined when missing."""
+    are Undefined when missing. On a whole state object they guard nothing: it is never equal to a string (#28)."""
+    if _STATE_OBJECT.fullmatch(subject.strip()):
+        return set()
     keys = _keys(subject)
     out = {k for k in keys if k.startswith("e:") or (k.startswith("nx:") and _own_state(k))}
     out |= _defer({k for k in keys if k.startswith("nx:") and _deferred_state(k)})
@@ -951,6 +959,21 @@ def _bare_state_attr(raw: str) -> bool:
     return bool(m) and raw.startswith("state_attr") and raw[_attr_tail(raw, m)[0]:].strip() == ""
 
 
+def _value_branches(raw: str, held: frozenset = frozenset(), ruled_out: tuple = ()) -> list[tuple[str, frozenset, tuple]]:
+    """Each value an inline `A if c else B` may hold, with what its own tests guard (c for A, c being false for B)
+    and what each condition that must be false for it would have guarded if true. Any other value is one branch."""
+    raw = _unwrap(raw.strip())
+    flat = _flat(_mask_strings(raw))
+    cond = re.search(r"\sif\s", flat)
+    other = re.search(r"\selse\s", flat)
+    if not (cond and other and cond.start() < other.start()):
+        return [(raw, held, ruled_out)]
+    test = raw[cond.end() : other.start()]
+    true = frozenset(_test_guards(test))
+    return (_value_branches(raw[: cond.start()], held | true, ruled_out)
+            + _value_branches(raw[other.end() :], held | _false_guards(test), (*ruled_out, true)))
+
+
 def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
     """Resolve the guards on a bare variable, which depend on what it holds. `f not in [...]` and `f != '...'`
     (`ns:f`) guard `f` when it holds a state, and not when it holds an attribute (a missing one is none, which is
@@ -962,7 +985,9 @@ def _name_guards(guards: set[str], keys: set[str], sets, at: int) -> set[str]:
     out = set(guards)
     for g in guards:
         if g.startswith("ns:") and not derived:
-            out.add("n:" + g[3:])
+            origin = _classify(g[3:], sets, at)[3]
+            if not (origin and _holds_state_object(origin[0], origin[1:])):  # `s not in [...]`: always true
+                out.add("n:" + g[3:])
         elif g.startswith("nn:") and attribute:
             # Only a variable set, directly or through other variables, from one bare `state_attr(...)`: a filter or
             # `~` after it (`| replace(',', '.')`, `| string`) turns a missing attribute into the string 'None', and
@@ -1325,7 +1350,10 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
         if kind != STATE:
             return
         tail = _chain_tail(operand_raw, raws)
-        if outer and avail_keys(raws[-1] + tail if tail else " ".join([operand_raw, *raws])) & outer:
+        # `states('sensor.a') if c else states('sensor.b')` may be either read; state objects are handled below
+        choices = [] if raws and _is_state_object(raws[-1]) else _value_branches(raws[-1] if raws else operand_raw)
+        available = bool(outer and avail_keys(raws[-1] + tail if tail else " ".join([operand_raw, *raws])) & outer)
+        if available and len(choices) < 2:
             return  # the entity's availability template tested this very state or attribute
         keys = _value_keys(operand_raw, via, raws)
         # An inline `a if c else b` of state objects holds either: a guard on one entity covers only its own branch, so
@@ -1336,7 +1364,27 @@ def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[lis
             keys = _value_keys(operand_raw, via, (*raws[:-1], ""))
         guards = _name_guards(guards, keys, sets.get(sc, Sets()), at)
 
+        # the variables' own keys: a guard on the value itself covers whichever read it holds
+        own = {k for k in keys if k.startswith(("n:", "nx:")) and k.split(":")[1] in via}
+
+        def choice_covered(choice, tested, ruled_out):
+            # `A if has_value(a) else B` read behind `has_value(a)` never takes B
+            if any(test and test <= guards for test in ruled_out):
+                return True
+            kind, _read, c_via, c_raws = _classify(choice, sets.get(sc, Sets()), at)
+            if kind != STATE:
+                return True  # a literal or a number needs no guard
+            ck = _value_keys(choice, c_via, c_raws)
+            held = sets.get(sc, Sets())
+            ck |= {k for key in ck for k in _literal_id(key, held, at)} | {
+                "e:" + eid for key in ck if key.startswith("n:") and (eid := _id_held(key[2:], held, at))}
+            if ck & (guards | _name_guards(tested, ck, held, at)):
+                return True
+            return bool(outer and avail_keys(c_raws[-1] if c_raws else choice) & outer)
+
         def covered():
+            if len(choices) > 1:  # a guard on one entity does not cover a value that may be the other's (#28)
+                return bool(own & guards) or (bool(available or keys & guards) and all(choice_covered(*c) for c in choices))
             return bool(keys & guards) or (bool(branch_keys) and all(bk & guards for bk in branch_keys))
 
         if not covered():

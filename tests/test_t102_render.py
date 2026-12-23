@@ -20,7 +20,7 @@ import pytest
 from jinja2.exceptions import TemplateError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-from hass_lint.beyond import scan_jinja
+from hass_lint.beyond import avail_guards, scan_jinja
 
 NO_DEFAULT = object()
 ID = "sun.sun"
@@ -97,7 +97,8 @@ def render(template: str, entities: dict, **variables):
         float=ha_float,
         is_number=ha_is_number,
         states=States(entities),
-        expand=lambda *ids: [StateObject(*entities[i], i) for i in ids if i in entities],
+        expand=lambda *ids: [StateObject(*entities[m], m) for i in ids if i in entities  # a group gives its members
+                             for m in (entities[i][1]["entity_id"] if i.startswith("group.") else [i])],
         state_attr=lambda eid, name: entities[eid][1].get(name) if eid in entities else None,
         has_value=lambda eid: eid in entities and entities[eid][0] not in ("unknown", "unavailable"),
     )
@@ -921,3 +922,61 @@ def test_a_regex_test_on_a_variable_set_from_a_transformed_read_is_not_a_guard(t
     assert _flagged(template), template
     with pytest.raises((TemplateError, ValueError)):
         render(template, UNAVAILABLE)
+
+
+# --- 0.10.0 (#28): three guards that covered more than they test --------------------------------------------------
+# `sun.sun` has a number, `sun.moon` is unavailable, and it is the group's one member.
+ONE_DOWN = {ID: ("5", {}), "sun.moon": ("unavailable", {}), "group.g": ("7", {"entity_id": ["sun.moon"]})}
+EITHER = "{% set v = states('sun.sun') if c else states('sun.moon') %}"
+OBJECT = "{% set s = states.sun.moon %}"
+MEMBER = "{% set m = expand('group.g') | first %}"
+
+
+@pytest.mark.parametrize("template", [
+    # an inline `if` over two state strings needs a guard on each
+    EITHER + "{% if has_value('sun.sun') %}{{ v | float }}{% endif %}",
+    "{% if has_value('sun.sun') %}{{ (states('sun.sun') if c else states('sun.moon')) | float }}{% endif %}",
+    "{% set v = states('sun.sun') if c else states('sun.moon') if x else 0 %}{% if has_value(x) %}{{ v | float }}{% endif %}",
+    "{% set v = states('sun.moon') if x else states('sun.sun') %}{% if has_value('sun.sun') %}{{ v | float }}{% endif %}",
+    # a state object is never equal to a string, so these tests pass whatever its state is
+    OBJECT + "{% if s not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% if s != 'unavailable' %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% if s in ['unknown', 'unavailable'] %}0{% else %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% set t = s %}{% if t not in ['unknown', 'unavailable'] %}{{ t.state | float }}{% endif %}",
+    # the group has a value; its member does not
+    MEMBER + "{% if has_value('group.g') %}{{ m.state | float }}{% endif %}",
+    MEMBER + "{% if is_number(states('group.g')) %}{{ m.state | float }}{% endif %}",
+])
+def test_a_guard_that_covers_less_than_the_read_is_reported_and_raises(template):
+    assert _flagged(template), template
+    with pytest.raises((TemplateError, ValueError)):
+        render(template, ONE_DOWN, c=False)
+
+
+@pytest.mark.parametrize("template", [
+    EITHER + "{% if has_value('sun.sun') and has_value('sun.moon') %}{{ v | float }}{% endif %}",
+    EITHER + "{% if is_number(v) %}{{ v | float }}{% endif %}",
+    EITHER + "{% set w = v %}{% if is_number(w) %}{{ v | float }}{% endif %}",
+    "{% set v = states('sun.moon') if has_value('sun.moon') else states('sun.sun') %}{% if has_value('sun.sun') %}{{ v | float }}{% endif %}",
+    "{% set v = states('sun.sun') if x else 0 %}{% if has_value('sun.sun') %}{{ v | float }}{% endif %}",
+    # the fallback is never taken behind the same guard as its condition
+    "{% set v = states('sun.sun') if has_value('sun.sun') else states('sun.moon') %}{% if has_value('sun.sun') %}{{ v | float }}{% endif %}",
+    OBJECT + "{% if s.state not in ['unknown', 'unavailable'] %}{{ s.state | float }}{% endif %}",
+    OBJECT + "{% set v = s.state %}{% if v not in ['unknown', 'unavailable'] %}{{ v | float }}{% endif %}",
+    MEMBER + "{% if has_value(m.entity_id) %}{{ m.state | float }}{% endif %}",
+    MEMBER + "{% if is_number(m.state) %}{{ m.state | float }}{% endif %}",
+    "{% set m = expand('sun.sun') | first %}{% if has_value('sun.sun') %}{{ m.state | float }}{% endif %}",
+])
+def test_a_guard_that_does_cover_the_read_stays_quiet(template):
+    assert not _flagged(template), template
+    render(template, ONE_DOWN, c=False)
+
+
+@pytest.mark.parametrize("availability, flagged", [
+    ("has_value('sun.sun')", True),
+    ("has_value('sun.sun') and has_value('sun.moon')", False),
+])
+def test_an_availability_template_must_test_both_reads_of_an_inline_if(availability, flagged):
+    _refs, conversions = scan_jinja("{% set v = states('sun.sun') if c else states('sun.moon') %}{{ v | float }}", "t",
+                                    frozenset(avail_guards(availability)))
+    assert bool(conversions) is flagged
