@@ -278,3 +278,64 @@ def test_automation_and_script_blueprints_are_checked_except_r301(ha, capsys, tm
     assert ("blueprints/automation/someone/motion.yaml", "T101") in got
     assert ("blueprints/script/someone/note.yaml", "K202") in got
     assert all(code != "R301" for _, code in got)  # ids in a blueprint are its users' (!input)
+
+
+# A repository that holds one blueprint and no configuration.yaml (#32).
+def lone(tmp_path, monkeypatch, files):
+    monkeypatch.chdir(tmp_path)
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+
+
+@pytest.mark.parametrize("args, toml", [(["somewhere/mine.yaml"], ""), (["somewhere"], ""), (["."], ""), ([], ""),
+                                        ([], 'paths = ["somewhere/mine.yaml"]\n')])
+def test_a_lone_blueprint_file_is_linted_at_its_real_path(tmp_path, monkeypatch, capsys, args, toml):
+    lone(tmp_path, monkeypatch, {"somewhere/mine.yaml": BLUEPRINT, **({"hass-lint.toml": toml} if toml else {})})
+    code, lines, err = run(capsys, *args, "--format", "github")
+    assert code == 1, err
+    assert len(lines) == 1 and lines[0].startswith("::error file=somewhere/mine.yaml,line=12,col=5,title=T101 ")
+
+
+def test_a_lone_script_blueprint_is_walked_as_a_script(tmp_path, monkeypatch, capsys):
+    lone(tmp_path, monkeypatch, {"s.yaml": "blueprint:\n  name: S\n  domain: script\nsequence:\n  - service: notify.notify\n",
+                                 "hass-lint.toml": 'select = ["K202"]\n'})
+    code, lines, _ = run(capsys, "s.yaml")
+    assert code == 1 and lines[0].startswith("s.yaml:5:5 K202 ")
+
+
+@pytest.mark.parametrize("domain", ["\n  domain: template", "\n  domain: something_else", "\n  domain: [automation]", ""])
+def test_a_blueprint_of_another_domain_gets_a_note_not_a_silent_pass(tmp_path, monkeypatch, capsys, domain):
+    lone(tmp_path, monkeypatch, {"t.yaml": f"blueprint:\n  name: T{domain}\nsensor:\n  state: \"{{{{ states('sun.sun') | float }}}}\"\n"})
+    code, lines, err = run(capsys, "t.yaml")
+    assert code == 0 and lines == []
+    assert "note: t.yaml: blueprint not checked (only automation and script blueprints are)" in err
+
+
+@pytest.mark.parametrize("text", [  # near misses: no `blueprint:` mapping at the root, so a package file as before
+    "blueprint:\ninput_boolean:\n  a:\n",
+    "homeassistant:\n  customize:\n    a.b:\n      blueprint:\n        domain: template\n",
+])
+def test_a_file_without_a_blueprint_mapping_at_its_root_is_still_a_package(tmp_path, monkeypatch, capsys, text):
+    lone(tmp_path, monkeypatch, {"a.yaml": text + "script:\n  s:\n    sequence:\n      - service: notify.notify\n",
+                                 "hass-lint.toml": 'select = ["K202"]\n'})
+    code, lines, err = run(capsys, "a.yaml")
+    assert code == 1 and len(lines) == 1 and "not checked" not in err
+
+
+@pytest.mark.parametrize("args", [
+    [".", "blueprints/automation/someone/motion.yaml"],
+    ["blueprints", "."],
+    [".", "blueprints", "blueprints/automation/someone/motion.yaml"],
+])
+def test_a_blueprint_reached_twice_is_walked_once(ha, capsys, monkeypatch, args):
+    from hass_lint import cli
+
+    walked = []
+    real = cli.walk
+    monkeypatch.setattr(cli, "walk", lambda files, blueprints: walked.extend(blueprints) or real(files, blueprints))
+    ha("configuration.yaml", "default_config:\n")
+    ha("blueprints/automation/someone/motion.yaml", BLUEPRINT)
+    code, lines, err = run(capsys, *args)
+    assert code == 1 and len(lines) == 1, err
+    assert [(path, kind) for path, kind, _data in walked] == [("blueprints/automation/someone/motion.yaml", "automation")]

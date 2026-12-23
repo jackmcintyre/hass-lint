@@ -22,6 +22,7 @@ RULE_CODES = set(CODES)
 
 
 ENTRY = "configuration.yaml"
+BLUEPRINT_KINDS = ("automation", "script")  # the blueprints hass-lint checks
 
 
 def _entry(base: Path) -> Path | None:
@@ -226,9 +227,11 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
 def _roots(cfg, paths):
     """(trees, [(file, data)], [(file, kind, data)]): what the walk visits. A config folder is
     read from configuration.yaml through its includes and packages, plus the automation and
-    script blueprints HA loads from its blueprints/ folder; any other folder is a set of
-    package files, each read on its own (their includes are still resolved)."""
-    trees, roots, blueprints, config_dirs, integ_dirs = [], [], [], [], []
+    script blueprints HA loads from its blueprints/ folder; any other folder, or a single file,
+    is a set of package files, each read on its own (their includes are still resolved), except
+    that a blueprint file among them is walked as a blueprint."""
+    trees, roots, config_dirs, integ_dirs = [], [], [], []
+    blueprints = {}  # file -> (kind, data): each is walked once, however many paths reach it
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if not base.exists():
@@ -252,7 +255,7 @@ def _roots(cfg, paths):
             roots.extend((tree.rel(entry), body) for body in loader.packages(data))
             for kind in ("automation", "script"):
                 for f in tree._dir_files(entry.parent / "blueprints" / kind):
-                    blueprints.append((tree.rel(f), kind, tree.load_file(f)))
+                    blueprints[tree.rel(f)] = (kind, tree.load_file(f))  # the folder says the kind, as for HA
             other = [f for f in tree._dir_files(entry.parent / "blueprints") if f.parent.relative_to(entry.parent / "blueprints").parts[:1] not in (("automation",), ("script",))]
             if other:
                 tree.notes.append(f"{tree.rel(entry.parent / 'blueprints')}: {len(other)} blueprint file(s) not checked (only automation and script blueprints are)")
@@ -272,9 +275,16 @@ def _roots(cfg, paths):
             raise config_mod.ConfigError(f"no YAML files to check in {p}")
         tree = loader.Tree(root=cfg.root, boundary=cfg.root)
         for f in found:
-            roots.append((tree.rel(f), tree.load_file(f)))
+            data = tree.load_file(f)
+            meta = data.get("blueprint") if isinstance(data, dict) else None
+            if not isinstance(meta, dict):
+                roots.append((tree.rel(f), data))
+            elif meta.get("domain") in BLUEPRINT_KINDS:
+                blueprints.setdefault(tree.rel(f), (str(meta["domain"]), data))
+            else:
+                tree.notes.append(f"{tree.rel(f)}: blueprint not checked (only automation and script blueprints are)")
         trees.append(tree)
-    return trees, roots, blueprints, config_dirs, integ_dirs
+    return trees, roots, [(f, kind, data) for f, (kind, data) in blueprints.items()], config_dirs, integ_dirs
 
 
 PROJECT_FILES = ("pyproject.toml", "setup.cfg", "setup.py")

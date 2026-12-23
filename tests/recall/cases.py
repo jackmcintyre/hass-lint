@@ -8,7 +8,7 @@ in every place real configs put that kind of item, so one case is many checks.
 Kinds and where they are planted:
 - condition: a conditions list item. Planted in automation conditions, an `and`, choose, if, a
   condition step, a repeat's sequence and a script, in an automation that is included, inline,
-  in a package, or in a blueprint. A bare template string is a condition but not a step, so a
+  in a package, in a blueprint or in a lone blueprint file. A bare template string is a condition but not a step, so a
   case marked `step=False` skips the places that need a step.
 - action: an action step, planted in automation actions, choose, if/then, a repeat's sequence,
   parallel and a script, and the same containers.

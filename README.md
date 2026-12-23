@@ -47,6 +47,28 @@ hass-lint check --format github
 
 `--format github` prints each finding as a GitHub Actions annotation on the finding's file and line.
 
+### A blueprint on its own
+
+A repository that holds a blueprint and no `configuration.yaml` can lint the file where it is (from 0.10.0):
+
+```yaml
+# .github/workflows/lint.yml
+name: lint
+on: [push, pull_request]
+jobs:
+  hass-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install "hass-lint>=0.10"
+      - run: hass-lint check --format github path/to/blueprint.yaml
+```
+
+A YAML file whose root has a `blueprint:` block with `domain: automation` or `domain: script` is checked as that kind of blueprint, wherever it is: named on the command line, found in a named folder that is not a config folder, or listed in `paths`. Every rule but R301 runs on it, since a blueprint's entities come from `!input`. A blueprint of any other domain gets a note on stderr and is not checked. Naming the file keeps the run to the blueprint; naming `.` also reads the repository's other YAML files as packages. In a standalone integration repo or a `custom_components` folder, name the file, as naming the folder checks only the integration.
+
 ## Rules
 
 **Official** rules rest on Home Assistant's docs or core. Their messages quote that source with the HA version, except R301, which cites the core behaviour and its version. **House** rules are your repo's own policy and run only when you configure them. **Community** rules come from community guidance; there are none yet. A rule's ideas may also come from the community [`home-assistant-best-practices`](https://github.com/homeassistant-ai/skills) skill (MIT), credited in the source.
@@ -209,7 +231,7 @@ Recall is measured per rule by `tests/recall/`: run `python tests/recall/report.
 
 ## What it reads
 
-A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml` through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked. The automation and script blueprints in `blueprints/automation/` and `blueprints/script/` are checked too, because HA loads them. Every rule but R301 runs on them, since a blueprint's entities come from `!input`. Other blueprints get a note. `!include /config/...` is read as the config folder, as on HA OS and in the HA container. Any other folder is read as a set of package files.
+A folder with a `configuration.yaml` is read the way Home Assistant reads it: from `configuration.yaml` through `!include`, `!include_dir_list`, `!include_dir_merge_list`, `!include_dir_named` and `!include_dir_merge_named`, and into `homeassistant: packages:`. Only files those reach are checked. The automation and script blueprints in `blueprints/automation/` and `blueprints/script/` are checked too, because HA loads them. Every rule but R301 runs on them, since a blueprint's entities come from `!input`. Other blueprints get a note. Outside a config folder, a file that is an automation or script blueprint is checked as one too ([A blueprint on its own](#a-blueprint-on-its-own)). `!include /config/...` is read as the config folder, as on HA OS and in the HA container. Any other folder is read as a set of package files.
 
 Secrets are never read. `!secret`, `!input` and `!env_var` stay placeholders, and any file named like `*secrets*.yaml` is skipped unread wherever it is. An include that points outside the config folder, at a file that is not YAML, or at a file missing from the checkout is not read either: it gets a note on stderr, not an error. A parse error reports the file and line but never quotes the line.
 
@@ -223,7 +245,7 @@ hass-lint was largely built by AI agents, working under human direction: a perso
 uv run --no-project --python 3.12 --with pyyaml --with pytest --with jinja2==3.1.6 pytest
 ```
 
-Tests run in one process. `tests/recall/` plants a known mistake for every rule in each place real configs put it (included, inline, in a package or a blueprint; in choose, if, repeat and scripts), each with a near-miss twin that must stay quiet. `python tests/recall/report.py` prints recall per rule, counting the shapes a rule does not yet cover as misses. Releases are described in [docs/release.md](docs/release.md).
+Tests run in one process. `tests/recall/` plants a known mistake for every rule in each place real configs put it (included, inline, in a package, a blueprint or a lone blueprint file; in choose, if, repeat and scripts), each with a near-miss twin that must stay quiet. `python tests/recall/report.py` prints recall per rule, counting the shapes a rule does not yet cover as misses. Releases are described in [docs/release.md](docs/release.md).
 
 ## Licence
 
