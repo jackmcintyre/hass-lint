@@ -193,6 +193,44 @@ def test_parse_error_in_an_included_file_names_it(ha, capsys):
     assert code == 2 and "automations.yaml:2: does not parse" in err and SECRET not in err
 
 
+# What HA 2026.12.0's loader refuses (#30): each is a parse error at the line, never an internal error.
+@pytest.mark.parametrize("text, line", [
+    ("a: &x [*x]\n", 1),
+    ("a: &x\n  b: *x\n", 1),
+    ("a: &x\n  - &y\n    b: *x\n  - *y\n", 1),
+    ("&x\na: *x\n", 1),
+    ("a: &a\n  <<: {j: *a}\n", 1),
+    (f"a:\n  b: 1\n  <<: {SECRET}\n", 3),
+    (f"s: &s {SECRET}\na:\n  <<: *s\n", 1),
+    (f"m: &m {{k: 1}}\na:\n  <<: [*m, {SECRET}]\n", 3),
+    ("m: &m {k: 1}\na:\n  <<: [[*m]]\n", 3),
+    ("a:\n  <<: !include other.yaml\n", 2),
+    ("a:\n  <<: [!include other.yaml]\n", 2),
+    ("a:\n  <<: !secret x\n", 2),
+    ("a: 1\nb: 2026-13-45\n", 2),
+    (f"a: !!int {SECRET}\n", 1),
+])
+def test_yaml_that_ha_refuses_is_a_parse_error_at_its_line(ha, capsys, text, line):
+    ha("configuration.yaml", "x: !include bad.yaml\n")
+    ha("bad.yaml", text)
+    ha("other.yaml", "k: 1\n")
+    code, lines, err = run(capsys)
+    assert code == 2 and f"bad.yaml:{line}: does not parse" in err, err
+    assert SECRET not in err and lines == []
+
+
+@pytest.mark.parametrize("text", [
+    "m: &m [1, 2]\nn: *m\no: [*m, *m]\n",  # one list reached twice is not a cycle
+    "m: &m {k: 1}\nn: &n\n  <<: *m\n  j: 2\no: *n\np: [*n, *m]\n",
+    "a: &a\n  <<: *a\n  j: 1\n",  # HA loads a mapping that merges itself, and warns about `j` (K203)
+])
+def test_a_legal_alias_or_merge_still_loads(ha, capsys, text):
+    ha("configuration.yaml", text)
+    code, lines, err = run(capsys)
+    assert code in (0, 1) and all(" K203 " in line for line in lines), err
+    assert "does not parse" not in err and "internal error" not in err
+
+
 def test_absolute_config_path_is_the_config_folder(ha, capsys):
     # HA OS and the container mount the config folder at /config; configs write that path.
     ha("configuration.yaml", "automation: !include_dir_merge_list /config/automations\n")

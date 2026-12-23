@@ -187,6 +187,7 @@ class Tree:
     _stack: list = field(default_factory=list)
     _dup_seen: set = field(default_factory=set)  # repeats already recorded: a merge bomb repeats one finding millions of times
     _doc: dict = field(default_factory=dict)  # the file being parsed: {id(mapping node): (own keys, merge key, node, checked?)}
+    _building: set = field(default_factory=set)  # ids of the lists and mappings being built: meeting one again is a cycle
 
     def rel(self, path: Path) -> str:
         try:
@@ -221,20 +222,21 @@ class Tree:
         loader = _Loader(text)
         spans = []
         outer, self._doc = self._doc, {}  # includes are parsed inside this one: each file keeps its own
+        outer_path, self._building = self._building, set()
         try:
             try:
                 node = loader.get_single_node()
-            except yaml.YAMLError as err:
+                if node is None:
+                    return None, spans
+                self._record_mappings(node)
+                return self._build(node, loader, path, rel, spans), spans
+            except yaml.YAMLError as err:  # from composing, or from building: a bad merge, a recursive alias
                 # Never PyYAML's own message: it quotes the offending line.
                 mark = getattr(err, "problem_mark", None) or getattr(err, "context_mark", None)
                 where = f"{rel}:{mark.line + 1}" if mark else rel
                 raise LoadError(f"{where}: does not parse ({type(err).__name__})") from None
-            if node is None:
-                return None, spans
-            self._record_mappings(node)
-            return self._build(node, loader, path, rel, spans), spans
         finally:
-            self._doc = outer
+            self._doc, self._building = outer, outer_path
             loader.dispose()
 
     def _record_mappings(self, root):
@@ -264,21 +266,31 @@ class Tree:
             spans.append(((node.start_mark.line, node.start_mark.column), (node.end_mark.line, node.end_mark.column)))
             if tag.startswith("!"):
                 return Placeholder(tag, node.value, node.start_mark.line + 1, node.start_mark.column + 1)
-            value = loader.construct_object(node)
+            try:
+                value = loader.construct_object(node)
+            except yaml.YAMLError:
+                raise
+            except Exception:  # noqa: BLE001 - `2026-13-45`, `!!int abc`: HA refuses the file too
+                raise yaml.constructor.ConstructorError(None, None, "bad value", node.start_mark) from None
             if isinstance(value, str):
                 out = _mark(LStr(value), node, rel)
                 out.style, out.end = node.style, (node.end_mark.line, node.end_mark.column)
                 return out
             return value
+        if id(node) in self._building:  # `&x [*x]`: an anchor that holds an alias to itself, which HA refuses
+            raise yaml.constructor.ConstructorError(None, None, "found unconstructable recursive node", node.start_mark)
         if isinstance(node, yaml.SequenceNode):
             out = _mark(LList(), node, rel)
+            self._building.add(id(node))
             out.extend(self._build(child, loader, path, rel, spans) for child in node.value)
+            self._building.discard(id(node))
             return out
         if isinstance(node, yaml.MappingNode):
             # HA's loader (annotatedyaml, constructors.py) flattens the merges and then warns about a key that
             # appears twice. The check has to run on the pairs in that order, before they are turned into a dict.
             loader.flatten_mapping(node)
             self._find_duplicates(node, loader, rel)
+            self._building.add(id(node))
             out = _mark(LDict(), node, rel)
             out.key_lines = {}
             for key_node, value_node in node.value:
@@ -292,6 +304,7 @@ class Tree:
                     )
                 out[key] = self._build(value_node, loader, path, rel, spans)
                 out.key_lines[key] = key_node.start_mark.line + 1
+            self._building.discard(id(node))
             return out
         raise LoadError(f"{rel}: unexpected YAML node")
 
