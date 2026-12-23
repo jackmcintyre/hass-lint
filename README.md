@@ -67,7 +67,7 @@ jobs:
       - run: hass-lint check --format github path/to/blueprint.yaml
 ```
 
-A YAML file whose root has a `blueprint:` block with `domain: automation` or `domain: script` is checked as that kind of blueprint, wherever it is: named on the command line, found in a named folder that is not a config folder, or listed in `paths`. Every rule but R301 runs on it, since a blueprint's entities come from `!input`. A blueprint of any other domain gets a note on stderr and is not checked. Naming the file keeps the run to the blueprint; naming `.` also reads the repository's other YAML files as packages. In a standalone integration repo or a `custom_components` folder, name the file, as naming the folder checks only the integration.
+A YAML file whose root has a `blueprint:` block with `domain: automation` or `domain: script` is checked as that kind of blueprint, wherever it is: named on the command line, found in a named folder that is not a config folder, or listed in `paths`. Every rule but R301 runs on it, since a blueprint's entities come from `!input`. A blueprint of any other domain (`template`, say) has only its templates checked, and a note on stderr says so. Naming the file keeps the run to the blueprint; naming `.` also reads the repository's other YAML files as packages. In a standalone integration repo or a `custom_components` folder, name the file, as naming the folder checks only the integration.
 
 ## Rules
 

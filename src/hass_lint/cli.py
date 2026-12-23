@@ -229,7 +229,7 @@ def _roots(cfg, paths):
     read from configuration.yaml through its includes and packages, plus the automation and
     script blueprints HA loads from its blueprints/ folder; any other folder, or a single file,
     is a set of package files, each read on its own (their includes are still resolved), except
-    that a blueprint file among them is walked as a blueprint."""
+    that an automation or script blueprint file among them is walked as a blueprint."""
     trees, roots, config_dirs, integ_dirs = [], [], [], []
     blueprints = {}  # file -> (kind, data): each is walked once, however many paths reach it
     for p in paths:
@@ -281,8 +281,10 @@ def _roots(cfg, paths):
                 roots.append((tree.rel(f), data))
             elif meta.get("domain") in BLUEPRINT_KINDS:
                 blueprints.setdefault(tree.rel(f), (str(meta["domain"]), data))
-            else:
-                tree.notes.append(f"{tree.rel(f)}: blueprint not checked (only automation and script blueprints are)")
+            else:  # another domain: read as any other file, which checks its templates
+                roots.append((tree.rel(f), data))
+                tree.notes.append(f"{tree.rel(f)}: only its templates are checked (automation and script blueprints are "
+                                  f"checked in full)")
         trees.append(tree)
     return trees, roots, [(f, kind, data) for f, (kind, data) in blueprints.items()], config_dirs, integ_dirs
 

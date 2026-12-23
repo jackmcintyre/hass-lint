@@ -305,11 +305,12 @@ def test_a_lone_script_blueprint_is_walked_as_a_script(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.parametrize("domain", ["\n  domain: template", "\n  domain: something_else", "\n  domain: [automation]", ""])
-def test_a_blueprint_of_another_domain_gets_a_note_not_a_silent_pass(tmp_path, monkeypatch, capsys, domain):
-    lone(tmp_path, monkeypatch, {"t.yaml": f"blueprint:\n  name: T{domain}\nsensor:\n  state: \"{{{{ states('sun.sun') | float }}}}\"\n"})
-    code, lines, err = run(capsys, "t.yaml")
-    assert code == 0 and lines == []
-    assert "note: t.yaml: blueprint not checked (only automation and script blueprints are)" in err
+def test_a_blueprint_of_another_domain_has_its_templates_checked_and_says_so(tmp_path, monkeypatch, capsys, domain):
+    lone(tmp_path, monkeypatch, {"x/t.yaml": f"blueprint:\n  name: T{domain}\nsensor:\n  state: \"{{{{ states('sun.sun') | float }}}}\"\n"})
+    for arg in ("x/t.yaml", "x"):
+        code, lines, err = run(capsys, arg)
+        assert code == 1 and len(lines) == 1 and lines[0].startswith("x/t.yaml:") and " T102 " in lines[0], err
+        assert "note: x/t.yaml: only its templates are checked (automation and script blueprints are checked in full)" in err
 
 
 @pytest.mark.parametrize("text", [  # near misses: no `blueprint:` mapping at the root, so a package file as before
@@ -320,7 +321,7 @@ def test_a_file_without_a_blueprint_mapping_at_its_root_is_still_a_package(tmp_p
     lone(tmp_path, monkeypatch, {"a.yaml": text + "script:\n  s:\n    sequence:\n      - service: notify.notify\n",
                                  "hass-lint.toml": 'select = ["K202"]\n'})
     code, lines, err = run(capsys, "a.yaml")
-    assert code == 1 and len(lines) == 1 and "not checked" not in err
+    assert code == 1 and len(lines) == 1 and "only its templates" not in err
 
 
 @pytest.mark.parametrize("args", [
