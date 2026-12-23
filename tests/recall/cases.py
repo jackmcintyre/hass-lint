@@ -1531,3 +1531,43 @@ CASES += [
          '- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  binary_sensor:\n    - name: Recall flag\n'
          '      unique_id: recall_flag\n      state: "{{ this.state }}"\n'),
 ]
+
+
+# --- R302 impossible-state (hass-lint#35) (0.11.0) --------------------------------------------------
+
+
+def mode(state: str, entity: str = "sensor.recall_mode") -> str:
+    return f"- condition: state\n  entity_id: {entity}\n  state: {state}\n"
+
+
+def mode_trigger(keys: str) -> str:
+    return "- trigger: state\n  entity_id: sensor.recall_mode\n" + "".join(f"  {k}\n" for k in keys.split("; "))
+
+
+BOTH = "[sensor.recall_mode, select.recall_cycle]"
+
+
+CASES += [
+    Case("R302", "condition", "state condition", mode("Running"), mode("Finished")),
+    Case("R302", "condition", "one wrong state in a list, spaces in an option",
+         mode("[Idle, End of cycle]"), mode("[Idle, End of load]")),
+    Case("R302", "condition", "several entities, none has the state", mode("Running", BOTH), mode("eco", BOTH)),
+    Case("R302", "condition", "several entities, one with no options listed",
+         mode("Running", BOTH), mode("Running", "[sensor.recall_mode, sensor.recall_power]")),
+    Case("R302", "condition", "is_state()", cond("\"{{ is_state('sensor.recall_mode', 'Running') }}\""),
+         cond("\"{{ is_state('sensor.recall_mode', 'Finished') }}\"")),
+    Case("R302", "condition", "states() != a string",
+         cond("\"{{ states('sensor.recall_mode') != 'Running' }}\""),
+         cond("\"{{ states('sensor.recall_mode') | lower != 'running' }}\"")),
+    Case("R302", "condition", "states() in a list",
+         cond("\"{{ states('sensor.recall_mode') in ['Finished', 'Running'] }}\""),
+         cond("\"{{ states('sensor.recall_mode') in ['Finished', 'unknown', 'none'] }}\"")),
+    Case("R302", "trigger", "to", mode_trigger("to: Running"), mode_trigger("to: Finished")),
+    Case("R302", "trigger", "from, against a test of an attribute",
+         mode_trigger("from: Running"), mode_trigger("attribute: phase; from: Running")),
+    Case("R302", "trigger", "not_to", mode_trigger("not_to: [unknown, Running]"),
+         mode_trigger("not_to: [unknown, unavailable, none]")),
+    Case("R302", "trigger", "not_from", mode_trigger("not_from: Running"), mode_trigger("not_from: unavailable")),
+    Case("R302", "macro", "is_state() in a macro", macro("{{ is_state('sensor.recall_mode', 'Running') }}"),
+         macro("{{ is_state('sensor.recall_mode', 'Idle') }}")),
+]

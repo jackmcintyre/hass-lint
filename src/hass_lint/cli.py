@@ -15,7 +15,7 @@ from pathlib import Path
 from . import __version__, beyond, docscan, integrations, loader, macros, templates
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
-from .walk import walk
+from .walk import StateTest, walk
 
 IGNORE = re.compile(r"#\s*hass-lint:\s*ignore\[([A-Za-z0-9,\s]*)\]\s*(.*?)\s*(?:#\})?\s*$")  # `{# ... #}` in a macro file
 RULE_CODES = set(CODES)
@@ -182,6 +182,8 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
         model.conversions += conversions
         pos = beyond.line_col(text)
         model.usages += [(u.code, rel, *pos(u.offset), u.detail) for u in beyond.scan_usages(text)]
+        model.state_tests += [StateTest([entity], [(value, rel, *pos(offset)) for offset, value in found], "macro file")
+                              for entity, found in beyond.state_tests(text)]
         read[f] = macros.macro_file(text)
         for imp in macros.imports(text):
             imp.file = rel
@@ -406,6 +408,7 @@ def run(cfg, paths) -> list[Finding]:
     model.conversions += scanned.conversions
     model.usages += scanned.usages
     model.imports += scanned.imports
+    model.state_tests += scanned.state_tests
     _beyond(cfg, *_extras(cfg, paths, config_dirs, extra_notes), model, files, extra_notes)
     _integrations(cfg, config_dirs, integ_dirs, model, files, extra_notes, meta)
     for rel, (text, spans) in sorted(files.items()):
@@ -454,11 +457,12 @@ def main(argv=None) -> int:
     chk.add_argument("paths", nargs="*")
     chk.add_argument("--config", type=Path, help="config file (default: ./hass-lint.toml if present)")
     chk.add_argument("--inventory", type=Path, help="entity id list, one per line (overrides the config)")
+    chk.add_argument("--options", type=Path, help="each entity's states, `<entity_id> <option>` per line (overrides the config)")
     chk.add_argument("--format", choices=("text", "github"), default="text")
     args = ap.parse_args(argv)
 
     try:
-        cfg = config_mod.load(args.config, args.inventory)
+        cfg = config_mod.load(args.config, args.inventory, args.options)
         findings, notes = run(cfg, args.paths or cfg.paths)
     except (config_mod.ConfigError, loader.LoadError) as err:
         print(f"hass-lint: {err}", file=sys.stderr)
@@ -470,6 +474,8 @@ def main(argv=None) -> int:
         print(f"hass-lint: note: {note}", file=sys.stderr)
     if cfg.inventory is None:
         print("hass-lint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
+    elif cfg.options is None and cfg.enabled("R302"):  # said only to those who already give HA's entity list
+        print("hass-lint: no options file given, so R302 impossible-state did not run", file=sys.stderr)
 
     for f in findings:
         warn = f.severity == "warning"

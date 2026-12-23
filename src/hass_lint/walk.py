@@ -93,11 +93,23 @@ class StateTrigger:
 
 
 @dataclass
+class StateTest:
+    """Literal states one trigger, condition or template compares entities with (R302)."""
+
+    entity_ids: list  # every entity tested, lower-cased
+    values: list  # (value, file, line, col)
+    where: str  # trigger, condition, template or macro file
+
+
+@dataclass
 class Model:
     refs: list[Ref] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
     conds: list[Cond] = field(default_factory=list)
     declared: set[str] = field(default_factory=set)
+    state_tests: list = field(default_factory=list)  # StateTest (R302)
+    # entities whose options the config rewrites (input_select.set_options); "*" when which one is not written out
+    set_options: set[str] = field(default_factory=set)
     items: list[Item] = field(default_factory=list)
     blueprint_files: set[str] = field(default_factory=set)
     conversions: list = field(default_factory=list)  # beyond.Conversion, from macro files and YAML templates (T102)
@@ -199,6 +211,53 @@ class _Walker:
         if isinstance(target, dict) and "entity_id" in target:
             self.ids(target["entity_id"], where, fallback)
 
+    # --- literal states (R302) --------------------------------------------
+
+    def state_test(self, node, keys, where, fallback):
+        """The literal states under `keys` of a state trigger or state condition. Nothing is read when the test
+        is of an attribute, or any entity of it is not written out (a template, `!input`, a registry id)."""
+        if node.get("attribute") is not None or is_disabled(node):
+            return
+        ids = []
+        for item in _as_list(node.get("entity_id")):
+            if not _is_literal(item):
+                return
+            for part in str(item).split(","):
+                if not ENTITY_ID.match(part.strip()):
+                    return
+                ids.append(part.strip().lower())
+        values = []
+        for key in keys:
+            for value in _as_list(node.get(key)):
+                if isinstance(value, str) and "{{" not in value and "{%" not in value and "{#" not in value:
+                    at = (value.file or self.path, value.line, value.col) if isinstance(value, Node) and value.line \
+                        else (self.path, *fallback)
+                    values.append((str(value), *at))
+        if ids and values:
+            self.m.state_tests.append(StateTest(ids, values, where))
+
+    def set_options(self, step):
+        """Which entities an `input_select.set_options` step rewrites; "*" when that is not written out."""
+        target, data = step.get("target"), step.get("data")
+        named, unclear = [], "data_template" in step
+        for holder in (step, data, target):
+            if holder is None:
+                continue
+            if not isinstance(holder, dict):
+                unclear = True  # a template or `!input` for the whole target or data
+                continue
+            unclear = unclear or any(k in holder for k in ("device_id", "area_id", "floor_id", "label_id"))
+            for item in _as_list(holder.get("entity_id")):
+                if not _is_literal(item):
+                    unclear = True
+                    continue
+                parts = [part.strip().lower() for part in str(item).split(",")]
+                unclear = unclear or not all(ENTITY_ID.match(p) for p in parts)  # `all`, a registry id
+                named += parts
+        self.m.set_options.update(named)
+        if unclear or not named:
+            self.m.set_options.add("*")
+
     # --- triggers ---------------------------------------------------------
 
     def triggers(self, value, automation=False):
@@ -211,6 +270,8 @@ class _Walker:
             # a trigger with `enabled: false` is never attached (helpers/trigger/__init__.py); a templated one may be
             if automation and kind == "state" and not is_disabled(trig):
                 self.state_trigger(trig, fb)
+            if kind == "state":
+                self.state_test(trig, ("to", "from", "not_to", "not_from"), "trigger", fb)
             if "entity_id" in trig:  # state, numeric_state, zone, calendar ...
                 self.ids(trig["entity_id"], "trigger", fb)
             self._target(trig, "trigger", fb)  # purpose-specific triggers (select.selection_changed ...)
@@ -244,6 +305,8 @@ class _Walker:
                 self._target(cond, "condition", (line, col))
             if kind == "zone" and "zone" in cond:
                 self.ids(cond["zone"], "condition", (line, col))
+            if kind == "state":
+                self.state_test(cond, ("state",), "condition", (line, col))
             if kind in ("and", "or", "not"):
                 self._compound(cond.get("conditions"), kind, ctx, nots, shared)
             for short in ("and", "or", "not"):  # shorthand: `- and: [...]`
@@ -268,6 +331,8 @@ class _Walker:
                 if isinstance(name, str):
                     line, col = self._pos(name, fb)
                     self.m.calls.append(Call(str(name), key, self.path, line, col, not _is_literal(name)))
+                    if str(name).lower() == "input_select.set_options":
+                        self.set_options(step)
                     break
             if "action" in step or "service" in step:
                 self._target(step, "action", fb)
@@ -466,4 +531,4 @@ def walk(files, blueprints=()) -> Model:
     return model
 
 
-__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "StateTrigger", "TemplateEntity", "is_disabled", "slugify", "walk"]
+__all__ = ["Call", "Cond", "Item", "LDict", "LList", "Model", "Ref", "StateTest", "StateTrigger", "TemplateEntity", "is_disabled", "slugify", "walk"]

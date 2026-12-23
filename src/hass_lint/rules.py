@@ -17,7 +17,7 @@ from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
 from . import reload as rl
-from .walk import Model, is_disabled
+from .walk import ENTITY_ID, Model, is_disabled
 
 # The docs are not versioned; they are read at the HA release the deprecation table
 # was generated from (tools/gen_deprecations.py).
@@ -443,6 +443,54 @@ def r301(model: Model, config) -> list[Finding]:
         else:
             msg += f"HA {dep.CORE_VERSION} only logs a warning at runtime for an unknown target"
         out.append(Finding(ref.file, ref.line, ref.col, "R301", "unknown-entity", msg))
+    return out
+
+
+# --- R302 impossible-state --------------------------------------------------------
+# Official: an enum sensor raises "provides state value '...', which is not in the list of options provided"
+# (homeassistant/components/sensor/entity.py, HA 2026.12.0) and a select entity reports no current option outside its
+# list (components/select/entity.py `state`). State triggers, state conditions and `is_state` compare the exact text
+# (helpers/condition/conditions.py `state`, helpers/event.py `process_state_match`,
+# helpers/template/extensions/state.py `is_state`), so a state outside the options never matches.
+
+_ANY_STATES = ("unknown", "unavailable")  # any entity can hold these
+_EMPTY_STATES = ("none", "None", "")  # quiet beside unknown or unavailable: the usual "no value" guard
+_SHOWN_OPTIONS = 8
+
+
+def _nearest(value: str, options: list) -> str | None:
+    folded = {o.casefold(): o for o in reversed(options)}
+    close = difflib.get_close_matches(value.casefold(), list(folded), n=1, cutoff=0.7)
+    return folded[close[0]] if close else None
+
+
+def r302(model: Model, config) -> list[Finding]:
+    if config.options is None:
+        return []
+    out = []
+    for test in model.state_tests:
+        ids = list(dict.fromkeys(test.entity_ids))
+        if any(e not in config.options or e in model.declared or e in model.set_options
+               or (e.startswith("input_select.") and "*" in model.set_options) for e in ids):
+            continue  # one entity whose states are not known could be the one that has the value
+        options = list(dict.fromkeys(o for e in ids for o in config.options[e]))
+        guard = any(value in _ANY_STATES for value, *_ in test.values)
+        for value, file, line, col in test.values:
+            if value in options or value in _ANY_STATES or ENTITY_ID.match(value) or (guard and value in _EMPTY_STATES):
+                continue  # an entity id: a state condition reads the state of that input helper
+            shown = ", ".join(f"`{o}`" for o in options[:_SHOWN_OPTIONS])
+            if len(options) > _SHOWN_OPTIONS:
+                shown += f" and {len(options) - _SHOWN_OPTIONS} more"
+            names = _list(ids)
+            subject = f"`{value}` is not a state {names} can have" if len(ids) == 1 else \
+                f"`{value}` is not a state any of {names} can have"
+            close = _nearest(value, options)
+            hint = f" Did you mean `{close}`?" if close else ""
+            ignore = _template_ignore("R302", file) if test.where in ("template", "macro file") else _ignore_hint("R302")
+            msg = (f"{subject}: the options in {config.options_name} are {shown}. HA compares the exact text, so this "
+                   f"{test.where} never matches it.{hint} Use an option, or add {ignore} (HA 2026.12.0 refuses "
+                   "a state outside an enum sensor's or a select's options)")
+            out.append(Finding(file, line, col, "R302", "impossible-state", msg))
     return out
 
 
@@ -1196,6 +1244,7 @@ REGISTRY = (
     ("T101", "native-first-condition", "official", t101),
     ("A201", "route-via-script", "house", a201),
     ("R301", "unknown-entity", "official", r301),
+    ("R302", "impossible-state", "official", r302),
     ("T102", "conversion-needs-default", "official", t102),
     ("T103", "states-dot-state", "official", t103),
     ("T104", "template-mutation", "official", t104),
