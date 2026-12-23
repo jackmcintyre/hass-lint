@@ -1206,10 +1206,9 @@ def state_tests(text: str):
         masked = _mask_strings(block)
         for pattern in (_IS_STATE_TEST, _STATE_CMP, _STATE_CMP_REVERSED):
             for m in pattern.finditer(block):
-                reversed_ = pattern is _STATE_CMP_REVERSED
-                # the match must be code, not text inside a string: its first character survives the mask, and a
-                # leading quote must open a string (the mask blanks what follows it)
-                if masked[m.start()] != block[m.start()] or (reversed_ and masked[: m.start()].count(block[m.start()]) % 2):
+                # The match must be code, not text inside a string: its first character survives the mask. A match
+                # that begins at a string's closing quote follows the opening one, which `_starts` refuses.
+                if masked[m.start()] != block[m.start()]:
                     continue
                 if pattern is not _IS_STATE_TEST and not (_starts(masked[: m.start()]) and _ENDS.match(masked, m.end())):
                     continue

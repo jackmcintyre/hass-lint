@@ -476,6 +476,9 @@ def main(argv=None) -> int:
         print("hass-lint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
     elif cfg.options is None and cfg.enabled("R302"):  # said only to those who already give HA's entity list
         print("hass-lint: no options file given, so R302 impossible-state did not run", file=sys.stderr)
+    if cfg.options == {} and cfg.enabled("R302"):  # a failed export looks like a pass: say it, without failing
+        print(f"hass-lint: note: {cfg.options_name} holds no options, so R302 impossible-state checked nothing",
+              file=sys.stderr)
 
     for f in findings:
         warn = f.severity == "warning"

@@ -6,6 +6,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .walk import ENTITY_ID
+
 KNOWN_KEYS = {"paths", "inventory", "options", "routes", "select", "ignore", "severity", "templates", "dashboards", "integrations"}
 # Off unless selected: K202 is a recommendation HA says it has no plans to enforce, and on
 # older configs it fires on nearly every automation (5,417 times on the Dec 2026 corpus).
@@ -75,7 +77,7 @@ def read_options(path: Path) -> dict[str, list[str]]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         entity, _space, option = line.partition(" ")
-        if "." not in entity or not option:
+        if not ENTITY_ID.fullmatch(entity) or not option:
             raise ConfigError(f"{path}:{n}: expected `<entity_id> <option>`, one option per line")
         out.setdefault(entity.lower(), []).append(option)
     return out

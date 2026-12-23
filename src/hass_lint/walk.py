@@ -107,6 +107,8 @@ class Model:
     calls: list[Call] = field(default_factory=list)
     conds: list[Cond] = field(default_factory=list)
     declared: set[str] = field(default_factory=set)
+    # declared too, but only R302 reads these, so R301 still checks them against the inventory
+    declared_options: set[str] = field(default_factory=set)
     state_tests: list = field(default_factory=list)  # StateTest (R302)
     # entities whose options the config rewrites (input_select.set_options); "*" when which one is not written out
     set_options: set[str] = field(default_factory=set)
@@ -477,8 +479,16 @@ class _Walker:
                     if isinstance(zone, dict) and _is_literal(zone.get("name")):
                         self.declare(f"zone.{slugify(str(zone['name']))}")
             elif domain == "utility_meter" and isinstance(value, dict):
-                for name in value:
+                for name, body in value.items():
                     self.declare(f"sensor.{name}")
+                    if isinstance(body, dict) and body.get("tariffs"):  # HA names its tariff select by the key
+                        self.m.declared_options.add(f"select.{name}".lower())
+            elif domain in ("mqtt", "knx"):  # a list of blocks or one, each `select:` / `sensor:` one entry or a list
+                for block in _as_list(value):
+                    for platform in ("select", "sensor"):
+                        for item in _as_list(block.get(platform) if isinstance(block, dict) else None):
+                            if isinstance(item, dict):
+                                self.declare_for_options(domain, platform, item)
             elif isinstance(value, list):
                 # Legacy platform lists (sensor:, binary_sensor:, light: ...): named entities.
                 for item in value:
@@ -490,6 +500,26 @@ class _Walker:
                                 self.declare(f"{domain}.{object_id}")
                         else:
                             self.declare_entity(domain, item)
+
+    def declare_for_options(self, integration, domain, item):
+        """One `select:` or `sensor:` entry under `mqtt:` or `knx:`, for R302: the ids HA 2026.12.0 can give it from
+        the YAML. `default_entity_id` sets the object id (MQTT ignores its domain, components/mqtt/entity.py
+        `_init_entity_registry`); else the name, after the device's name for MQTT (`_attr_has_entity_name`). An
+        MQTT entry with no `name` is "MQTT Select" / "MQTT Sensor"; with an empty one and no device it is named
+        `mqtt_<unique_id>`."""
+        default = item.get("default_entity_id")
+        if isinstance(default, str) and "." in default:
+            self.m.declared_options.add(f"{domain}.{slugify(default.partition('.')[2])}")
+            return
+        device = item.get("device")
+        device = device.get("name") if isinstance(device, dict) else None
+        name = item.get("name", f"MQTT {domain.title()}" if integration == "mqtt" else None)
+        unique_id = item.get("unique_id")
+        full = " ".join(str(part) for part in (device, name) if isinstance(part, str) and part)
+        if not full and integration == "mqtt" and isinstance(unique_id, str):
+            full = f"mqtt_{unique_id}"
+        if full:
+            self.m.declared_options.add(f"{domain}.{slugify(full)}")
 
     def alert(self, body):
         """Each alert notifier is a call to `notify.<notifier>`."""

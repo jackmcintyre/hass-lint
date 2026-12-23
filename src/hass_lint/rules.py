@@ -464,13 +464,17 @@ def _nearest(value: str, options: list) -> str | None:
     return folded[close[0]] if close else None
 
 
+def _one_line(value: str) -> str:
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in value)
+
+
 def r302(model: Model, config) -> list[Finding]:
     if config.options is None:
         return []
     out = []
     for test in model.state_tests:
         ids = list(dict.fromkeys(test.entity_ids))
-        if any(e not in config.options or e in model.declared or e in model.set_options
+        if any(e not in config.options or e in model.declared or e in model.declared_options or e in model.set_options
                or (e.startswith("input_select.") and "*" in model.set_options) for e in ids):
             continue  # one entity whose states are not known could be the one that has the value
         options = list(dict.fromkeys(o for e in ids for o in config.options[e]))
@@ -482,8 +486,9 @@ def r302(model: Model, config) -> list[Finding]:
             if len(options) > _SHOWN_OPTIONS:
                 shown += f" and {len(options) - _SHOWN_OPTIONS} more"
             names = _list(ids)
-            subject = f"`{value}` is not a state {names} can have" if len(ids) == 1 else \
-                f"`{value}` is not a state any of {names} can have"
+            said = _one_line(value)
+            subject = f"`{said}` is not a state {names} can have" if len(ids) == 1 else \
+                f"`{said}` is not a state any of {names} can have"
             close = _nearest(value, options)
             hint = f" Did you mean `{close}`?" if close else ""
             ignore = _template_ignore("R302", file) if test.where in ("template", "macro file") else _ignore_hint("R302")

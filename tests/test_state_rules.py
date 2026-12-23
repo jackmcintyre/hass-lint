@@ -205,3 +205,122 @@ def test_without_the_file_the_rule_is_off_and_says_so_only_beside_an_inventory(r
     assert (code, lines) == (0, []) and err.count("R302 impossible-state did not run") == 1
     (root / "hass-lint.toml").write_text('paths = ["a.yaml"]\nignore = ["R302"]\n')
     assert "R302" not in run(capsys, "--inventory", "entities.txt")[2]
+
+
+# --- the review of #36 -------------------------------------------------------
+
+SPLIT = "{{ is_state('sensor.dryer', 'End of\n        load') }}"
+
+
+@pytest.mark.parametrize("scalar", [
+    ">-\n        " + SPLIT,
+    ">-\n        {{ states('sensor.dryer') == 'End of\n        load' }}",
+    ">-\n        {{ states('sensor.dryer') in ['Finished',\n        'End of\n        load'] }}",
+    '"' + SPLIT + '"',
+    "'{{ is_state(''sensor.dryer'', ''End of\n        load'') }}'",
+    "x {{ is_state('sensor.dryer', 'End of\n        load') }}",
+    '"{{ is_state(\'sensor.dryer\', \'End of \\\n        load\') }}"',
+    '"{{ is_state(\'sensor.dryer\', \'End of\\\n        \\ load\') }}"',
+    '"{{ is_state(\'sensor.dryer\', \'Fin\\\n        ished\') }}"',
+])
+def test_a_literal_split_over_a_line_is_folded_as_yaml_folds_it(repo, capsys, scalar):
+    repo(f"automation:\n  - id: a\n    triggers: []\n    conditions:\n      - {scalar}\n    actions: []\n")
+    assert run(capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize("scalar, value, at", [
+    ("|-\n        " + SPLIT, "End of\\nload", "6:37"),
+    (">-\n        {{ is_state('sensor.dryer', 'End of\n\n        load') }}", "End of\\nload", "6:37"),
+    ('"{{ is_state(\'sensor.dryer\', \'End of\\nload\') }}"', "End of\\nload", "5:38"),
+    (">-\n        {{ is_state('sensor.dryer', 'End of\n        lode') }}", "End of lode", "6:37"),
+])
+def test_a_line_break_that_yaml_keeps_is_reported_on_one_line(repo, capsys, scalar, value, at):
+    repo(f"automation:\n  - id: a\n    triggers: []\n    conditions:\n      - {scalar}\n    actions: []\n")
+    _, lines, _ = run(capsys)
+    assert len(lines) == 1 and reported(lines) == [f"`{value}`"] and lines[0].startswith(f"a.yaml:{at} ")
+
+
+def test_a_state_from_a_literal_block_with_a_newline_stays_on_one_line(repo, capsys):
+    repo(condition("sensor.dryer", "|\n          Finished"))
+    _, lines, _ = run(capsys)
+    assert len(lines) == 1 and reported(lines) == ["`Finished\\n`"]
+
+
+@pytest.mark.parametrize("declared, entity", [
+    ("utility_meter:\n  Tariff_meter:\n    source: sensor.e\n    tariffs: [peak, shoulder]\n", "select.tariff_meter"),
+    ("utility_meter extra:\n  tariff_meter:\n    name: Something else\n    source: sensor.e\n    tariffs: [peak]\n",
+     "select.tariff_meter"),
+    ("mqtt:\n  - select:\n      name: Wash mode\n      command_topic: x\n      options: [a, b]\n", "select.wash_mode"),
+    ("mqtt:\n  select:\n    - name: Wash mode\n      command_topic: x\n      options: [a, b]\n", "select.wash_mode"),
+    ("mqtt:\n  - sensor:\n      - name: Wash mode\n        state_topic: x\n", "sensor.wash_mode"),
+    ("mqtt extra:\n  - select:\n      name: Other\n      default_entity_id: sensor.wash_mode\n      command_topic: x\n",
+     "select.wash_mode"),
+    ("mqtt:\n  - select:\n      name: Mode\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
+     "select.washer_mode"),
+    ("mqtt:\n  - select:\n      name: null\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
+     "select.washer"),
+    ("mqtt:\n  - select:\n      command_topic: x\n", "select.mqtt_select"),
+    ("mqtt:\n  - select:\n      name: null\n      unique_id: abc 1\n      command_topic: x\n", "select.mqtt_abc_1"),
+    ("knx:\n  select:\n    - name: Wash mode\n      address: 1/1/1\n", "select.wash_mode"),
+    ("knx:\n  select:\n    - default_entity_id: select.wash_mode\n      address: 1/1/1\n", "select.wash_mode"),
+])
+def test_quiet_for_a_select_or_sensor_the_config_declares(repo, capsys, declared, entity):
+    root = repo(declared + condition(entity, "shoulder"))
+    (root / "options.txt").write_text(f"{entity} a\n")
+    assert run(capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize("declared, entity", [
+    ("utility_meter:\n  tariff_meter:\n    source: sensor.e\n", "select.tariff_meter"),
+    ("mqtt:\n  - sensor:\n      name: Wash mode\n      state_topic: x\n", "select.wash_mode"),
+    ("mqtt:\n  - select:\n      name: Wash mode\n      device: {identifiers: [w], name: Washer}\n      command_topic: x\n",
+     "select.wash_mode"),
+])
+def test_a_declaration_of_another_entity_changes_nothing(repo, capsys, declared, entity):
+    root = repo(declared + condition(entity, "shoulder"))
+    (root / "options.txt").write_text(f"{entity} a\n")
+    assert reported(run(capsys)[1]) == ["`shoulder`"]
+
+
+def test_r301_still_checks_what_only_r302_counts_as_declared(repo, capsys):
+    root = repo("mqtt:\n  - select:\n      name: Wash mode\n      command_topic: x\n" + condition("select.wash_mode", "b"))
+    (root / "entities.txt").write_text("sensor.other\n")
+    (root / "hass-lint.toml").write_text('paths = ["a.yaml"]\nselect = ["R"]\n')
+    _, lines, _ = run(capsys, "--inventory", "entities.txt", "--options", "options.txt")
+    assert [line.split()[1] for line in lines] == ["R301"]
+
+
+@pytest.mark.parametrize("content", [
+    "sensor.dryer: Idle\n",
+    "sensor.dryer\tEnd of load\n",
+    "sensor.dryer\tFinished\n",
+    '{"message": "401. Unauthorized"}\n',
+    "<p class=a.b> x\n",
+])
+def test_a_line_that_does_not_start_with_an_entity_id_is_exit_2(repo, capsys, content):
+    root = repo(condition("sensor.dryer", "Finished"))
+    (root / "other.txt").write_text("# a comment\n" + content)
+    code, lines, err = run(capsys, "--options", "other.txt")
+    assert code == 2 and not lines and "other.txt:2: expected" in err
+
+
+@pytest.mark.parametrize("content", ["", "# nothing was exported\n\n"])
+def test_a_file_with_no_options_is_said_and_does_not_fail_the_run(repo, capsys, content):
+    root = repo(condition("sensor.dryer", "Running"))
+    (root / "options.txt").write_text(content)
+    code, lines, err = run(capsys)
+    assert (code, lines) == (0, []) and "options.txt holds no options, so R302 impossible-state checked nothing" in err
+
+
+def test_one_templated_entity_beside_a_literal_one_quiets_the_test(repo, capsys):
+    repo(condition("[sensor.dryer, '{{ x }}']", "Running"))
+    assert run(capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize("template", [
+    "{{ f('a', ' == states(\\\"sensor.dryer\\\")') }}",
+    "{{ f('a', ' == states(\"sensor.dryer\")') }}",
+])
+def test_a_comparison_written_after_a_strings_closing_quote_is_not_read(repo, capsys, template):
+    repo(templated(template))
+    assert run(capsys)[:2] == (0, [])

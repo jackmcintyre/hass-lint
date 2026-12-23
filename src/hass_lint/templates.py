@@ -271,9 +271,14 @@ def scan(loaded: list, files: dict) -> Scanned:
             imp.at_import = owner | {n for n, a, b in sets if a < imp.offset < b}
             imp.line, imp.col = place(*pos(imp.offset))
             out.imports.append(imp)
-        for entity, found in beyond.state_tests(text):
+        # The literals come from the value YAML gives HA, with line breaks folded as YAML folds them; the text as
+        # written only says where each one is. If the two do not line up, a finding points at the string's start.
+        tests, written = list(beyond.state_tests(str(s))), list(beyond.state_tests(text))
+        lined_up = [(e, len(v)) for e, v in tests] == [(e, len(v)) for e, v in written]
+        for i, (entity, literals) in enumerate(tests):
+            at = [place(*pos(offset)) for offset, _ in written[i][1]] if lined_up else [(s.line, s.col)] * len(literals)
             out.state_tests.append(
-                StateTest([entity], [(value, rel, *place(*pos(offset))) for offset, value in found], "template"))
+                StateTest([entity], [(value, rel, *where_) for (_, value), where_ in zip(literals, at)], "template"))
         for u in beyond.scan_usages(text):
             line, col = place(*pos(u.offset))
             out.usages.append((u.code, rel, line, col, u.detail))
