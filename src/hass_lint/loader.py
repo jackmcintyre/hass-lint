@@ -219,12 +219,13 @@ class Tree:
         return data
 
     def _parse(self, text: str, path: Path, rel: str):
-        loader = _Loader(text)
+        loader = None
         spans = []
         outer, self._doc = self._doc, {}  # includes are parsed inside this one: each file keeps its own
         outer_path, self._building = self._building, set()
         try:
             try:
+                loader = _Loader(text)  # reads the text too: a control character raises here
                 node = loader.get_single_node()
                 if node is None:
                     return None, spans
@@ -237,7 +238,8 @@ class Tree:
                 raise LoadError(f"{where}: does not parse ({type(err).__name__})") from None
         finally:
             self._doc, self._building = outer, outer_path
-            loader.dispose()
+            if loader:
+                loader.dispose()
 
     def _record_mappings(self, root):
         """Which keys each mapping of this file writes itself, before any merge is flattened: flattening a

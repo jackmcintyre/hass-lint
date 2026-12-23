@@ -283,8 +283,8 @@ def _roots(cfg, paths):
                 blueprints.setdefault(tree.rel(f), (str(meta["domain"]), data))
             else:  # another domain: read as any other file, which checks its templates
                 roots.append((tree.rel(f), data))
-                tree.notes.append(f"{tree.rel(f)}: only its templates are checked (automation and script blueprints are "
-                                  f"checked in full)")
+                tree.notes.append(f"{tree.rel(f)}: not checked as a blueprint (only automation and script blueprints "
+                                  f"are); read as an ordinary YAML file")
         trees.append(tree)
     return trees, roots, [(f, kind, data) for f, (kind, data) in blueprints.items()], config_dirs, integ_dirs
 
