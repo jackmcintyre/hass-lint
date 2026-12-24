@@ -1599,11 +1599,10 @@ CASES += [
     _t107("equal to a number", f"{{{{ {_P} == 5 }}}}", f"{{{{ {_P} == '5' }}}}"),
     _t107("in a list of numbers", f"{{{{ {_P} in [1, 2] }}}}", f"{{{{ {_P} in ['1', '2'] }}}}"),
     _t107("repeated by *", f"{{{{ {_P} * 2 }}}}", f"{{{{ {_P} ~ 2 }}}}"),
+    _t107("times minus one", f"{{{{ {_P} * -1 }}}}", f"{{{{ {_P} * +1 }}}}"),
     _t107("states.x.y.state", "{{ states.sensor.recall_power.state > 20 }}",
           "{{ states.sensor.recall_power.attributes.level > 20 }}"),
     _t107("this.state", "{{ this.state > 20 }}", "{{ this.attributes.level > 20 }}"),
     _t107("trigger.to_state.state", "{{ trigger.to_state.state - 1 }}", "{{ trigger.to_state.attributes.level - 1 }}"),
-    _t107("through set", f"{{% set v = {_P} %}}{{{{ v > 20 }}}}",
-          f"{{% set v = {_P} %}}{{% set v = v | float(0) %}}{{{{ v > 20 }}}}"),
     Case("T107", "macro", "a state in a macro", macro("{{ states('sensor.recall_power') > 3 }}"), macro("{{ x > 3 }}")),
 ]

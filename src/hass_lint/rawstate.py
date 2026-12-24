@@ -5,8 +5,8 @@ Jinja's operator precedence (`states(x) + 5 | float` converts the 5, not the sta
 Jinja parses it (jinja2/parser.py, 3.1) and each part is given a kind. Only two certain kinds meet in a finding: a raw state,
 and a number. Everything else is unknown, and an expression this cannot parse is left alone.
 
-`{% set %}` and `{% with %}` are followed block by block, with Jinja's scoping: a `for`, `macro`, `with`, `call`, `filter` or
-`block` keeps what is set inside it, and after an `if` a name has a kind only when every branch leaves it with that kind.
+Only a state used where it is read counts: a name the template sets (`{% set %}`, `{% with %}`, a loop variable, a macro
+argument) is unknown, and one called `states`, `this`, `trigger`, `float` or `int` is not HA's from there on.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ _TOKEN = re.compile(
 )
 _ORDER = ("<", "<=", ">", ">=", "==", "!=")
 _NUMBER_TESTS = ("number", "float", "integer")
-# `input_text` and `text` states can hold a `%s` format, so `%` on one may be meant.
+# `input_text` and `text` states can hold a `%s` format or a character to repeat, so `%` and `*` on one may be meant.
 _TEXT_ENTITY = re.compile(r"['\".](?:input_)?text\.")
 
 
@@ -38,30 +38,19 @@ class _Val:
     kind: str = "unknown"  # raw, number, numbers (a list of them), literal, states, domain, object (a state), trigger
     start: int = 0
     end: int = 0
-    read: str = ""  # a raw state: how the template reads it
-    via: tuple = ()  # the `{% set %}` names it passes through, outermost first
+    literal: str = ""  # a number as written, without a minus
     num: str = ""  # a number: int or float, when that is known
 
 
 _UNKNOWN = _Val()
 _BUILTINS = {"states": _Val("states"), "this": _Val("object"), "trigger": _Val("trigger")}
-
-
-def _look(env: dict, name: str) -> _Val:
-    return env.get(name) or _BUILTINS.get(name, _UNKNOWN)
-
-
-def _join(values: list) -> _Val:
-    """What a value is when it may be any of `values`."""
-    first = values[0]
-    if any(v.kind != first.kind for v in values):
-        return _UNKNOWN
-    return first if all(v.num == first.num for v in values) else replace(first, num="")
+# The names above and the two conversion functions: a template that binds one has its own.
+_HA_NAMES = frozenset((*_BUILTINS, "float", "int"))
 
 
 class _Parser:
-    def __init__(self, text: str, start: int, end: int, env: dict, hits: list, tested: set):
-        self.text, self.env, self.hits, self.tested = text, env, hits, tested
+    def __init__(self, text: str, start: int, end: int, shadowed: set, hits: list, tested: set):
+        self.text, self.shadowed, self.hits, self.tested = text, shadowed, hits, tested
         self.toks, at = [], start
         while at < end:
             m = _TOKEN.match(text, at, end)
@@ -125,7 +114,9 @@ class _Parser:
         while self.skip("if"):
             self.or_()
             other = self.expr() if self.skip("else") else _UNKNOWN
-            value = self.span(_join([value, other]), start)
+            same = value.kind == other.kind
+            value = self.span(replace(value, literal="", num=value.num if value.num == other.num else "")
+                              if same else _UNKNOWN, start)
         return value
 
     def tuple_(self) -> _Val:
@@ -215,9 +206,13 @@ class _Parser:
     def unary(self, with_filter: bool = True) -> _Val:
         start = self.here()
         if self.peek() in ("-", "+"):
-            self.take()
+            minus = self.take() == "-"
             inner = self.unary(False)
-            value = self.span(inner if inner.kind == "number" else _UNKNOWN, start)
+            if inner.kind != "number":
+                inner = _UNKNOWN
+            elif minus:
+                inner = replace(inner, literal="")  # `x * -1` is not `x * 1`
+            value = self.span(inner, start)
         else:
             value = self.primary()
         value = self.postfix(value, start)
@@ -232,16 +227,14 @@ class _Parser:
         if kind == "num":
             text = self.take().lower()
             num = "float" if not text.startswith("0x") and ("." in text or "e" in text) else "int"
-            return self.span(_Val("number", num=num, read=text), start)
+            return self.span(_Val("number", num=num, literal=text), start)
         if kind == "name":
             name = self.take()
             if name in ("true", "false", "True", "False", "none", "None"):
                 return self.span(_Val("literal"), start)
-            value = _look(self.env, name)
-            if value.kind == "raw":
-                value = replace(value, via=(name, *value.via))
-            elif name in ("float", "int") and name not in self.env:
-                value = _Val(name)  # the function
+            if name in self.shadowed:
+                return self.span(_UNKNOWN, start)
+            value = _Val(name) if name in ("float", "int") else _BUILTINS.get(name, _UNKNOWN)  # the functions
             return self.span(value, start)
         if self.skip("("):
             if self.skip(")"):
@@ -390,130 +383,76 @@ class _Parser:
             self.hit(op, right, left)
 
     def hit(self, op: str, raw: _Val, other: _Val):
-        read = raw.read or _flat_read(self.text[raw.start : raw.end])
-        if op == "*" and other.read == "1":
+        read = re.sub(r"\s+", " ", self.text[raw.start : raw.end])
+        if op == "*" and other.literal == "1":
             return  # `x * 1` is the same text
-        if op == "%" and _TEXT_ENTITY.search(read):
+        if op in ("*", "%") and _TEXT_ENTITY.search(read):
             return
-        self.hits.append((raw.start, self.src(raw), (op, read, raw.via, other.num)))
+        self.hits.append((raw.start, self.src(raw), (op, read, other.num)))
 
 
-def _flat_read(written: str) -> str:
-    return re.sub(r"\s+", " ", written)
-
-
-def _read(value: _Val, text: str) -> _Val:
-    """A raw value as it is stored under a name: with the text that read it."""
-    if value.kind != "raw" or value.read:
-        return value
-    return replace(value, read=_flat_read(text[value.start : value.end]))
+def _bound(tokens: list) -> set:
+    """The names of `_HA_NAMES` a `set`, `with`, `for`, `macro`, `call` or `import` tag may bind."""
+    words = [t[1] for t in tokens]
+    word, end = words[0], len(words)
+    if word == "set" and "=" in words:
+        end = words.index("=")
+    elif word == "for" and "in" in words:
+        end = words.index("in")
+    found = set(words[1:2]) if word == "macro" else set()
+    for k in range(1, end):
+        # `this.x`, `states('a')` and `x | float` read the name; they do not bind it
+        if words[k - 1] not in (".", "|") and words[k + 1 : k + 2] not in (["."], ["("], ["["]):
+            found.add(words[k])
+    return found & _HA_NAMES
 
 
 def usages(text: str) -> list[beyond.Usage]:
-    hits, tested = [], set()
-    env: dict = {}
-    frames: list = []  # [kind, env before the block, envs at the end of each `if` branch, has an else, bound at the end]
+    hits, tested, shadowed = [], set(), set()
     for a, b in beyond._blocks(text):
         statement = text[a - 1] == "%"
+        if text[b : b + 2] != ("%}" if statement else "}}"):
+            continue  # never closed: HA does not load it
         if a < b and text[a] in "-+":  # whitespace control
             a += 1
         if a < b and text[b - 1] in "-+":
             b -= 1
         mark = len(hits)
         try:
-            p = _Parser(text, a, b, env, hits, tested)
+            p = _Parser(text, a, b, shadowed, hits, tested)
             if not statement:
                 p.tuple_()
                 p.done()
                 continue
             word = p.name()
-            top = frames[-1] if frames else None
-            if word in ("if", "elif"):
-                if word == "if":
-                    frames.append(["if", dict(env), [], False, ()])
-                elif top and top[0] == "if":
-                    top[2].append(env)
-                    env = p.env = dict(top[1])
-                p.expr()
+            if word in ("set", "with", "for", "macro", "call", "from", "import"):
+                shadowed |= _bound(p.toks)
+            if word in ("if", "elif", "do"):
+                p.tuple_()
                 p.done()
-            elif word == "else" and top:
-                if top[0] == "if":
-                    top[2].append(env)
-                    top[3] = True
-                env = dict(top[1])
-            elif word == "endif" and top and top[0] == "if":
-                frames.pop()
-                ends = [*top[2], env] + ([] if top[3] else [top[1]])
-                env = {n: _join([_look(e, n) for e in ends]) for n in set().union(*ends)}
-            elif word.startswith("end") and top and top[0] == word[3:]:
-                frames.pop()
-                env = dict(top[1])
-                env.update(dict.fromkeys(top[4], _UNKNOWN))
             elif word == "set":
-                names = [p.name()]
-                dotted = p.skip(".")
-                if dotted:
-                    p.name()
-                while p.skip(","):
-                    names.append(p.name())
-                if p.skip("="):
-                    stored = _UNKNOWN
-                    try:
-                        value = p.tuple_()
-                        p.done()
-                        if len(names) == 1:
-                            stored = _read(value, text)
-                    finally:
-                        if not dotted:  # `set ns.x = ...` leaves `ns` what it was
-                            env.update(dict.fromkeys(names, stored))
-                else:  # `{% set x %}...{% endset %}`: x is what the block renders
-                    frames.append(["set", dict(env), [], False, tuple(names)])
+                while p.kind() == "name" or p.peek() in (",", "(", ")", "."):
+                    p.i += 1
+                if p.skip("="):  # not `{% set x %}...{% endset %}`
+                    p.tuple_()
+                    p.done()
             elif word == "with":
-                frames.append(["with", dict(env), [], False, ()])
-                bound = {}
-                try:
-                    while p.i < len(p.toks):
-                        name = p.name()
-                        bound[name] = _UNKNOWN
-                        p.take("=")
-                        bound[name] = _read(p.expr(), text)
-                        p.skip(",")
-                finally:
-                    env.update(bound)  # after the values: each is read in the scope outside
+                while p.i < len(p.toks):
+                    while p.kind() == "name" or p.peek() in (",", "(", ")"):
+                        p.i += 1
+                    p.take("=")
+                    p.expr()
+                    p.skip(",")
             elif word == "for":
-                frames.append(["for", dict(env), [], False, ()])
-                targets = []
-                while p.peek() != "in":
-                    if p.kind() == "name":
-                        targets.append(p.name())
-                    else:
-                        p.take()
+                while p.peek() not in ("in", ""):
+                    p.i += 1
                 p.take("in")
-                env.update(dict.fromkeys([*targets, "loop"], _UNKNOWN))
-                masked = beyond._mask_strings(text[a:b])
-                loop = beyond._FOR.fullmatch(masked)
-                if loop and len(targets) == 1 and beyond._state_sequence(loop.group(2), text[a + loop.start(2) : a + loop.end(2)]):
-                    env[targets[0]] = _Val("object")
                 p.or_()
                 while p.skip(",") and p.i < len(p.toks):
                     p.or_()
                 if p.skip("if"):
                     p.expr()
                 p.skip("recursive")
-                p.done()
-            elif word == "macro":
-                env.pop(p.name(), None)
-                frames.append(["macro", dict(env), [], False, ()])
-                env = dict.fromkeys(env, _UNKNOWN)
-                env.update(dict.fromkeys((t[1] for t in p.toks[p.i :] if t[0] == "name"), _UNKNOWN))
-            elif word in ("call", "filter", "block", "autoescape"):
-                frames.append([word, dict(env), [], False, ()])
-                if word == "call" and p.peek() == "(":
-                    env.update(dict.fromkeys((n.strip() for n in text[a:b].split("(", 1)[1].split(")", 1)[0].split(",")), _UNKNOWN))
-            elif word in ("from", "import"):
-                env.update(dict.fromkeys((t[1] for t in p.toks[p.i :] if t[0] == "name"), _UNKNOWN))
-            elif word == "do":
-                p.tuple_()
                 p.done()
         except (_Bail, RecursionError):
             del hits[mark:]  # not read to the end, so how its parts bind is not known

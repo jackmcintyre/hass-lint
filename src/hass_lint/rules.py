@@ -550,11 +550,24 @@ def _raw_outcome(op: str, state: str, num: str) -> str:
         return (f"`{op}` looks for {state}, which is text, in a list of numbers, so it is "
                 f"{'never' if op == 'in' else 'always'} true")
     if op == "*":
-        repeats, raises = "repeats the text instead of multiplying (`'5' * 2` is `'55'`)", "raises a TypeError"
+        repeats = "repeats the text instead of multiplying (`'5' * 2` is `'55'`; zero or less gives `''`)"
+        raises = "raises a TypeError"
         does = repeats if num == "int" else raises if num == "float" else \
             f"{repeats} with a whole number and {raises} with a decimal"
         return f"`*` with {state}, which is text, and a number {does}"
     return f"`{op}` with {state}, which is text, and a number: {_RAISES}"
+
+
+def _raw_advice(op: str, read: str, file: str) -> str:
+    unit = ", and drop `with_unit`, which adds text `float` cannot read" if "with_unit" in read else ""
+    convert = (f"convert the state first, with `| float(<default>)` directly after it (a filter binds only to the "
+               f"value before it){unit}; choose the default for what should happen when the entity is unavailable "
+               f"or unknown")
+    if op in ("==", "!=", "<", "<=", ">", ">=", "in", "not in"):  # the state may be `on`, which `float` cannot read
+        convert = f"If the state is a number, {convert}. If it is text such as `on`, compare it with that text instead"
+    else:
+        convert = convert[0].upper() + convert[1:]
+    return (f"{convert}. To keep it, add {_template_ignore('T107', file)} ({_ERRORS_PAGE})")
 
 
 def t107(model: Model, _config) -> list[Finding]:
@@ -562,15 +575,12 @@ def t107(model: Model, _config) -> list[Finding]:
     for code, file, line, col, detail in model.usages:
         if code != "T107":
             continue
-        op, read, via, num = detail
-        state = f"the state `{read}`" + (f" (through `{{% set {' -> '.join(via)} %}}`)" if via else "")
-        unit = ", and drop `with_unit`, which adds text `float` cannot read" if "with_unit" in read else ""
-        if "default=" in read:
-            unit += ", and give `default` to `float`: `states()` does not take it"
-        msg = (f"{_raw_outcome(op, state, num)}. Convert the state first, with `| float(<default>)` directly after "
-               f"it (a filter binds only to the value before it){unit}; choose the default for what should happen "
-               f"when the entity is unavailable or unknown. To keep it, add {_template_ignore('T107', file)} "
-               f"({_ERRORS_PAGE})")
+        op, read, num = detail
+        outcome = _raw_outcome(op, f"the state `{read}`", num)
+        if "default=" in read:  # `states()` refuses it, whatever is done with the result
+            outcome = (f"`states()` takes no `default`, so `{read}` raises a TypeError; give the default to `float`, "
+                       f"as the state is text")
+        msg = f"{outcome}. {_raw_advice(op, read, file)}"
         out.append(Finding(file, line, col, "T107", "raw-state-as-number", msg))
     return out
 

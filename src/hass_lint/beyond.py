@@ -83,7 +83,7 @@ def _blocks(text: str):
                 elif text.startswith(close, j):
                     break
                 j += 1
-            yield i + 2, j
+            yield i + 2, min(j, n)  # a backslash at the very end of an open quote steps past the text
             i = j + 2
             continue
         i += 1
@@ -1519,7 +1519,7 @@ class Usage:
 
     code: str
     offset: int
-    detail: str | tuple  # T107: (operator, the state read, the set names, int or float)
+    detail: str | tuple  # T107: (operator, the state read, int or float)
 
 
 def scan_usages(text: str) -> list[Usage]:
