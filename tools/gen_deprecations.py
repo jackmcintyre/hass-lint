@@ -1,10 +1,15 @@
-"""Generate src/hass_lint/deprecations.py from an extract.json.
+"""Generate src/hass_lint/deprecations.py from an extract.json and core's template const.py.
 
 extract.json is the output of `method/extract.py`, which reads one tagged Home
 Assistant core release (and the docs) and lists what core raises, renames or
 removes. Rerun on each HA release:
 
-    python3 -I tools/gen_deprecations.py <run-dir>/extract.json > src/hass_lint/deprecations.py
+    git -C <core> show <tag>:homeassistant/components/template/const.py > <run-dir>/template_const.py
+    python3 -I tools/gen_deprecations.py <run-dir>/extract.json <run-dir>/template_const.py \\
+        > src/hass_lint/deprecations.py
+
+The extract does not list the options core requires an action or each other for, so those two tables
+are read from const.py itself (parsed, never imported), at the same tag as the extract.
 
 Nothing here is typed by hand: every option, replacement, deadline and repair
 title comes from the extract. The script stops with an error when an item it
@@ -13,6 +18,7 @@ expects is missing, so a release that changes them is noticed, not skipped.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -41,7 +47,64 @@ def pairs(text: str) -> dict:
     return dict(p.strip().split("->", 1) for p in body.split(","))
 
 
-def main(path: str) -> None:
+TEMPLATE_CONST = "homeassistant/components/template/const.py"
+
+
+def template_requirements(source: str, titles: dict) -> tuple[list, list]:
+    """The options core only accepts with their action (D104), from the two kinds of deprecation in
+    const.py: `DeprecatedTemplateOptions(requires_mapped_option=True)` and
+    `IncompleteTemplateOptionGroup`. Every entry of either class has to be a plain `NAME = Class(...)`
+    at module level: an annotated or inline one is an error, so none is left out unnoticed."""
+    tree = ast.parse(source)
+    tables, calls, plain = {}, [], set()
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)):
+            continue
+        name = node.targets[0].id
+        if isinstance(node.value, ast.Dict):
+            tables[name] = node
+        elif isinstance(node.value, ast.Call):
+            plain.add(node.value)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("DeprecatedTemplateOptions", "IncompleteTemplateOptionGroup")):
+            continue
+        if node not in plain:
+            fail(f"{TEMPLATE_CONST}:{node.lineno}: {node.func.id} not as a plain `NAME = ...` assignment")
+        calls.append((node.func.id, node.lineno, {k.arg: k.value for k in node.keywords}))
+    actions, groups = [], []
+    for kind, line, args in calls:
+        wanted = kind == "IncompleteTemplateOptionGroup" or (
+            "requires_mapped_option" in args and ast.literal_eval(args["requires_mapped_option"]))
+        if not wanted:
+            continue
+        parent = args.get("parent_option")
+        if parent is not None and not (isinstance(parent, ast.Constant) and parent.value is None):
+            fail(f"{TEMPLATE_CONST}:{line}: parent_option, which D104 does not handle")
+        key = f"template.{ast.literal_eval(args['translation_key'])}"
+        if key not in titles:
+            fail(f"no repair {key}")
+        item = {
+            "domain": args["platform"].attr.lower(),
+            "breaks": ast.literal_eval(args["breaks_in_ha_version"]),
+            "repair": titles[key],
+        }
+        if kind == "IncompleteTemplateOptionGroup":
+            item["options"] = ast.literal_eval(args["options"])
+            item["list_option"] = ast.literal_eval(args["list_option"])
+            groups.append({**item, "ref": f"{TEMPLATE_CONST}:{line}"})
+        else:
+            table = tables.get(getattr(args["options"], "id", None))
+            if table is None:
+                fail(f"{TEMPLATE_CONST}:{line}: its options are not a plain `NAME = {{...}}` table")
+            item["actions"] = ast.literal_eval(table.value)
+            actions.append({**item, "ref": f"{TEMPLATE_CONST}:{table.lineno}"})
+    if not actions or not groups:
+        fail("no required actions or option groups found in const.py")
+    return actions, groups
+
+
+def main(path: str, const_path: str) -> None:
     data = json.load(open(path))
     meta, items = data["meta"], data["items"]
     titles = repair_titles(items)
@@ -108,10 +171,13 @@ def main(path: str) -> None:
         fail(f"no repair {actions_key}")
     actions = {"repair": titles[actions_key], "breaks": None, "ref": f"homeassistant/components/template/strings.json#issues.{actions_key.split('.', 1)[1]}"}
 
+    with open(const_path, encoding="utf-8") as fh:
+        required_actions, option_groups = template_requirements(fh.read(), titles)
+
     print('"""Deprecations with a deadline, generated from Home Assistant core. Do not edit.')
     print()
     print(f"Generated by tools/gen_deprecations.py from method/extract.py output for core {meta['core_version']}")
-    print(f'(core {meta["core"][:12]}). Rerun both on each HA release."""')
+    print(f'(core {meta["core"][:12]}), and core\'s components/template/const.py. Rerun both on each HA release."""')
     print()
     print(f"CORE_VERSION = {meta['core_version']!r}")
     print(f"TRIGGER_BEHAVIOR = {behavior!r}")
@@ -120,9 +186,14 @@ def main(path: str) -> None:
         print(f"    {opt!r},")
     print("]")
     print(f"TEMPLATE_ACTIONS_WITHOUT_TRIGGER = {actions!r}")
+    for name, table in (("TEMPLATE_REQUIRED_ACTIONS", required_actions), ("TEMPLATE_OPTION_GROUPS", option_groups)):
+        print(f"{name} = [")
+        for item in sorted(table, key=lambda o: o["domain"]):
+            print(f"    {item!r},")
+        print("]")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        fail("usage: gen_deprecations.py <extract.json>")
-    main(sys.argv[1])
+    if len(sys.argv) != 3:
+        fail("usage: gen_deprecations.py <extract.json> <core template const.py>")
+    main(sys.argv[1], sys.argv[2])

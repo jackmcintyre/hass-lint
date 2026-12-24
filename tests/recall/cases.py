@@ -143,6 +143,19 @@ CASES = [
     Case("D102", "template", "light temperature in mireds",
          "- light:\n    - name: Recall lamp\n      temperature: \"{{ 300 }}\"\n",
          "- light:\n    - name: Recall lamp\n      level: \"{{ 128 }}\"\n"),
+    # --- D104 incomplete-template-options ---------------------------------------------------
+    Case("D104", "template", "light option without its action",
+         "- light:\n    - name: Recall D104\n      level: \"{{ 1 }}\"\n      turn_on: []\n      turn_off: []\n",
+         "- light:\n    - name: Recall D104\n      level: \"{{ 1 }}\"\n      set_level: []\n      turn_on: []\n      turn_off: []\n"),
+    Case("D104", "template", "cover tilt without its action",
+         "- cover:\n    - name: Recall D104\n      open_cover: []\n      close_cover: []\n      tilt: \"{{ 1 }}\"\n",
+         "- cover:\n    - name: Recall D104\n      open_cover: []\n      close_cover: []\n      set_cover_tilt_position: []\n"),
+    Case("D104", "template", "fan preset mode with an empty list",
+         "- fan:\n    - name: Recall D104\n      preset_mode: \"{{ 'a' }}\"\n      preset_modes: []\n      set_preset_mode: []\n      turn_on: []\n      turn_off: []\n",
+         "- fan:\n    - name: Recall D104\n      preset_mode: \"{{ 'a' }}\"\n      preset_modes: [a]\n      set_preset_mode: []\n      turn_on: []\n      turn_off: []\n"),
+    Case("D104", "template", "vacuum fan speeds without the action",
+         "- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  vacuum:\n    - name: Recall D104\n      fan_speeds: [a]\n      start: []\n",
+         "- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  vacuum:\n    - name: Recall D104\n      fan_speeds: []\n      start: []\n"),
     # --- D103 template-actions-need-trigger -------------------------------------------------
     Case("D103", "template", "actions with no triggers",
          "- actions:\n    - action: light.turn_on\n      target:\n        entity_id: light.recall_a\n  sensor:\n    - name: Recall D103\n      state: \"{{ 1 }}\"\n",
@@ -1345,7 +1358,7 @@ CASES += [
 # docs, `trigger` exists only where a trigger runs (an automation, a trigger-based template entity), and
 # `this` in automations, template entities and (HA core) scripts; `with context` cannot help elsewhere. A
 # template trigger renders before any trigger has run: in an automation it has `this` and the trigger_variables
-# (core components/automation/entity.py:840-859), in a template block the trigger_variables only
+# (core components/automation/entity.py:831-844), in a template block the trigger_variables only
 # (components/template/coordinator.py:140-156).
 NO_MACRO_FILE = ("macro_file",)
 NO_TRIGGER = ("macro_file", "template_entity", "script", "automation_trigger", "block_trigger")

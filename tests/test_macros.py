@@ -396,7 +396,7 @@ TRIGGER_IMPORT = "{% from 'names.jinja' import state, tv %}{{ state() ~ tv() }}"
 
 
 def test_an_automation_template_trigger_has_this_and_trigger_variables(repo, capsys):
-    # Core components/automation/entity.py:840-859: trigger_variables are rendered over {"this": this}.
+    # Core components/automation/entity.py:831-844: trigger_variables are rendered over {"this": this}.
     repo({"configuration.yaml": f"""
         automation:
           - id: a
