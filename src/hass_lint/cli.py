@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, beyond, docscan, integrations, loader, macros, templates
+from . import __version__, beyond, docscan, integrations, loader, macros, rawstate, templates
 from . import config as config_mod
 from .rules import CODES, REGISTRY, Finding
 from .walk import StateTest, walk
@@ -181,7 +181,8 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
         model.refs += refs
         model.conversions += conversions
         pos = beyond.line_col(text)
-        model.usages += [(u.code, rel, *pos(u.offset), u.detail) for u in beyond.scan_usages(text)]
+        usages = beyond.scan_usages(text) + rawstate.usages(text)
+        model.usages += [(u.code, rel, *pos(u.offset), u.detail) for u in usages]
         model.state_tests += [StateTest([entity], [(value, rel, *pos(offset)) for offset, value in found], "macro file")
                               for entity, found in beyond.state_tests(text)]
         read[f] = macros.macro_file(text)

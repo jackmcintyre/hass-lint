@@ -83,7 +83,7 @@ def _blocks(text: str):
                 elif text.startswith(close, j):
                     break
                 j += 1
-            yield i + 2, j
+            yield i + 2, min(j, n)  # a backslash at the very end of an open quote steps past the text
             i = j + 2
             continue
         i += 1
@@ -1515,11 +1515,11 @@ _MUTATE = re.compile(r"(?<=[\w)\]])\s*\.\s*(" + "|".join(sorted(MUTATORS, key=le
 
 @dataclass
 class Usage:
-    """A T103 or T104 finding in a template: the offset is into the scanned text."""
+    """A T103, T104 or T107 finding in a template: the offset is into the scanned text."""
 
     code: str
     offset: int
-    detail: str
+    detail: str | tuple  # T107: (operator, the state read, int or float)
 
 
 def scan_usages(text: str) -> list[Usage]:
