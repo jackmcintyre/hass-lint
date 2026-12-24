@@ -905,6 +905,27 @@ def k204(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- K205 boolean-in-mode-list -------------------------------------------------------
+# What HA does with one: docscan.py. A warning while the false-alarm rate is untested: a custom card may read these
+# keys its own way.
+
+
+def k205(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, detail in model.usages:
+        if code != "K205":
+            continue
+        key, found = detail
+        written = " and ".join(f"`{value}`" for value in found)
+        msg = (f"`{key}` holds the boolean {written}: YAML reads an unquoted `off`, `on`, `no` or `yes` as one, and no "
+               f"mode is a boolean. A card feature draws no button for it, and an MQTT or template entity gets a mode "
+               f"that cannot be selected. Quote the word, such as `'off'` (HA frontend "
+               f"card-features/common/filter-modes.ts; HA core {dep.CORE_VERSION} components/climate/entity.py:455-466, "
+               f"components/fan/entity.py:129-136)")
+        out.append(Finding(file, line, col, "K205", "boolean-in-mode-list", msg, "warning"))
+    return out
+
+
 # --- L101 unknown-playback-control -------------------------------------------------------
 # Official: home-assistant/frontend, src/panels/lovelace/card-features/types.ts, MEDIA_PLAYER_PLAYBACK_CONTROLS:
 # a `media-player-playback` card feature takes `controls:` names from that list (docscan.PLAYBACK_CONTROLS, read
@@ -1565,6 +1586,7 @@ REGISTRY = (
     ("K202", "legacy-keys", "official", k202),
     ("K203", "duplicate-key", "official", k203),
     ("K204", "script-turn-on-data", "official", k204),
+    ("K205", "boolean-in-mode-list", "official", k205),
     ("L101", "unknown-playback-control", "official", l101),
     ("L102", "unknown-icon", "official", l102),
     ("S101", "reload-cancels-for", "official", s101),

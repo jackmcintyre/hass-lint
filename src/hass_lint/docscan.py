@@ -1,4 +1,4 @@
-"""What the structural rules read in every loaded YAML document (K203, K204, L101, L102, R303, D105).
+"""What the structural rules read in every loaded YAML document (K203, K204, K205, L101, L102, R303, D105).
 
 A document is the data the loader built for one file: configuration.yaml with its includes
 resolved, a package, a blueprint, a YAML dashboard or a storage-mode dashboard. The scans look at
@@ -76,6 +76,14 @@ def _unknown_icons(node: dict, here: tuple):
             yield ("L102", *_where(value, here[0], here[1:]), (str(value).strip(), m.group(1)))
 
 
+# --- K205 boolean-in-mode-list --------------------------------------------------------
+# Official: YAML 1.1 reads an unquoted `off` or `on` as a boolean, and HA's lists of modes are text. A card feature
+# keeps only the configured modes the entity has (frontend card-features/common/filter-modes.ts, tag 20261125.7).
+# MQTT and template platforms take the list as it is (`probatio.EnsureList()`: components/mqtt/climate.py:259 and
+# :326, mqtt/fan.py:149, template/fan.py:85), and the entity then has a mode no call can name.
+MODE_KEYS = ("hvac_modes", "fan_modes", "preset_modes", "swing_modes")
+
+
 def _templated(value) -> bool:
     return isinstance(value, str) and ("{{" in value or "{%" in value or "{#" in value)
 
@@ -117,12 +125,17 @@ def _script_call(node: dict) -> str | None:
 
 
 def scan(documents) -> list[tuple]:
-    """K204, L101, L102, R303 and D105 usages in `documents`: (relative path, loaded data) pairs."""
+    """K204, K205, L101, L102, R303 and D105 usages in `documents`: (relative path, loaded data) pairs."""
     out = []
     for rel, root in documents:
         for node in _mappings(root):
             here = _where(node, rel, (0, 0))
             out += _unknown_icons(node, here)
+            for key in MODE_KEYS:
+                modes = node.get(key)
+                if isinstance(modes, list) and any(isinstance(mode, bool) for mode in modes):
+                    found = sorted({_shown(mode) for mode in modes if isinstance(mode, bool)})
+                    out.append(("K205", *_where(modes, here[0], here[1:]), (key, found)))
             name = _script_call(node)
             if name:
                 for data_key in DATA_KEYS:

@@ -2,6 +2,7 @@
 
 ## 0.13.0 (unreleased)
 
+- New rule K205 `boolean-in-mode-list` ([#48](https://github.com/jackmcintyre/hass-lint/issues/48)): a `true` or `false` in `hvac_modes`, `fan_modes`, `preset_modes` or `swing_modes`, from an unquoted `off` or `on`. A warning by default.
 - New rule L102 `unknown-icon` ([#46](https://github.com/jackmcintyre/hass-lint/issues/46)): a literal `mdi:` name Home Assistant does not draw, so the icon is an empty space. The list is built by `tools/gen_mdi_icons.py <HA version>` from the frontend that release pins, and the message names the versions. A warning by default.
 - New rule S105 `reload-resets-for` ([#44](https://github.com/jackmcintyre/hass-lint/issues/44)): a `for:` on a `condition: state` of a template entity. A template reload gives the entity a new `last_changed`, so the condition is false until the `for:` has passed again. A warning by default.
 - New rule D105 `reload-config-entry-by-target` ([#43](https://github.com/jackmcintyre/hass-lint/issues/43)): `homeassistant.reload_config_entry` given an entity, device, area, floor or label, which Home Assistant 2026.12 logs a warning for and stops accepting in 2027.4. It reads actions and dashboard tap actions. An error by default.
