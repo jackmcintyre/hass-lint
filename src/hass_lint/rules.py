@@ -17,6 +17,7 @@ from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
 from . import reload as rl
+from .loader import Placeholder
 from .walk import ENTITY_ID, Model, is_disabled
 
 # The docs are not versioned; they are read at the HA release the deprecation table
@@ -556,10 +557,11 @@ def t103(model: Model, _config) -> list[Finding]:
 
 # --- T104 template-mutation ------------------------------------------------------------
 # Official: HA docs, "Troubleshooting template errors", "SecurityError: access to attribute 'append'
-# of 'list' object is unsafe": templates "don't allow changing lists or dictionaries ... Calling
-# `append`, `update`, or `pop` causes this error right away". Resolution: build a new list, or use a
-# namespace. HA's TemplateEnvironment is Jinja's ImmutableSandboxedEnvironment (core
-# helpers/template/__init__.py), which refuses each method in beyond.MUTATORS.
+# of 'list' object is unsafe": "Templates run in a protected environment that doesn't allow changing
+# lists or dictionaries ... Calling `append`, `update`, or `pop` causes this error right away".
+# Resolution: build a new list, or use a namespace. HA's TemplateEnvironment is Jinja's
+# ImmutableSandboxedEnvironment (core helpers/template/__init__.py), which refuses each method in
+# beyond.MUTATORS.
 
 
 def t104(model: Model, _config) -> list[Finding]:
@@ -1228,6 +1230,66 @@ def d103(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- D104 incomplete-template-options ---------------------------------------------------
+# Official: core components/template/const.py, `DeprecatedTemplateOptions(requires_mapped_option=True)`
+# (an option needs its action) and `IncompleteTemplateOptionGroup` (options that need each other). The
+# tables are generated; the logic below is each class's `deprecated_options`. Core raises one repair per
+# entity and kind, so this is one finding per entity naming every option in it. "blueprint_entity" is an
+# entity of a template blueprint, where core's repair points too.
+
+
+def _names(keys) -> str:
+    return " and ".join(f"`{k}:`" for k in keys)
+
+
+def _missing_actions(holder, actions: dict):
+    named = [k for k in holder if k in actions and actions[k] not in holder]
+    if not named:
+        return [], ""
+    # D102 asks for `temperature:` to be renamed: say the new name needs the same action
+    renamed = {"temperature": " (still needed once it is renamed to `temperature_kelvin:`)"}
+    msg = ", ".join(f"`{k}:` needs a `{actions[k]}:` action{renamed.get(k, '')}" for k in named)
+    return named, f"{msg}; add the action, or remove the option"
+
+
+def _incomplete_group(holder, group: dict):
+    options, list_option = group["options"], group["list_option"]
+    value = holder.get(list_option)
+    # Core: the list is only set when it has items. HA makes a key with no value an empty list too.
+    empty = value is None or (isinstance(value, list) and not value)
+    named = [k for k in options if k in holder and not (k == list_option and empty)]
+    missing = [k for k in options[1:] if k not in named]
+    if isinstance(value, Placeholder):
+        # `!input`, `!secret`: it may hold items or none. Report only what core reports either way.
+        named = [k for k in named if k != list_option]
+    if not named or not missing:
+        return [], ""
+    msg = (f"{_names(named)} {'is' if len(named) == 1 else 'are'} set without {_names(missing)}; add "
+           f"{'it' if len(missing) == 1 else 'them'}, or remove {_names(named)}")
+    if list_option in missing and list_option in holder:
+        msg += f" (an empty `{list_option}:` counts as not set)"
+    return named, msg
+
+
+def d104(model: Model, _config) -> list[Finding]:
+    checks = [(t["domain"], t, _missing_actions, t["actions"]) for t in dep.TEMPLATE_REQUIRED_ACTIONS]
+    checks += [(g["domain"], g, _incomplete_group, g) for g in dep.TEMPLATE_OPTION_GROUPS]
+    out = []
+    for item in model.of("entity") + model.of("blueprint_entity"):
+        for domain, table, check, arg in checks:
+            if item.domain != domain:
+                continue
+            named, msg = check(item.node, arg)
+            if not named:
+                continue
+            key_lines = getattr(item.node, "key_lines", {})
+            line = min(key_lines.get(k, item.line) for k in named)
+            msg += (f". HA {dep.CORE_VERSION} raises the repair \"{table['repair']}\" and "
+                    f"{_deadline(table['breaks'])} ({table['ref']})")
+            out.append(Finding(item.file, line, item.col, "D104", "incomplete-template-options", msg))
+    return out
+
+
 # --- Q1xx/Q2xx Integration Quality Scale (Bronze/Silver) -----------------------------
 # Official: each rule page at contributors.home-assistant.io/core/quality-scale/<rule>/, checked
 # as core checks its own integrations. See integrations.py.
@@ -1267,6 +1329,7 @@ REGISTRY = (
     ("D101", "deprecated-trigger-behavior", "official", d101),
     ("D102", "deprecated-template-option", "official", d102),
     ("D103", "template-actions-need-trigger", "official", d103),
+    ("D104", "incomplete-template-options", "official", d104),
 ) + tuple((code, integ_mod.SLUGS[code], "official", _quality(code)) for code in integ_mod.RULES)
 RULES = tuple(fn for *_, fn in REGISTRY)
 CODES = tuple(code for code, *_ in REGISTRY)

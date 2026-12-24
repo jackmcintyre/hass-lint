@@ -227,13 +227,16 @@ def _beyond(cfg, macro_paths, dashboards, library, model, files, notes):
 
 
 def _roots(cfg, paths):
-    """(trees, [(file, data)], [(file, kind, data)]): what the walk visits. A config folder is
+    """(trees, [(file, data)], [(file, kind, data)], ..., {file: (text, spans)}): what the walk visits. A config folder is
     read from configuration.yaml through its includes and packages, plus the automation and
     script blueprints HA loads from its blueprints/ folder; any other folder, or a single file,
     is a set of package files, each read on its own (their includes are still resolved), except
-    that an automation or script blueprint file among them is walked as a blueprint."""
+    that an automation or script blueprint file among them is walked as a blueprint. Template
+    blueprints are only D104's, so those in a config folder are read apart from the rest: no other
+    rule sees them, and their text is returned last, for ignore comments."""
     trees, roots, config_dirs, integ_dirs = [], [], [], []
     blueprints = {}  # file -> (kind, data): each is walked once, however many paths reach it
+    templates_bp, template_files = {}, {}  # file -> data; file -> (text, spans)
     for p in paths:
         base = (cfg.root / p) if not Path(p).is_absolute() else Path(p)
         if not base.exists():
@@ -259,8 +262,17 @@ def _roots(cfg, paths):
                 for f in tree._dir_files(entry.parent / "blueprints" / kind):
                     blueprints[tree.rel(f)] = (kind, tree.load_file(f))  # the folder says the kind, as for HA
             other = [f for f in tree._dir_files(entry.parent / "blueprints") if f.parent.relative_to(entry.parent / "blueprints").parts[:1] not in (("automation",), ("script",))]
+            template_tree = loader.Tree(root=cfg.root, boundary=entry.parent)
+            for f in template_tree._dir_files(entry.parent / "blueprints" / "template"):
+                try:
+                    templates_bp[template_tree.rel(f)] = template_tree.load_file(f)
+                except loader.LoadError as err:  # never read before D104: say it, do not fail the run
+                    tree.notes.append(f"{err} (a template blueprint, so D104 did not read it)")
+            template_files.update(template_tree.files)
+            tree.notes += template_tree.notes
             if other:
-                tree.notes.append(f"{tree.rel(entry.parent / 'blueprints')}: {len(other)} blueprint file(s) not checked (only automation and script blueprints are)")
+                tree.notes.append(f"{tree.rel(entry.parent / 'blueprints')}: {len(other)} blueprint file(s) not checked (only automation and script blueprints are)"
+                                  + ("; D104 alone reads the template ones" if (entry.parent / "blueprints" / "template").is_dir() else ""))
             trees.append(tree)
             continue
         if base.is_file():
@@ -285,10 +297,16 @@ def _roots(cfg, paths):
                 blueprints.setdefault(tree.rel(f), (str(meta["domain"]), data))
             else:  # another domain: read as any other file, which checks its templates
                 roots.append((tree.rel(f), data))
+                only = ""
+                if meta.get("domain") == "template":
+                    templates_bp[tree.rel(f)] = data
+                    only = ", and by D104 as a template blueprint"
                 tree.notes.append(f"{tree.rel(f)}: not checked as a blueprint (only automation and script blueprints "
-                                  f"are); read as an ordinary YAML file")
+                                  f"are); read as an ordinary YAML file{only}")
         trees.append(tree)
-    return trees, roots, [(f, kind, data) for f, (kind, data) in blueprints.items()], config_dirs, integ_dirs
+    found_bp = [(f, kind, data) for f, (kind, data) in blueprints.items()]
+    found_bp += [(f, "template", data) for f, data in templates_bp.items()]
+    return trees, roots, found_bp, config_dirs, integ_dirs, template_files
 
 
 PROJECT_FILES = ("pyproject.toml", "setup.cfg", "setup.py")
@@ -396,11 +414,12 @@ def _suppressed(f: Finding, ignores) -> bool:
 
 def run(cfg, paths) -> list[Finding]:
     ignores, meta = {}, []
-    trees, loaded, blueprints, config_dirs, integ_dirs = _roots(cfg, paths)
+    trees, loaded, blueprints, config_dirs, integ_dirs, template_files = _roots(cfg, paths)
     files, extra_notes = {}, []
     for tree in trees:
         files.update(tree.files)
     model = walk(loaded, blueprints)
+    blueprints = [b for b in blueprints if b[1] != "template"]  # the other scans read automation and script ones
     model.usages += docscan.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints])
     model.usages += docscan.duplicates(d for tree in trees for d in tree.duplicates)
     scanned = templates.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints], files)
@@ -411,6 +430,7 @@ def run(cfg, paths) -> list[Finding]:
     model.state_tests += scanned.state_tests
     _beyond(cfg, *_extras(cfg, paths, config_dirs, extra_notes), model, files, extra_notes)
     _integrations(cfg, config_dirs, integ_dirs, model, files, extra_notes, meta)
+    files.update(template_files)  # last, so only their ignore comments are read from here on
     for rel, (text, spans) in sorted(files.items()):
         ignores[rel] = _ignores(text, spans)
         ignores[rel].update(scanned.ignores.get(rel, {}))  # `{# hass-lint: ignore[...] #}` inside a YAML template

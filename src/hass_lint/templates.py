@@ -66,7 +66,7 @@ class Scanned:
 #   {"this": this, ...}`; the script docs do not say);
 # - a template block's or entity's own `variables:`, state-based too (core components/template/config.py);
 # - in a trigger's own templates (rendered before any trigger has run): in an automation, `this` and the
-#   `trigger_variables:` (core components/automation/entity.py:840-859 renders trigger_variables over
+#   `trigger_variables:` (core components/automation/entity.py:831-844 renders trigger_variables over
 #   `{"this": this}`, and helpers/script_variables.py:42-47 keeps those run variables); in a trigger-based
 #   template block, the `trigger_variables:` only (components/template/coordinator.py:140-156 renders them
 #   with no variables at all). Not followed: a state trigger's `for:` renders with `trigger` too
