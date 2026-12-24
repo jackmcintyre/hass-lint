@@ -472,8 +472,8 @@ class _Walker:
         """The integrations one top-level key sets up, and the actions HA 2026.12.0 names from its YAML:
         rest_command and shell_command by key; a notify platform by its `name:` or `notify`, plus
         `<name or platform>_<target>` (components/notify/legacy.py); a tts platform by `service_name:` or
-        `<platform>_say` (components/tts/legacy.py). Another integration's `notify:` (`command_line`, `aws`) is
-        named the same way; ios, keba and notify_events load one from their own key. A part that was not read,
+        `<platform>_say` (components/tts/legacy.py). `command_line:` and `aws:` notifiers are named the same
+        way; ios, keba and notify_events load one from their own key. A part that was not read,
         or a name that is not written out, leaves the whole domain unknown. Scripts are declared as entities."""
         self.m.domains.add(domain)
         if domain in ("ios", "keba", "notify_events"):
@@ -492,6 +492,15 @@ class _Walker:
                                              and all(p is None or isinstance(p, dict) for p in packages.values())):
                 self.m.unread.add("*")
             return
+        if domain in ("command_line", "aws"):  # they load notify platforms of their own
+            for item in _as_list(value):
+                for entry in _as_list(item.get("notify") if isinstance(item, dict) else item):
+                    name = entry.get("name") if isinstance(entry, dict) else None
+                    if isinstance(entry, Placeholder) or name is not None and not _sluggable(name):
+                        self.m.unread.add("notify")
+                    elif isinstance(entry, dict):
+                        self.m.actions.add(f"notify.{slugify(name or 'notify')}")
+            return
         for item in _as_list(value):
             if not isinstance(item, dict):
                 if domain in CREATES:
@@ -500,15 +509,6 @@ class _Walker:
             if domain in ("mqtt", "knx", "template"):
                 self.m.domains.update(str(key) for key in item)
                 continue
-            for entry in _as_list(item.get("notify")) if domain != "notify" else ():
-                if isinstance(entry, Placeholder):
-                    self.m.unread.add("notify")
-                elif isinstance(entry, dict):
-                    name = entry.get("name")
-                    if name is None or _sluggable(name):
-                        self.m.actions.add(f"notify.{slugify(name or 'notify')}")
-                    else:
-                        self.m.unread.add("notify")
             platform = item.get("platform")
             if isinstance(platform, str):
                 self.m.domains.add(platform)

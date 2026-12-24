@@ -141,6 +141,9 @@ def test_a_near_miss_of_what_the_config_creates_is_reported(repo, capsys, name):
     ("command_line:\n  - notify: {command: cat, name: !secret who}\n", "notify.anything"),
     ("command_line:\n  - notify: !include gone.yaml\n", "notify.anything"),
     ("aws:\n  notify: !include gone.yaml\n", "notify.anything"),
+    ("command_line: !include gone.yaml\n", "notify.anything"),
+    ("command_line:\n  - !include gone.yaml\n", "notify.anything"),
+    ("aws: !include gone.yaml\n", "notify.anything"),
     ("keba:\n  host: 1.2.3.4\n", "notify.notify"),
     ("ios:\n", "notify.notify"),
     ("notify_events:\n  token: x\n", "notify.notify"),
@@ -148,6 +151,15 @@ def test_a_near_miss_of_what_the_config_creates_is_reported(repo, capsys, name):
 def test_quiet_when_it_cannot_be_known(repo, capsys, config, name):
     repo(config + calls(name))
     assert run(capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize("name, config", [
+    ("notify.notify", "input_boolean:\n  notify: {icon: x}\n"),
+    ("notify.anything", "input_boolean:\n  notify: {name: '{{ x }}'}\n"),
+])
+def test_an_entry_that_is_only_keyed_notify_hides_nothing(repo, capsys, name, config):
+    repo(config + calls(name))
+    assert reported(run(capsys)[1]) == [name]
 
 
 @pytest.mark.parametrize("name", ["zwave.set_value", "light.turn_of", "script.morning", "notify.notify"])
