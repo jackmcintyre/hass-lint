@@ -20,7 +20,7 @@ Kinds and where they are planted:
   action data, a template condition, a template entity's state, a script's variables, in a package and
   in a macro file that imports. Lines after `### <file>` add files.
 
-- reload: a whole YAML document with a `template:` and an `automation:` key (S101, S102), planted inline in
+- reload: a whole YAML document with a `template:` and an `automation:` key (S101, S102, S105), planted inline in
   configuration.yaml, in one package, split into two included files and split across two packages.
 
 `quiet` names places where the rule must stay silent by design, even on `bad`: T101 skips a
@@ -1491,7 +1491,7 @@ CASES += [
 ]
 
 # --- S1xx state across a template reload ----------------------------------------------------------------------
-# S101 and S102 need a template entity and an automation that triggers on it, so they are planted as whole documents
+# S101, S102 and S105 need a template entity and an automation that reads it, so they are planted as whole documents
 # (kind "reload"); S103 and S104 read one template entity (kind "template"). Entity names are generic.
 TPL_ID = 'template:\n  - binary_sensor:\n      - name: Recall flag\n        unique_id: recall_flag\n        state: "{{ true }}"\n'
 TPL_NO_ID = 'template:\n  - binary_sensor:\n      - name: Recall flag\n        state: "{{ true }}"\n'
@@ -1536,19 +1536,6 @@ CASES += [
     Case("S101", "reload", "a for of zero is no wait",
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:00:10"\n'),
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:00:00"\n')),
-    Case("S101", "reload", "a for on a state condition",
-         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n  for: "00:05:00"\n'),
-         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n')),
-    Case("S101", "reload", "a for on a condition of a trigger-based entity, under not",
-         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: binary_sensor.recall_flag\n'
-                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG),
-         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: input_boolean.recall_helper\n'
-                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG)),
-    Case("S101", "reload", "match any, every entity a template one",
-         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag]\n  match: any\n  state: "on"\n  for: 60\n',
-                     TPL_NO_ID),
-         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag, input_boolean.recall_helper]\n  match: any\n'
-                     '  state: "on"\n  for: 60\n', TPL_NO_ID)),
     # --- S102 reload-refires-trigger ------------------------------------------------------------
     Case("S102", "reload", "a condition that drops the blip is the opt-out",
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n'),
@@ -1585,6 +1572,20 @@ CASES += [
          '- binary_sensor:\n    - name: Recall flag\n      delay_on:\n        seconds: 30\n      state: "{{ true }}"\n',
          '- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  binary_sensor:\n    - name: Recall flag\n'
          '      delay_on:\n        seconds: 30\n      state: "{{ true }}"\n'),
+    # --- S105 reload-resets-for ----------------------------------------------------------------
+    Case("S105", "reload", "a for on a state condition",
+         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n  for: "00:05:00"\n'),
+         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n')),
+    Case("S105", "reload", "a for on a condition of a trigger-based entity, under not",
+         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: binary_sensor.recall_flag\n'
+                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG),
+         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: input_boolean.recall_helper\n'
+                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG)),
+    Case("S105", "reload", "match any, every entity a template one",
+         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag]\n  match: any\n  state: "on"\n  for: 60\n',
+                     TPL_NO_ID),
+         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag, input_boolean.recall_helper]\n  match: any\n'
+                     '  state: "on"\n  for: 60\n', TPL_NO_ID)),
     # --- S104 reload-resets-this ----------------------------------------------------------------
     Case("S104", "template", "this.state in the state",
          '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.state == \'on\' }}"\n',

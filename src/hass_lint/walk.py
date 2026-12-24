@@ -53,7 +53,7 @@ class Cond:
     ctx: str = ""  # "repeat" for a loop's while/until
     nots: int = 0  # how many `not` conditions enclose it
     shared: bool = False  # inside a `not`, it sits in a block (and/or/not) with other conditions
-    off: bool = False  # it, a block around it or its step has a literal `enabled: false` (S101)
+    off: bool = False  # it, a block around it or its step has a literal `enabled: false` (S105)
 
 
 @dataclass

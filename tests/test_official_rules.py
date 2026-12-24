@@ -503,6 +503,17 @@ def test_d105_reads_every_place_the_walk_reads_actions(pkg, capsys):
     assert [line.split(":")[1] for line in run(capsys)[1]] == ["8", "18", "22"]
 
 
+def test_d105_a_dashboard_action_name_in_any_letter_case(pkg, tmp_path, capsys):
+    (tmp_path / "dash.yaml").write_text(textwrap.dedent("""\
+        tap_action:
+          action: perform-action
+          perform_action: HomeAssistant.Reload_Config_Entry
+          target: {entity_id: light.a}
+    """))
+    pkg("script: {}\n", toml=_D105_TOML + 'dashboards = ["dash.yaml"]\n')
+    assert [line.split(":")[1] for line in run(capsys)[1]] == ["3"]
+
+
 def test_d105_dashboard_tap_actions_and_the_ignore_comment(pkg, tmp_path, capsys):
     (tmp_path / "dash.yaml").write_text(textwrap.dedent("""\
         cards:
