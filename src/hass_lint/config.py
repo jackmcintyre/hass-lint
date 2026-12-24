@@ -87,7 +87,7 @@ def read_options(path: Path) -> dict[str, list[str]]:
     return out
 
 
-# Any one dot and no space: a python_script file may be named with a character no config could call.
+# A domain, a dot and the rest, no space: a python_script file may be named with a character no config could call.
 ACTION_LINE = re.compile(r"[^\s.]+\.\S+")
 
 

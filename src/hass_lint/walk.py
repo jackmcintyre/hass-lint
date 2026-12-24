@@ -11,7 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from .loader import LDict, LList, Node
+from .loader import LDict, LList, Node, Placeholder
 
 ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$", re.IGNORECASE)  # HA lowercases ids; we fold
 
@@ -38,7 +38,7 @@ class Call:
     line: int
     col: int
     templated: bool = False  # the name holds a template, such as notify.mobile_app_{{ who }}
-    off: bool = False  # in a step with `enabled:` that is not a literal true, so it may not run (R303)
+    off: bool = False  # in a step with a literal `enabled: false`, so it never runs (R303)
 
 
 @dataclass
@@ -160,10 +160,10 @@ NAMED_DOMAINS = {
 }
 
 
-# R303: integrations whose action names come from the config or from files hass-lint does not read, and every
-# domain where the YAML creates actions.
-NAMED_BY_CONFIG = {"python_script", "remember_the_milk", "joaoapps_join"}
-CREATES = NAMED_BY_CONFIG | {"script", "rest_command", "shell_command", "notify", "tts", "switch"}
+# R303: integrations whose action names are files hass-lint does not read, and every domain where the YAML
+# creates actions.
+NAMED_BY_FILES = {"python_script", "pyscript"}
+CREATES = NAMED_BY_FILES | {"script", "rest_command", "shell_command", "notify", "tts"}
 # The keys HA's schema takes in a step that calls an action (helpers/config_validation.py SERVICE_SCHEMA).
 CALL_STEP = {"action", "service", "data", "data_template", "target", "entity_id", "metadata", "response_variable",
              "alias", "continue_on_error", "enabled"}
@@ -185,11 +185,6 @@ def _sluggable(name) -> bool:
 def is_disabled(node) -> bool:
     """A literal `enabled: false` (or a spelling `cv.boolean` reads as false) on a trigger or condition."""
     return str(node.get("enabled")).strip().lower() in ("false", "no", "off", "0", "disable")
-
-
-def _runs(step) -> bool:
-    """No `enabled:`, or a literal one that `cv.boolean` reads as true."""
-    return "enabled" not in step or str(step["enabled"]).strip().lower() in ("true", "yes", "on", "1", "enable")
 
 
 def _as_list(value):
@@ -356,7 +351,7 @@ class _Walker:
             if not isinstance(step, dict):
                 continue
             fb = self._pos(step, (0, 0))
-            step_off = off or not _runs(step)
+            step_off = off or is_disabled(step)  # a templated one may run
             self.item("step", step)
             for key in ("action", "service"):
                 name = step.get(key)
@@ -477,12 +472,12 @@ class _Walker:
         """The integrations one top-level key sets up, and the actions HA 2026.12.0 names from its YAML:
         rest_command and shell_command by key; a notify platform by its `name:` or `notify`, plus
         `<name or platform>_<target>` (components/notify/legacy.py); a tts platform by `service_name:` or
-        `<platform>_say` (components/tts/legacy.py); a flux switch as `switch.<name>_update`
-        (components/flux/switch.py). A part that was not read, or a name that is not written out, leaves the
-        whole domain unknown. Scripts are declared as entities."""
+        `<platform>_say` (components/tts/legacy.py). Another integration's `notify:` (`command_line`, `aws`) is
+        named the same way; ios, keba and notify_events load one from their own key. A part that was not read,
+        or a name that is not written out, leaves the whole domain unknown. Scripts are declared as entities."""
         self.m.domains.add(domain)
-        if domain in NAMED_BY_CONFIG:
-            self.m.unread.add(domain)
+        if domain in ("ios", "keba", "notify_events"):
+            self.m.actions.add("notify.notify")
         if value is None:
             return
         if domain in ("rest_command", "shell_command", "script"):
@@ -505,6 +500,15 @@ class _Walker:
             if domain in ("mqtt", "knx", "template"):
                 self.m.domains.update(str(key) for key in item)
                 continue
+            for entry in _as_list(item.get("notify")) if domain != "notify" else ():
+                if isinstance(entry, Placeholder):
+                    self.m.unread.add("notify")
+                elif isinstance(entry, dict):
+                    name = entry.get("name")
+                    if name is None or _sluggable(name):
+                        self.m.actions.add(f"notify.{slugify(name or 'notify')}")
+                    else:
+                        self.m.unread.add("notify")
             platform = item.get("platform")
             if isinstance(platform, str):
                 self.m.domains.add(platform)
@@ -520,12 +524,6 @@ class _Walker:
                 name = item.get("service_name", f"{platform}_say")
                 if _is_literal(platform) and _is_literal(name):
                     self.m.actions.add(f"tts.{name}".lower())
-                else:
-                    self.m.unread.add(domain)
-            elif domain == "switch" and platform == "flux":
-                name = item.get("name", "Flux")
-                if _sluggable(name):
-                    self.m.actions.add(f"switch.{slugify(f'{name} update')}")
                 else:
                     self.m.unread.add(domain)
             elif platform == "universal" and isinstance(item.get("commands"), dict):

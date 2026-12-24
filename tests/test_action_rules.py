@@ -49,13 +49,13 @@ def reported(lines):
     return [line.split("`")[1] for line in lines]
 
 
-def test_message_names_the_action_the_file_the_nearest_and_what_ha_does(repo, capsys):
+def test_message_names_the_action_the_file_and_what_ha_does(repo, capsys):
     repo(calls("notify.mobile_app_old_phone"))
     code, lines, _ = run(capsys)
     assert code == 1
     assert lines[0].startswith("configuration.yaml:5:17 R303 unknown-action `notify.mobile_app_old_phone` is not an "
                                "action HA has: it is not in actions.txt")
-    assert "Did you mean `notify.mobile_app_new_phone`?" in lines[0]
+    assert "mobile_app_new_phone" not in lines[0]  # no name from the list is suggested or printed
     assert 'raises "Action notify.mobile_app_old_phone not found"' in lines[0]
     assert "even with `continue_on_error: true`" in lines[0] and "uses an unknown action" in lines[0]
 
@@ -92,19 +92,21 @@ tts:
   - platform: voicerss
   - platform: voicerss
     service_name: speak_it
-switch:
-  - platform: flux
-    lights: [light.a]
-  - platform: flux
-    name: Evening Light
-    lights: [light.a]
+command_line:
+  - notify:
+      name: Door Bell
+      command: cat
+  - notify: {command: cat}
+aws:
+  notify:
+    - {service: lambda, name: Aws Pager, region_name: us-east-1}
 """
 
 
 @pytest.mark.parametrize("name", [
     "script.morning", "rest_command.ping_it", "rest_command.Ping_It", "shell_command.beep", "notify.family_phones",
     "notify.notify", "notify.rest_bob", "notify.ann_s_mail", "notify.ann_s_mail_home", "notify.kuche",
-    "tts.voicerss_say", "tts.speak_it", "switch.flux_update", "switch.evening_light_update",
+    "tts.voicerss_say", "tts.speak_it", "notify.door_bell", "notify.aws_pager",
 ])
 def test_quiet_for_what_the_config_creates(repo, capsys, name):
     repo(CREATED + calls(name))
@@ -113,11 +115,11 @@ def test_quiet_for_what_the_config_creates(repo, capsys, name):
 
 @pytest.mark.parametrize("name", [
     "script.evening", "rest_command.pong", "shell_command.boop", "notify.family_phone", "notify.family_phones_jane",
-    "notify.kueche", "tts.speek_it", "switch.evening_lights_update",
+    "notify.kueche", "tts.speek_it", "notify.door_bells", "notify.aws_pagers",
 ])
 def test_a_near_miss_of_what_the_config_creates_is_reported(repo, capsys, name):
     root = repo(CREATED + calls(name))  # the list has each domain, so the domain is not what quiets it
-    (root / "actions.txt").write_text(ACTIONS + "rest_command.reload\nshell_command.x\ntts.speak\nswitch.turn_on\n")
+    (root / "actions.txt").write_text(ACTIONS + "rest_command.reload\nshell_command.x\ntts.speak\n")
     code, lines, _ = run(capsys)
     assert (code, reported(lines)) == (1, [name])
 
@@ -136,14 +138,19 @@ def test_a_near_miss_of_what_the_config_creates_is_reported(repo, capsys, name):
     ("homeassistant:\n  packages: !include gone.yaml\n", "script.morning"),
     ("homeassistant: !include gone.yaml\n", "script.morning"),
     ("homeassistant:\n  packages:\n    a: !include gone.yaml\n", "notify.anything"),
-    ("remember_the_milk:\n  - name: me\n", "remember_the_milk.me_create_task"),
+    ("command_line:\n  - notify: {command: cat, name: !secret who}\n", "notify.anything"),
+    ("command_line:\n  - notify: !include gone.yaml\n", "notify.anything"),
+    ("aws:\n  notify: !include gone.yaml\n", "notify.anything"),
+    ("keba:\n  host: 1.2.3.4\n", "notify.notify"),
+    ("ios:\n", "notify.notify"),
+    ("notify_events:\n  token: x\n", "notify.notify"),
 ])
 def test_quiet_when_it_cannot_be_known(repo, capsys, config, name):
     repo(config + calls(name))
     assert run(capsys)[:2] == (0, [])
 
 
-@pytest.mark.parametrize("name", ["zwave.set_value", "light.turn_of", "script.morning"])
+@pytest.mark.parametrize("name", ["zwave.set_value", "light.turn_of", "script.morning", "notify.notify"])
 def test_reported_without_anything_in_the_config_creating_it(repo, capsys, name):
     repo(calls(name))
     assert reported(run(capsys)[1]) == [name]
@@ -155,10 +162,13 @@ def test_a_script_is_reported_though_the_list_has_no_script_at_all(repo, capsys)
     assert reported(run(capsys)[1]) == ["script.evening"]
 
 
-@pytest.mark.parametrize("config", ["switch:\n  - !include gone.yaml\n", "homeassistant:\n  packages: !include gone.yaml\n"])
-def test_a_flux_switch_that_was_not_read(repo, capsys, config):
-    root = repo(config + calls("switch.flux_update"))
-    (root / "actions.txt").write_text("switch.turn_on\n")
+@pytest.mark.parametrize("domain, files", [
+    ("pyscript", {}), ("pyscript", {"custom_components__pyscript__manifest_DOT_json": "{}"}), ("python_script", {}),
+])
+def test_actions_that_are_files_pass_though_the_list_has_the_domain(repo, capsys, domain, files):
+    config = "" if files else f"{domain}:\n"
+    root = repo(config + calls(f"{domain}.newer_than_the_list"), **files)
+    (root / "actions.txt").write_text(f"{domain}.reload\n")
     assert run(capsys)[:2] == (0, [])
 
 
@@ -207,10 +217,20 @@ def test_every_nesting_is_read_and_a_disabled_block_is_not(repo, capsys):
     assert run(capsys)[:2] == (0, [])
 
 
-@pytest.mark.parametrize("enabled", ["false", '"off"', "0", '"{{ x }}"', "!input on_off"])
-def test_a_step_that_may_not_run(repo, capsys, enabled):
-    repo(f"automation:\n  - id: a\n    triggers: []\n    actions:\n      - enabled: {enabled}\n        action: notify.gone\n")
+def step(enabled: str) -> str:
+    return f"automation:\n  - id: a\n    triggers: []\n    actions:\n      - enabled: {enabled}\n        action: notify.gone\n"
+
+
+@pytest.mark.parametrize("enabled", ["false", '"off"', "0", "No"])
+def test_a_step_that_never_runs(repo, capsys, enabled):
+    repo(step(enabled))
     assert run(capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize("enabled", ["true", '"{{ x }}"', '"{{ false }}"', "!input on_off"])
+def test_a_step_that_may_run(repo, capsys, enabled):
+    repo(step(enabled))
+    assert reported(run(capsys)[1]) == ["notify.gone"]
 
 
 def test_template_entities_universal_commands_intents_and_scripts(repo, capsys):
