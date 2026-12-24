@@ -1,4 +1,4 @@
-"""What the structural rules read in every loaded YAML document (K203, K204, L101, R303).
+"""What the structural rules read in every loaded YAML document (K203, K204, L101, R303, D105).
 
 A document is the data the loader built for one file: configuration.yaml with its includes
 resolved, a package, a blueprint, a YAML dashboard or a storage-mode dashboard. The scans look at
@@ -23,6 +23,7 @@ from .loader import Node, Placeholder
 SCRIPT_SERVICES = frozenset({"script.turn_on", "script.turn_off", "script.toggle"})
 SCRIPT_DATA_KEYS = frozenset({"variables", "entity_id", "device_id", "area_id", "floor_id", "label_id", "exclude", "metadata"})
 CALL_KEYS = ("action", "service", "perform_action")  # an action step; a dashboard's `perform_action`
+RELOAD_ENTRY = "homeassistant.reload_config_entry"  # D105
 # `data` and `data_template` are both rendered and merged into the one service data the schema checks
 # (helpers/service.py :331-343, async_prepare_call_from_config).
 DATA_KEYS = ("data", "data_template")
@@ -93,7 +94,7 @@ def _script_call(node: dict) -> str | None:
 
 
 def scan(documents) -> list[tuple]:
-    """K204, L101 and R303 usages in `documents`: (relative path, loaded data) pairs."""
+    """K204, L101, R303 and D105 usages in `documents`: (relative path, loaded data) pairs."""
     out = []
     for rel, root in documents:
         for node in _mappings(root):
@@ -116,6 +117,8 @@ def scan(documents) -> list[tuple]:
                 value = node.get("perform_action") or node.get("service")
                 if isinstance(value, str) and not _placeholder(value):
                     out.append(("R303", *_where(value, here[0], here[1:]), str(value)))
+                    if str(value).lower() == RELOAD_ENTRY:
+                        out.append(("D105", *_where(value, here[0], here[1:]), node))
             if node.get("type") == "media-player-playback" and isinstance(node.get("controls"), list):
                 for control in node["controls"]:
                     if isinstance(control, (dict, list, tuple)) or _placeholder(control) or isinstance(control, Placeholder):

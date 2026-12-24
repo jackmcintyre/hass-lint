@@ -1389,6 +1389,75 @@ def d104(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- D105 reload-config-entry-by-target -----------------------------------------------
+# Official: core components/homeassistant/services.py:269-280 logs a warning when the call holds any target id.
+# What reaches it (helpers/service.py `async_prepare_call_from_config`): `data:`, then `data_template:`, then
+# `target:`, then a step's own `entity_id:`, merged in that order. helpers/target.py `TargetSelection` counts an
+# id unless it is missing, empty or "none". A dashboard's tap action sends `data:` (or `service_data:`) and
+# `target:` only (frontend src/panels/lovelace/common/handle-action.ts).
+
+_TARGET_IDS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
+
+
+def _counts(key: str, value) -> bool:
+    """Whether HA takes `value` under `key` as a target."""
+    if value is None or value == []:
+        return False
+    if key == "entity_id":  # HA lowercases these, and refuses "" outright
+        return not (isinstance(value, str) and value.lower() in ("none", ""))
+    return value != "none"
+
+
+def _unread(value) -> bool:
+    """A value only HA knows: a template, `!input`, `!secret`, or a custom card's own placeholder."""
+    if isinstance(value, list):
+        return all(map(_unread, value))
+    return isinstance(value, Placeholder) or docscan._placeholder(value)
+
+
+def _by_target(holders) -> list:
+    """The target fields a call holds, or [] when HA logs nothing or the YAML does not settle it. `holders` are what
+    the call sends, in HA's merge order."""
+    sent, opaque = {}, False
+    for holder, is_data in holders:
+        if isinstance(holder, dict):
+            sent.update(holder)
+        elif holder is not None and is_data:
+            opaque = True  # the whole `data:` is a template: it may hold `entry_id`
+    fields = [k for k in _TARGET_IDS if k in sent and _counts(k, sent[k])]
+    # beside an `entry_id`, a template that renders nothing leaves a good call
+    if (opaque or "entry_id" in sent) and all(_unread(sent[k]) for k in fields):
+        return []
+    return fields
+
+
+def d105(model: Model, _config) -> list[Finding]:
+    calls = []
+    for c in model.calls + model.other_calls:
+        if c.name.lower() == docscan.RELOAD_ENTRY and not c.off:
+            step = c.step
+            own = {"entity_id": step["entity_id"]} if "entity_id" in step else None
+            holders = [(step.get("data"), True), (step.get("data_template"), True),
+                       (step.get("target"), False), (own, False)]
+            calls.append((c.file, c.line, c.col, holders))
+    for code, file, line, col, tap in model.usages:
+        if code == "D105":
+            data = tap.get("data") if tap.get("data") is not None else tap.get("service_data")
+            calls.append((file, line, col, [(data, True), (tap.get("target"), False)]))
+    out = []
+    for file, line, col, holders in calls:
+        fields = _by_target(holders)
+        if not fields:
+            continue
+        msg = (f"`{docscan.RELOAD_ENTRY}` is given a target ({', '.join(f'`{k}`' for k in fields)}). Name the config "
+               f"entry instead, with `entry_id:` under `data:` (in an automation or script, "
+               f"`{{{{ config_entry_id('sensor.x') }}}}` gives the id of an entity's entry), and remove the target; `entry_id:` beside a target does not stop the warning. "
+               f"HA logs \"Reloading a config entry by target is deprecated\" on each call and "
+               f"{_deadline('2027.4')} (HA core {dep.CORE_VERSION}, components/homeassistant/services.py:269-280)")
+        out.append(Finding(file, line, col, "D105", "reload-config-entry-by-target", msg))
+    return out
+
+
 # --- Q1xx/Q2xx Integration Quality Scale (Bronze/Silver) -----------------------------
 # Official: each rule page at contributors.home-assistant.io/core/quality-scale/<rule>/, checked
 # as core checks its own integrations. See integrations.py.
@@ -1431,6 +1500,7 @@ REGISTRY = (
     ("D102", "deprecated-template-option", "official", d102),
     ("D103", "template-actions-need-trigger", "official", d103),
     ("D104", "incomplete-template-options", "official", d104),
+    ("D105", "reload-config-entry-by-target", "official", d105),
 ) + tuple((code, integ_mod.SLUGS[code], "official", _quality(code)) for code in integ_mod.RULES)
 RULES = tuple(fn for *_, fn in REGISTRY)
 CODES = tuple(code for code, *_ in REGISTRY)

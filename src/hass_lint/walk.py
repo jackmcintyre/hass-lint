@@ -38,7 +38,8 @@ class Call:
     line: int
     col: int
     templated: bool = False  # the name holds a template, such as notify.mobile_app_{{ who }}
-    off: bool = False  # in a step with a literal `enabled: false`, so it never runs (R303)
+    off: bool = False  # in a step with a literal `enabled: false`, so it never runs (R303, D105)
+    step: object = None  # the step's mapping, for what it sends (D105)
 
 
 @dataclass
@@ -357,7 +358,7 @@ class _Walker:
                 name = step.get(key)
                 if isinstance(name, str):
                     line, col = self._pos(name, fb)
-                    self.m.calls.append(Call(str(name), key, self.path, line, col, not _is_literal(name), step_off))
+                    self.m.calls.append(Call(str(name), key, self.path, line, col, not _is_literal(name), step_off, step))
                     if str(name).lower() == "input_select.set_options":
                         self.set_options(step)
                     break

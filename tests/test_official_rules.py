@@ -407,3 +407,123 @@ def test_k202_quotes_the_docs_verbatim_and_cites_core_for_template_blocks(pkg, c
     )
     assert "renames `trigger` to `triggers` in template blocks (homeassistant/components/template/config.py" in lines[1]
     assert "an template" not in lines[1]
+
+
+# --- D105: the expected results are what HA 2026.12.0 logged when each step ran --------------
+
+_D105_TOML = 'paths = ["packages"]\nselect = ["D105"]\n'
+_RELOAD = "action: homeassistant.reload_config_entry"
+
+
+def d105(pkg, capsys, *step):
+    body = "".join(f"        {line}\n" for line in step)
+    pkg(f"script:\n  s:\n    sequence:\n      - {_RELOAD}\n{body}", toml=_D105_TOML)
+    return run(capsys)[1]
+
+
+@pytest.mark.parametrize(
+    "step, fields",
+    [
+        (["target:", "  entity_id: light.a"], "`entity_id`"),
+        (["target:", "  device_id: d1"], "`device_id`"),
+        (["target:", "  area_id: [kitchen]"], "`area_id`"),
+        (["target:", "  floor_id: up"], "`floor_id`"),
+        (["target:", "  label_id: x"], "`label_id`"),
+        (["target:", "  entity_id: all"], "`entity_id`"),
+        (["data:", "  entity_id: light.a"], "`entity_id`"),
+        (["data_template:", "  device_id: d1"], "`device_id`"),
+        (["entity_id: light.a"], "`entity_id`"),
+        (["data:", "  entry_id: abc", "target:", "  entity_id: light.a"], "`entity_id`"),
+        (["data:", "  entry_id: abc", "entity_id: light.a"], "`entity_id`"),
+        (["data:", "  entry_id: abc", '  area_id: ""'], "`area_id`"),
+        (["data:", "  entry_id: abc", "  device_id: [none]"], "`device_id`"),
+        (["target:", '  entity_id: "{{ x }}"'], "`entity_id`"),
+        (['target: "{{ t }}"', "data:", "  area_id: kitchen"], "`area_id`"),
+    ],
+)
+def test_d105_a_target_is_reported(pkg, capsys, step, fields):
+    [line] = d105(pkg, capsys, *step)
+    assert f"is given a target ({fields})" in line and "packages/a.yaml:4:" in line and "D105" in line
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        ["data:", "  entry_id: abc"],
+        ["data_template:", "  entry_id: abc"],
+        ["data:", "  entry_id: abc", "target: {}"],
+        ["data:", "  entry_id: abc", "target:", "  entity_id: none"],
+        ["data:", "  entry_id: abc", "target:", "  entity_id: None"],
+        ["data:", "  entry_id: abc", "  device_id: none"],
+        ["data:", "  entry_id: abc", "target:", "  area_id: []"],
+        ["data:", "  entry_id: abc", "  area_id:"],
+        ["data:", "  entry_id: abc", "  exclude:", "    entity_id: light.a"],
+        ["data:", "  entry_id: abc", "target:", '  entity_id: "{{ x }}"'],
+        ["data:", "  entry_id: abc", "target:", '  entity_id: ["{{ x }}"]'],
+        ["data:", "  entity_id: light.a", "target:", "  entity_id: none"],
+        ['data: "{{ d }}"'],
+        ['target: "{{ t }}"'],
+        ['data: "{{ d }}"', "target:", '  entity_id: "{{ x }}"'],
+        ["target:", "  entity_id: light.a", "enabled: false"],
+    ],
+)
+def test_d105_near_misses_are_quiet(pkg, capsys, step):
+    assert d105(pkg, capsys, *step) == []
+
+
+def test_d105_reads_every_place_the_walk_reads_actions(pkg, capsys):
+    call = "{action: homeassistant.reload_config_entry, target: {entity_id: light.a}}"
+    pkg(
+        f"""\
+        automation:
+          - alias: a
+            triggers: []
+            actions:
+              - choose:
+                  - conditions: []
+                    sequence:
+                      - {call}
+              - enabled: false
+                sequence:
+                  - {call}
+              - action: light.turn_on
+                target:
+                  entity_id: light.a
+        intent_script:
+          I:
+            action:
+              - {call}
+        template:
+          - button:
+              - name: b
+                press: {call}
+        """,
+        toml=_D105_TOML,
+    )
+    assert [line.split(":")[1] for line in run(capsys)[1]] == ["8", "18", "22"]
+
+
+def test_d105_dashboard_tap_actions_and_the_ignore_comment(pkg, tmp_path, capsys):
+    (tmp_path / "dash.yaml").write_text(textwrap.dedent("""\
+        cards:
+          - tap_action:
+              action: perform-action
+              perform_action: homeassistant.reload_config_entry
+              target: {entity_id: light.a}
+          - tap_action:
+              action: call-service
+              service: homeassistant.reload_config_entry
+              service_data: {entity_id: entity}
+          - tap_action:
+              action: perform-action
+              perform_action: homeassistant.reload_config_entry
+              data: {entry_id: abc}
+              service_data: {entity_id: light.a}
+          - tap_action:
+              action: perform-action
+              # hass-lint: ignore[D105] a reason
+              perform_action: homeassistant.reload_config_entry
+              data: {device_id: d1}
+    """))
+    pkg("script: {}\n", toml=_D105_TOML + 'dashboards = ["dash.yaml"]\n')
+    assert [line.split(":")[1] for line in run(capsys)[1]] == ["4", "8"]
