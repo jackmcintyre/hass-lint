@@ -84,7 +84,7 @@ notify:
   - platform: rest
     resource: http://x
   - platform: smtp
-    name: Jack's Mail
+    name: Ann's Mail
   - platform: group
     name: Küche
     services: []
@@ -103,7 +103,7 @@ switch:
 
 @pytest.mark.parametrize("name", [
     "script.morning", "rest_command.ping_it", "rest_command.Ping_It", "shell_command.beep", "notify.family_phones",
-    "notify.notify", "notify.rest_bob", "notify.jack_s_mail", "notify.jack_s_mail_home", "notify.kuche",
+    "notify.notify", "notify.rest_bob", "notify.ann_s_mail", "notify.ann_s_mail_home", "notify.kuche",
     "tts.voicerss_say", "tts.speak_it", "switch.flux_update", "switch.evening_light_update",
 ])
 def test_quiet_for_what_the_config_creates(repo, capsys, name):
