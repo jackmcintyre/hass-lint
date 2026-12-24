@@ -3,7 +3,7 @@
 Every string in the YAML that holds `{{` or `{%` is a template to Home Assistant: value_template,
 template conditions, action data, template entities, trigger and script variables. Each one is read
 with the same Jinja scan as a macro file (beyond.scan_jinja), so T102 and R301 behave the same in both
-places, and T103/T104 (beyond.scan_usages) run on both.
+places, and T103/T104 (beyond.scan_usages) and T107 (rawstate.usages) run on both.
 
 What a YAML template can see that a macro file cannot: `trigger`, `this`, and the automation's or
 script's variables. Their values are not known before run time, so a conversion of one counts as
@@ -19,9 +19,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import beyond, macros
+from . import beyond, macros, rawstate
 from .loader import LStr
-from .walk import StateTest
+from .walk import StateTest, is_disabled
 
 # An automation's, script's or field's `description` is text HA shows and never renders. Under an action's
 # `data:` it is a value like any other (todo.add_item, calendar.create_event) and is rendered.
@@ -162,6 +162,20 @@ def strings(data, out=None, seen=None, outer=frozenset(), in_data=False, gated=F
     return out
 
 
+def _switched_off(data, out: set, off=False) -> set:
+    """Where each string under an item with `enabled: false` starts: HA never renders it (T107)."""
+    if isinstance(data, dict):
+        off = off or is_disabled(data)
+        for value in data.values():
+            _switched_off(value, out, off)
+    elif isinstance(data, list):
+        for value in data:
+            _switched_off(value, out, off)
+    elif off and isinstance(data, LStr):
+        out.add((data.file, data.line, data.col))
+    return out
+
+
 def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
@@ -236,9 +250,10 @@ def scan(loaded: list, files: dict) -> Scanned:
     """Scan every template string in the loaded YAML. `loaded` is [(rel, data)], `files` maps each
     file read to (text, spans)."""
     out = Scanned()
-    found = []
+    found, off = [], set()
     for _rel, data in loaded:
         strings(data, found)
+        _switched_off(data, off)
     lines_of = {}
     for s, outer, owner in found:
         rel = s.file
@@ -279,7 +294,8 @@ def scan(loaded: list, files: dict) -> Scanned:
             at = [place(*pos(offset)) for offset, _ in written[i][1]] if lined_up else [(s.line, s.col)] * len(literals)
             out.state_tests.append(
                 StateTest([entity], [(value, rel, *where_) for (_, value), where_ in zip(literals, at)], "template"))
-        for u in beyond.scan_usages(text):
+        raw = [] if (rel, s.line, s.col) in off else rawstate.usages(text)
+        for u in beyond.scan_usages(text) + raw:
             line, col = place(*pos(u.offset))
             out.usages.append((u.code, rel, line, col, u.detail))
         for n, line_text in enumerate(text.split("\n"), 1):

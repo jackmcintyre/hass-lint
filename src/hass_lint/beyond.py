@@ -1515,11 +1515,11 @@ _MUTATE = re.compile(r"(?<=[\w)\]])\s*\.\s*(" + "|".join(sorted(MUTATORS, key=le
 
 @dataclass
 class Usage:
-    """A T103 or T104 finding in a template: the offset is into the scanned text."""
+    """A T103, T104 or T107 finding in a template: the offset is into the scanned text."""
 
     code: str
     offset: int
-    detail: str
+    detail: str | tuple  # T107: (operator, the state read, the set names, int or float)
 
 
 def scan_usages(text: str) -> list[Usage]:

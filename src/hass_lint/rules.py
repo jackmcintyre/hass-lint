@@ -533,13 +533,54 @@ def t102(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- T107 raw-state-as-number ----------------------------------------------------------
+# Official: the same HA docs page, "TypeError: can only concatenate str (not \"int\") to str": "every state is
+# stored as text". What each operator does with text and a number is read in HA 2026.12.0: `==` is never
+# true and `!=` always, `*` with a whole number repeats the text, the rest raise. rawstate.py finds them.
+
+_ERRORS_PAGE = 'HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/'
+_RAISES = "Home Assistant raises a TypeError when the template renders"
+
+
+def _raw_outcome(op: str, state: str, num: str) -> str:
+    if op in ("==", "!="):
+        return (f"`{op}` compares {state}, which is text, with a number, so it is "
+                f"{'never' if op == '==' else 'always'} true")
+    if op in ("in", "not in"):
+        return (f"`{op}` looks for {state}, which is text, in a list of numbers, so it is "
+                f"{'never' if op == 'in' else 'always'} true")
+    if op == "*":
+        repeats, raises = "repeats the text instead of multiplying (`'5' * 2` is `'55'`)", "raises a TypeError"
+        does = repeats if num == "int" else raises if num == "float" else \
+            f"{repeats} with a whole number and {raises} with a decimal"
+        return f"`*` with {state}, which is text, and a number {does}"
+    return f"`{op}` with {state}, which is text, and a number: {_RAISES}"
+
+
+def t107(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, detail in model.usages:
+        if code != "T107":
+            continue
+        op, read, via, num = detail
+        state = f"the state `{read}`" + (f" (through `{{% set {' -> '.join(via)} %}}`)" if via else "")
+        unit = ", and drop `with_unit`, which adds text `float` cannot read" if "with_unit" in read else ""
+        if "default=" in read:
+            unit += ", and give `default` to `float`: `states()` does not take it"
+        msg = (f"{_raw_outcome(op, state, num)}. Convert the state first, with `| float(<default>)` directly after "
+               f"it (a filter binds only to the value before it){unit}; choose the default for what should happen "
+               f"when the entity is unavailable or unknown. To keep it, add {_template_ignore('T107', file)} "
+               f"({_ERRORS_PAGE})")
+        out.append(Finding(file, line, col, "T107", "raw-state-as-number", msg))
+    return out
+
+
 # --- T103 states-dot-state ------------------------------------------------------------
 # Official: HA docs, "Troubleshooting template errors", "UndefinedError: 'None' has no attribute
 # 'state'": `states.sensor.temperature.state` fails when the entity does not exist or is not set up
 # yet. Resolution: "Use `states('sensor.temperature')` instead. The function version returns the text
 # 'unknown' for missing entities instead of raising an error, which is safer."
 
-_ERRORS_PAGE = 'HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/'
 
 
 def t103(model: Model, _config) -> list[Finding]:
@@ -1319,6 +1360,7 @@ REGISTRY = (
     ("T104", "template-mutation", "official", t104),
     ("T105", "macro-import-not-found", "official", t105),
     ("T106", "macro-needs-context", "official", t106),
+    ("T107", "raw-state-as-number", "official", t107),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
     ("K203", "duplicate-key", "official", k203),
