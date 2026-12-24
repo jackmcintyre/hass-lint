@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.12.0 (unreleased)
+## 0.12.0 (2026-12-24)
 
 - New rule D104 `incomplete-template-options` ([#37](https://github.com/jackmcintyre/hass-lint/issues/37)): a template `light`, `cover`, `fan` or `vacuum` that sets an option without the action it needs, such as a light with `level:` and no `set_level:`, or a fan with `preset_mode:` and no `preset_modes:`. Home Assistant 2026.12 raises a repair for each and stops accepting them in 2027.6.0. An error by default, separate from D102, so ignoring D102 does not switch it off.
+- New rule R303 `unknown-action` ([#40](https://github.com/jackmcintyre/hass-lint/issues/40)): a literal action name HA does not have, which passes the config check and stops the run when the step runs. It needs a new, optional actions file (`actions = "actions.txt"`, or `--actions`), one `<domain>.<action>` per line, and does not run without it. An error by default.
 - New rule T107 `raw-state-as-number` ([#39](https://github.com/jackmcintyre/hass-lint/issues/39)): a state is text, so `states('sensor.x') > 20` and `states('sensor.x') + 5` raise a TypeError, `states('sensor.x') == 5` is never true and `states('sensor.x') * 2` repeats the text. An error by default, in every template T102 reads. Only a state used directly in an expression is read; a name set in the template is not followed.
 - Known limit of D104: template blueprints are not read, although HA raises the same repair for one that is used.
 - `tools/gen_deprecations.py` takes core's `components/template/const.py` as a second argument and builds the two D104 tables from it.

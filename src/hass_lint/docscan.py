@@ -1,4 +1,4 @@
-"""What the structural rules read in every loaded YAML document (K203, K204, L101).
+"""What the structural rules read in every loaded YAML document (K203, K204, L101, R303).
 
 A document is the data the loader built for one file: configuration.yaml with its includes
 resolved, a package, a blueprint, a YAML dashboard or a storage-mode dashboard. The scans look at
@@ -93,7 +93,7 @@ def _script_call(node: dict) -> str | None:
 
 
 def scan(documents) -> list[tuple]:
-    """K204 and L101 usages in `documents`: (relative path, loaded data) pairs."""
+    """K204, L101 and R303 usages in `documents`: (relative path, loaded data) pairs."""
     out = []
     for rel, root in documents:
         for node in _mappings(root):
@@ -110,6 +110,12 @@ def scan(documents) -> list[tuple]:
                         if _templated(key) or key in SCRIPT_DATA_KEYS:
                             continue
                         out.append(("K204", d_file, lines.get(key, d_line), d_col, (name, str(key), data_key)))
+            # A tap action (R303): the frontend calls `perform_action`, or the older `service`
+            # (home-assistant/frontend src/panels/lovelace/common/handle-action.ts, tag 20261125.4).
+            if node.get("action") in ("perform-action", "call-service"):
+                value = node.get("perform_action") or node.get("service")
+                if isinstance(value, str) and not _placeholder(value):
+                    out.append(("R303", *_where(value, here[0], here[1:]), str(value)))
             if node.get("type") == "media-player-playback" and isinstance(node.get("controls"), list):
                 for control in node["controls"]:
                     if isinstance(control, (dict, list, tuple)) or _placeholder(control) or isinstance(control, Placeholder):

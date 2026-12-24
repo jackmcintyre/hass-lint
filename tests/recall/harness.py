@@ -19,6 +19,7 @@ from hass_lint.cli import main
 TOML = """paths = ["."]
 inventory = "entities.txt"
 options = "options.txt"
+actions = "actions.txt"
 select = ["ALL"]
 
 [routes."notify.mobile_app_*"]
@@ -41,6 +42,12 @@ sensor.recall_mode Finished
 sensor.recall_mode End of load
 select.recall_cycle eco
 select.recall_cycle quick
+"""
+
+ACTIONS = """light.turn_on
+notify.mobile_app_recall
+notify.persistent_notification
+script.turn_on
 """
 
 ACTION_OK = "- action: light.turn_on\n  target:\n    entity_id: light.recall_a\n"
@@ -368,6 +375,7 @@ def codes(files: dict[str, str]) -> list[str]:
         (root / "hass-lint.toml").write_text(TOML)
         (root / "entities.txt").write_text(INVENTORY)
         (root / "options.txt").write_text(OPTIONS)
+        (root / "actions.txt").write_text(ACTIONS)
         for name, body in files.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from .loader import LDict, LList, Node
+from .loader import LDict, LList, Node, Placeholder
 
 ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$", re.IGNORECASE)  # HA lowercases ids; we fold
 
@@ -38,6 +38,7 @@ class Call:
     line: int
     col: int
     templated: bool = False  # the name holds a template, such as notify.mobile_app_{{ who }}
+    off: bool = False  # in a step with a literal `enabled: false`, so it never runs (R303)
 
 
 @dataclass
@@ -105,6 +106,13 @@ class StateTest:
 class Model:
     refs: list[Ref] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    # R303: calls only it reads, the integrations the config sets up, the actions HA names from the YAML, the
+    # start of each notify platform's target actions, and the domains whose actions cannot be known from here
+    other_calls: list[Call] = field(default_factory=list)
+    domains: set[str] = field(default_factory=set)
+    actions: set[str] = field(default_factory=set)
+    action_prefixes: set[str] = field(default_factory=set)
+    unread: set[str] = field(default_factory=set)  # "*": a package was not read, so every one in CREATES
     conds: list[Cond] = field(default_factory=list)
     declared: set[str] = field(default_factory=set)
     # declared too, but only R302 reads these, so R301 still checks them against the inventory
@@ -152,10 +160,26 @@ NAMED_DOMAINS = {
 }
 
 
+# R303: integrations whose action names are files hass-lint does not read, and every domain where the YAML
+# creates actions.
+NAMED_BY_FILES = {"python_script", "pyscript"}
+CREATES = NAMED_BY_FILES | {"script", "rest_command", "shell_command", "notify", "tts"}
+# The keys HA's schema takes in a step that calls an action (helpers/config_validation.py SERVICE_SCHEMA).
+CALL_STEP = {"action", "service", "data", "data_template", "target", "entity_id", "metadata", "response_variable",
+             "alias", "continue_on_error", "enabled"}
+NESTING = {"choose", "if", "repeat", "parallel", "sequence"}
+
+
 def slugify(text: str) -> str:
     """Close to HA's slugify for plain names: lower case, runs of other characters to `_`."""
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _sluggable(name) -> bool:
+    """A literal name `slugify` turns into the id HA would: ASCII once its accents are taken off. HA also
+    transliterates other letters (`ß`, Cyrillic), which `slugify` drops."""
+    return _is_literal(name) and all(c.isascii() or unicodedata.combining(c) for c in unicodedata.normalize("NFKD", name))
 
 
 def is_disabled(node) -> bool:
@@ -322,17 +346,18 @@ class _Walker:
 
     # --- actions ----------------------------------------------------------
 
-    def actions(self, value):
+    def actions(self, value, off=False):
         for step in _as_list(value):
             if not isinstance(step, dict):
                 continue
             fb = self._pos(step, (0, 0))
+            step_off = off or is_disabled(step)  # a templated one may run
             self.item("step", step)
             for key in ("action", "service"):
                 name = step.get(key)
                 if isinstance(name, str):
                     line, col = self._pos(name, fb)
-                    self.m.calls.append(Call(str(name), key, self.path, line, col, not _is_literal(name)))
+                    self.m.calls.append(Call(str(name), key, self.path, line, col, not _is_literal(name), step_off))
                     if str(name).lower() == "input_select.set_options":
                         self.set_options(step)
                     break
@@ -351,27 +376,43 @@ class _Walker:
                 self.triggers(step["wait_for_trigger"])
             if "if" in step:
                 self.conditions(step["if"])
-                self.actions(step.get("then"))
-                self.actions(step.get("else"))
+                self.actions(step.get("then"), step_off)
+                self.actions(step.get("else"), step_off)
             if "choose" in step:
                 for option in _as_list(step["choose"]):
                     if isinstance(option, dict):
                         self.conditions(option.get("conditions"))
-                        self.actions(option.get("sequence"))
-                self.actions(step.get("default"))
+                        self.actions(option.get("sequence"), step_off)
+                self.actions(step.get("default"), step_off)
             if "repeat" in step and isinstance(step["repeat"], dict):
                 rep = step["repeat"]
                 self.conditions(rep.get("while"), "repeat")
                 self.conditions(rep.get("until"), "repeat")
-                self.actions(rep.get("sequence"))
+                self.actions(rep.get("sequence"), step_off)
             if "parallel" in step:
                 for branch in _as_list(step["parallel"]):
                     if isinstance(branch, dict) and "sequence" in branch and len(branch) == 1:
-                        self.actions(branch["sequence"])
+                        self.actions(branch["sequence"], step_off)
                     else:
-                        self.actions([branch])
+                        self.actions([branch], step_off)
             if "sequence" in step:
-                self.actions(step["sequence"])
+                self.actions(step["sequence"], step_off)
+
+    def other_actions(self, value):
+        """Action steps only R303 reads: walked as any others, but only their calls are kept, so no other rule
+        sees them."""
+        inner = _Walker(self.path, Model())
+        inner.actions(value)
+        self.m.other_calls += inner.m.calls
+
+    def blueprint_inputs(self, body):
+        """The steps given to a blueprint's action inputs: an input's mappings that read as action steps (a
+        notification's `actions:` buttons carry a `title:`, which no step takes)."""
+        use = body.get("use_blueprint")
+        inputs = use.get("input") if isinstance(use, dict) else None
+        for value in inputs.values() if isinstance(inputs, dict) else ():
+            self.other_actions([s for s in _as_list(value) if isinstance(s, dict) and (
+                NESTING & set(s) or (("action" in s or "service" in s) and set(s) <= CALL_STEP))])
 
     # --- the blocks that hold triggers, conditions and actions -------------
 
@@ -388,11 +429,13 @@ class _Walker:
             trig.conditions = [c for k in ("conditions", "condition") for c in _as_list(auto.get(k))]
         for key in ("actions", "action"):
             self.actions(auto.get(key))
+        self.blueprint_inputs(auto)
 
     def script(self, body):
         if isinstance(body, dict):
             self.item("script", body)
             self.actions(body.get("sequence"))
+            self.blueprint_inputs(body)
 
     def template_block(self, block):
         if not isinstance(block, dict):
@@ -417,9 +460,75 @@ class _Walker:
                     self.m.template_entities.append(
                         TemplateEntity(item, here.file, here.line, here.col, str(domain), entity, unique, trigger_based)
                     )
-                    for value in item.values():  # turn_on, set_temperature ... are action lists
+                    for key, value in item.items():  # turn_on, set_temperature ... are action lists
                         if isinstance(value, list) and any(isinstance(x, dict) for x in value):
                             self.actions(value)
+                        elif isinstance(value, dict) and key not in ("attributes", "variables"):
+                            self.other_actions(value)  # or one step, written without the dash
+
+    # --- what the config sets up (R303) ------------------------------------
+
+    def creates(self, domain, value):
+        """The integrations one top-level key sets up, and the actions HA 2026.12.0 names from its YAML:
+        rest_command and shell_command by key; a notify platform by its `name:` or `notify`, plus
+        `<name or platform>_<target>` (components/notify/legacy.py); a tts platform by `service_name:` or
+        `<platform>_say` (components/tts/legacy.py). `command_line:` and `aws:` notifiers are named the same
+        way; ios, keba and notify_events load one from their own key. A part that was not read,
+        or a name that is not written out, leaves the whole domain unknown. Scripts are declared as entities."""
+        self.m.domains.add(domain)
+        if domain in ("ios", "keba", "notify_events"):
+            self.m.actions.add("notify.notify")
+        if value is None:
+            return
+        if domain in ("rest_command", "shell_command", "script"):
+            if not isinstance(value, dict):
+                self.m.unread.add(domain)
+            elif domain != "script":
+                self.m.actions.update(f"{domain}.{name}".lower() for name in value)
+            return
+        if domain == "homeassistant":
+            packages = value.get("packages") if isinstance(value, dict) else value
+            if packages is not None and not (isinstance(packages, dict)
+                                             and all(p is None or isinstance(p, dict) for p in packages.values())):
+                self.m.unread.add("*")
+            return
+        if domain in ("command_line", "aws"):  # they load notify platforms of their own
+            for item in _as_list(value):
+                for entry in _as_list(item.get("notify") if isinstance(item, dict) else item):
+                    name = entry.get("name") if isinstance(entry, dict) else None
+                    if isinstance(entry, Placeholder) or name is not None and not _sluggable(name):
+                        self.m.unread.add("notify")
+                    elif isinstance(entry, dict):
+                        self.m.actions.add(f"notify.{slugify(name or 'notify')}")
+            return
+        for item in _as_list(value):
+            if not isinstance(item, dict):
+                if domain in CREATES:
+                    self.m.unread.add(domain)
+                continue
+            if domain in ("mqtt", "knx", "template"):
+                self.m.domains.update(str(key) for key in item)
+                continue
+            platform = item.get("platform")
+            if isinstance(platform, str):
+                self.m.domains.add(platform)
+            if domain == "notify":
+                name = item.get("name")
+                if not _is_literal(platform) or name is not None and not _sluggable(name):
+                    self.m.unread.add(domain)
+                    continue
+                self.m.actions.add(f"notify.{slugify(name or 'notify')}")
+                if platform != "group":
+                    self.m.action_prefixes.add(f"notify.{slugify(name or platform)}_")
+            elif domain == "tts":
+                name = item.get("service_name", f"{platform}_say")
+                if _is_literal(platform) and _is_literal(name):
+                    self.m.actions.add(f"tts.{name}".lower())
+                else:
+                    self.m.unread.add(domain)
+            elif platform == "universal" and isinstance(item.get("commands"), dict):
+                for command in item["commands"].values():  # each is an action call
+                    self.other_actions(command)
 
     # --- declarations -----------------------------------------------------
 
@@ -450,6 +559,7 @@ class _Walker:
             if not isinstance(key, str):
                 continue
             domain = key.split(" ", 1)[0]
+            self.creates(domain, value)
             if domain == "automation":
                 for auto in _as_list(value):
                     self.automation(auto)
