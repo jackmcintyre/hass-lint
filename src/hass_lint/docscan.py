@@ -1,4 +1,4 @@
-"""What the structural rules read in every loaded YAML document (K203, K204, L101, R303, D105).
+"""What the structural rules read in every loaded YAML document (K203, K204, L101, L102, R303, D105).
 
 A document is the data the loader built for one file: configuration.yaml with its includes
 resolved, a package, a blueprint, a YAML dashboard or a storage-mode dashboard. The scans look at
@@ -11,7 +11,10 @@ Nothing here resolves a template: a name, a key or a value that holds `{{` or `{
 
 from __future__ import annotations
 
+import re
+
 from .loader import Node, Placeholder
+from .mdi_icons import NAMES as ICONS
 
 # --- K204 script-turn-on-data -------------------------------------------------------
 # Official: homeassistant/components/script/services.py (HA 2026.12.0). SCRIPT_TURN_ONOFF_SCHEMA (:18) is
@@ -51,6 +54,26 @@ PLAYBACK_CONTROLS = (
     "shuffle",
     "repeat",
 )
+
+
+# --- L102 unknown-icon ---------------------------------------------------------------
+# Official: home-assistant/frontend src/components/ha-icon.ts (tag 20261125.7). It takes the text between the
+# first and second `:` as the name (`split(":", 2)`), draws its own few, then looks the name up in the chunks
+# built from @mdi/svg; a name in none leaves ha-svg-icon with no path, and nothing is logged. `cv.icon` strips
+# the value and only asks for `prefix:name`, so the config check passes. The list is mdi_icons.py.
+_ICON = re.compile(r"mdi:([A-Za-z0-9_-]+)(?::\S*)?")  # anything else is templated or filled in later
+
+
+def _unknown_icons(node: dict, here: tuple):
+    """L102: an unknown `mdi:` name under a key of `node` that names an icon. `notification_icon` is drawn by
+    the companion app from its own icon set, not by HA's frontend."""
+    for key, value in node.items():
+        if not isinstance(key, str) or "icon" not in key.lower() or key == "notification_icon":
+            continue
+        m = _ICON.fullmatch(value.strip()) if isinstance(value, str) else None
+        # a trailing `-` is the start of a name a card finishes, such as `mdi:battery-`
+        if m and not m.group(1).endswith("-") and m.group(1) not in ICONS:
+            yield ("L102", *_where(value, here[0], here[1:]), (str(value).strip(), m.group(1)))
 
 
 def _templated(value) -> bool:
@@ -94,11 +117,12 @@ def _script_call(node: dict) -> str | None:
 
 
 def scan(documents) -> list[tuple]:
-    """K204, L101, R303 and D105 usages in `documents`: (relative path, loaded data) pairs."""
+    """K204, L101, L102, R303 and D105 usages in `documents`: (relative path, loaded data) pairs."""
     out = []
     for rel, root in documents:
         for node in _mappings(root):
             here = _where(node, rel, (0, 0))
+            out += _unknown_icons(node, here)
             name = _script_call(node)
             if name:
                 for data_key in DATA_KEYS:

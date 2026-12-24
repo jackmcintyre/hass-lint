@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
+from . import mdi_icons
 from . import reload as rl
 from .loader import Placeholder
 from .walk import CREATES, ENTITY_ID, NAMED_BY_FILES, Model, is_disabled
@@ -1431,6 +1432,35 @@ def d104(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- L102 unknown-icon ---------------------------------------------------------------
+# What HA does, and where the list comes from: docscan.py and tools/gen_mdi_icons.py. A warning: the list is
+# that of one HA release, and a newer release may draw names this one does not.
+
+_suggestions: dict = {}
+
+
+def _near(name: str) -> list:
+    if name not in _suggestions:  # ~30 ms over the whole set, and one config repeats a name
+        _suggestions[name] = difflib.get_close_matches(name.lower(), mdi_icons.NAMES, n=2)
+    return _suggestions[name]
+
+
+def l102(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, detail in model.usages:
+        if code != "L102":
+            continue
+        value, name = detail
+        near = " or ".join(f"`mdi:{n}`" for n in _near(name))
+        msg = (f"`{value}` is not an icon in @mdi/svg {mdi_icons.MDI_VERSION}, the set Home Assistant "
+               f"{mdi_icons.HA_VERSION} ships, so an empty space is drawn there and nothing is logged. "
+               + (f"Did you mean {near}? " if near else "Pick a name from that set. ")
+               + f"If your Home Assistant is newer and draws it, add {_ignore_hint('L102')} "
+               f"(home-assistant/frontend {mdi_icons.FRONTEND_VERSION}, src/components/ha-icon.ts)")
+        out.append(Finding(file, line, col, "L102", "unknown-icon", msg, "warning"))
+    return out
+
+
 # --- D105 reload-config-entry-by-target -----------------------------------------------
 # Official: core components/homeassistant/services.py:269-280 logs a warning when the call holds any target id.
 # What reaches it (helpers/service.py `async_prepare_call_from_config`): `data:`, then `data_template:`, then
@@ -1536,6 +1566,7 @@ REGISTRY = (
     ("K203", "duplicate-key", "official", k203),
     ("K204", "script-turn-on-data", "official", k204),
     ("L101", "unknown-playback-control", "official", l101),
+    ("L102", "unknown-icon", "official", l102),
     ("S101", "reload-cancels-for", "official", s101),
     ("S102", "reload-refires-trigger", "official", s102),
     ("S103", "reload-restarts-delay", "official", s103),
