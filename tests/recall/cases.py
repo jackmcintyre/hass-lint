@@ -448,6 +448,16 @@ CASES += [
     Case("K204", "card", "service: script.turn_on (call-service) with a script field",
          "- type: button\n  hold_action:\n    action: call-service\n    service: script.turn_on\n    data:\n      tile: 1\n      variables: {}\n",
          "- type: button\n  hold_action:\n    action: call-service\n    service: script.turn_on\n    data:\n      variables:\n        tile: 1\n"),
+    # --- T108 condition-ends-in-value -------------------------------------------------------
+    Case("T108", "condition", "and ending in state_attr()",
+         cond("\"{{ is_state('light.recall_a', 'on') and state_attr('light.recall_a', 'effect') }}\""),
+         cond("\"{{ is_state('light.recall_a', 'on') and state_attr('light.recall_a', 'effect') is not none }}\"")),
+    Case("T108", "condition", "or ending in states()",
+         cond("\"{{ is_state('light.recall_a', 'on') or states('sensor.recall_mode') }}\""),
+         cond("\"{{ is_state('light.recall_a', 'on') or states('sensor.recall_mode') == 'Idle' }}\"")),
+    Case("T108", "condition", "bare template, block scalar after a set",
+         "- >-\n  {% set mode = 1 %}\n  {{ mode == 1\n     and states('light.recall_a') }}\n",
+         "- >-\n  {% set mode = 1 %}\n  {{ mode == 1\n     and states('light.recall_a') | bool }}\n", step=False),
     # --- K205 boolean-in-mode-list ----------------------------------------------------------
     Case("K205", "card", "hvac_modes with an unquoted off",
          "- type: tile\n  entity: light.recall_a\n  features:\n    - type: climate-hvac-modes\n      hvac_modes: [off, heat]\n",
