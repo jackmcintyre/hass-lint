@@ -1604,3 +1604,25 @@ CASES += [
     Case("R302", "macro", "is_state() in a macro", macro("{{ is_state('sensor.recall_mode', 'Running') }}"),
          macro("{{ is_state('sensor.recall_mode', 'Idle') }}")),
 ]
+
+
+# --- T107 raw-state-as-number ------------------------------------------------------------
+def _t107(shape: str, bad: str, twin: str) -> Case:
+    return Case("T107", "action", shape, f"- variables:\n    recall: \"{bad}\"\n", f"- variables:\n    recall: \"{twin}\"\n")
+
+
+_P = "states('sensor.recall_power')"
+CASES += [
+    _t107("ordering with a number", f"{{{{ {_P} > 20 }}}}", f"{{{{ {_P} | float(0) > 20 }}}}"),
+    _t107("arithmetic with a number", f"{{{{ {_P} + 5 }}}}", f"{{{{ {_P} + states('sensor.recall_other') }}}}"),
+    _t107("a filter that converts the other side", f"{{{{ {_P} + 5 | float }}}}", f"{{{{ {_P} | float(0) + 5 }}}}"),
+    _t107("equal to a number", f"{{{{ {_P} == 5 }}}}", f"{{{{ {_P} == '5' }}}}"),
+    _t107("in a list of numbers", f"{{{{ {_P} in [1, 2] }}}}", f"{{{{ {_P} in ['1', '2'] }}}}"),
+    _t107("repeated by *", f"{{{{ {_P} * 2 }}}}", f"{{{{ {_P} ~ 2 }}}}"),
+    _t107("times minus one", f"{{{{ {_P} * -1 }}}}", f"{{{{ {_P} * +1 }}}}"),
+    _t107("states.x.y.state", "{{ states.sensor.recall_power.state > 20 }}",
+          "{{ states.sensor.recall_power.attributes.level > 20 }}"),
+    _t107("this.state", "{{ this.state > 20 }}", "{{ this.attributes.level > 20 }}"),
+    _t107("trigger.to_state.state", "{{ trigger.to_state.state - 1 }}", "{{ trigger.to_state.attributes.level - 1 }}"),
+    Case("T107", "macro", "a state in a macro", macro("{{ states('sensor.recall_power') > 3 }}"), macro("{{ x > 3 }}")),
+]

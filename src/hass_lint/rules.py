@@ -579,13 +579,64 @@ def t102(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- T107 raw-state-as-number ----------------------------------------------------------
+# Official: the same HA docs page, "TypeError: can only concatenate str (not \"int\") to str": "every state is
+# stored as text". What each operator does with text and a number is read in HA 2026.12.0: `==` is never
+# true and `!=` always, `*` with a whole number repeats the text, the rest raise. rawstate.py finds them.
+
+_ERRORS_PAGE = 'HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/'
+_RAISES = "Home Assistant raises a TypeError when the template renders"
+
+
+def _raw_outcome(op: str, state: str, num: str) -> str:
+    if op in ("==", "!="):
+        return (f"`{op}` compares {state}, which is text, with a number, so it is "
+                f"{'never' if op == '==' else 'always'} true")
+    if op in ("in", "not in"):
+        return (f"`{op}` looks for {state}, which is text, in a list of numbers, so it is "
+                f"{'never' if op == 'in' else 'always'} true")
+    if op == "*":
+        repeats = "repeats the text instead of multiplying (`'5' * 2` is `'55'`; zero or less gives `''`)"
+        raises = "raises a TypeError"
+        does = repeats if num == "int" else raises if num == "float" else \
+            f"{repeats} with a whole number and {raises} with a decimal"
+        return f"`*` with {state}, which is text, and a number {does}"
+    return f"`{op}` with {state}, which is text, and a number: {_RAISES}"
+
+
+def _raw_advice(op: str, read: str, file: str) -> str:
+    unit = ", and drop `with_unit`, which adds text `float` cannot read" if "with_unit" in read else ""
+    convert = (f"convert the state first, with `| float(<default>)` directly after it (a filter binds only to the "
+               f"value before it){unit}; choose the default for what should happen when the entity is unavailable "
+               f"or unknown")
+    if op in ("==", "!=", "<", "<=", ">", ">=", "in", "not in"):  # the state may be `on`, which `float` cannot read
+        convert = f"If the state is a number, {convert}. If it is text such as `on`, compare it with that text instead"
+    else:
+        convert = convert[0].upper() + convert[1:]
+    return (f"{convert}. To keep it, add {_template_ignore('T107', file)} ({_ERRORS_PAGE})")
+
+
+def t107(model: Model, _config) -> list[Finding]:
+    out = []
+    for code, file, line, col, detail in model.usages:
+        if code != "T107":
+            continue
+        op, read, num = detail
+        outcome = _raw_outcome(op, f"the state `{read}`", num)
+        if "default=" in read:  # `states()` refuses it, whatever is done with the result
+            outcome = (f"`states()` takes no `default`, so `{read}` raises a TypeError; give the default to `float`, "
+                       f"as the state is text")
+        msg = f"{outcome}. {_raw_advice(op, read, file)}"
+        out.append(Finding(file, line, col, "T107", "raw-state-as-number", msg))
+    return out
+
+
 # --- T103 states-dot-state ------------------------------------------------------------
 # Official: HA docs, "Troubleshooting template errors", "UndefinedError: 'None' has no attribute
 # 'state'": `states.sensor.temperature.state` fails when the entity does not exist or is not set up
 # yet. Resolution: "Use `states('sensor.temperature')` instead. The function version returns the text
 # 'unknown' for missing entities instead of raising an error, which is safer."
 
-_ERRORS_PAGE = 'HA docs, "Troubleshooting template errors", https://www.home-assistant.io/docs/templating/errors/'
 
 
 def t103(model: Model, _config) -> list[Finding]:
@@ -1366,6 +1417,7 @@ REGISTRY = (
     ("T104", "template-mutation", "official", t104),
     ("T105", "macro-import-not-found", "official", t105),
     ("T106", "macro-needs-context", "official", t106),
+    ("T107", "raw-state-as-number", "official", t107),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
     ("K203", "duplicate-key", "official", k203),
