@@ -3,11 +3,11 @@
 ## 0.12.0 (unreleased)
 
 - New rule D104 `incomplete-template-options` ([#37](https://github.com/jackmcintyre/hass-lint/issues/37)): a template `light`, `cover`, `fan` or `vacuum` that sets an option without the action it needs, such as a light with `level:` and no `set_level:`, or a fan with `preset_mode:` and no `preset_modes:`. Home Assistant 2026.12 raises a repair for each and stops accepting them in 2027.6.0. An error by default, separate from D102, so ignoring D102 does not switch it off.
-- Template blueprints are now read by D104: those in `blueprints/template/` of a config folder, and a lone template blueprint file. No other rule treats them differently.
+- Known limit of D104: template blueprints are not read, although HA raises the same repair for one that is used.
 - `tools/gen_deprecations.py` takes core's `components/template/const.py` as a second argument and builds the two D104 tables from it.
 - Two citations corrected: the line numbers for how an automation renders `trigger_variables` (a comment), and the quote from the template errors page beside T104.
 
-## 0.11.0 (unreleased)
+## 0.11.0 (2026-12-24)
 
 - New rule R302 `impossible-state` ([#35](https://github.com/jackmcintyre/hass-lint/issues/35)): a literal state that none of the tested entities can have, such as a guard on `Running` for a dryer whose options are `Idle`, `Drying` and `Finished`. Read in the `to`, `from`, `not_to` and `not_from` of state triggers, in state conditions, and in templates that use `is_state`, or compare `states(...)` with `==`, `!=`, `in` or `not in`. It needs a new, optional options file (`options = "options.txt"`, or `--options`), one `<entity_id> <option>` per line, and does not run without it. An error by default.
 - Tested with PyYAML 6.0.5 in CI.

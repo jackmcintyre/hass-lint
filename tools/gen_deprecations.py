@@ -53,23 +53,34 @@ TEMPLATE_CONST = "homeassistant/components/template/const.py"
 def template_requirements(source: str, titles: dict) -> tuple[list, list]:
     """The options core only accepts with their action (D104), from the two kinds of deprecation in
     const.py: `DeprecatedTemplateOptions(requires_mapped_option=True)` and
-    `IncompleteTemplateOptionGroup`."""
-    tables, calls = {}, []
-    for node in ast.parse(source).body:
+    `IncompleteTemplateOptionGroup`. Every entry of either class has to be a plain `NAME = Class(...)`
+    at module level: an annotated or inline one is an error, so none is left out unnoticed."""
+    tree = ast.parse(source)
+    tables, calls, plain = {}, [], set()
+    for node in tree.body:
         if not (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)):
             continue
         name = node.targets[0].id
         if isinstance(node.value, ast.Dict):
             tables[name] = node
-        elif isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
-            args = {k.arg: k.value for k in node.value.keywords}
-            calls.append((node.value.func.id, node.lineno, args))
+        elif isinstance(node.value, ast.Call):
+            plain.add(node.value)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("DeprecatedTemplateOptions", "IncompleteTemplateOptionGroup")):
+            continue
+        if node not in plain:
+            fail(f"{TEMPLATE_CONST}:{node.lineno}: {node.func.id} not as a plain `NAME = ...` assignment")
+        calls.append((node.func.id, node.lineno, {k.arg: k.value for k in node.keywords}))
     actions, groups = [], []
     for kind, line, args in calls:
         wanted = kind == "IncompleteTemplateOptionGroup" or (
             "requires_mapped_option" in args and ast.literal_eval(args["requires_mapped_option"]))
         if not wanted:
             continue
+        parent = args.get("parent_option")
+        if parent is not None and not (isinstance(parent, ast.Constant) and parent.value is None):
+            fail(f"{TEMPLATE_CONST}:{line}: parent_option, which D104 does not handle")
         key = f"template.{ast.literal_eval(args['translation_key'])}"
         if key not in titles:
             fail(f"no repair {key}")
@@ -83,9 +94,9 @@ def template_requirements(source: str, titles: dict) -> tuple[list, list]:
             item["list_option"] = ast.literal_eval(args["list_option"])
             groups.append({**item, "ref": f"{TEMPLATE_CONST}:{line}"})
         else:
-            table = tables.get(args["options"].id)
+            table = tables.get(getattr(args["options"], "id", None))
             if table is None:
-                fail(f"no literal table {args['options'].id}")
+                fail(f"{TEMPLATE_CONST}:{line}: its options are not a plain `NAME = {{...}}` table")
             item["actions"] = ast.literal_eval(table.value)
             actions.append({**item, "ref": f"{TEMPLATE_CONST}:{table.lineno}"})
     if not actions or not groups:

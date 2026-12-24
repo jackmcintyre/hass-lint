@@ -1358,7 +1358,7 @@ CASES += [
 # docs, `trigger` exists only where a trigger runs (an automation, a trigger-based template entity), and
 # `this` in automations, template entities and (HA core) scripts; `with context` cannot help elsewhere. A
 # template trigger renders before any trigger has run: in an automation it has `this` and the trigger_variables
-# (core components/automation/entity.py:840-859), in a template block the trigger_variables only
+# (core components/automation/entity.py:831-844), in a template block the trigger_variables only
 # (components/template/coordinator.py:140-156).
 NO_MACRO_FILE = ("macro_file",)
 NO_TRIGGER = ("macro_file", "template_entity", "script", "automation_trigger", "block_trigger")

@@ -1234,8 +1234,8 @@ def d103(model: Model, _config) -> list[Finding]:
 # Official: core components/template/const.py, `DeprecatedTemplateOptions(requires_mapped_option=True)`
 # (an option needs its action) and `IncompleteTemplateOptionGroup` (options that need each other). The
 # tables are generated; the logic below is each class's `deprecated_options`. Core raises one repair per
-# entity and kind, so this is one finding per entity naming every option in it. "blueprint_entity" is an
-# entity of a template blueprint, where core's repair points too.
+# entity and kind, so this is one finding per entity naming every option in it. Template blueprints are
+# not read.
 
 
 def _names(keys) -> str:
@@ -1259,13 +1259,15 @@ def _incomplete_group(holder, group: dict):
     empty = value is None or (isinstance(value, list) and not value)
     named = [k for k in options if k in holder and not (k == list_option and empty)]
     missing = [k for k in options[1:] if k not in named]
+    remove = named
     if isinstance(value, Placeholder):
-        # `!input`, `!secret`: it may hold items or none. Report only what core reports either way.
+        # `!secret`, `!env_var`, an unread include: it may hold items or none. Report only what core reports
+        # either way; removing the others alone would leave a list core still reports, so it goes too.
         named = [k for k in named if k != list_option]
     if not named or not missing:
         return [], ""
     msg = (f"{_names(named)} {'is' if len(named) == 1 else 'are'} set without {_names(missing)}; add "
-           f"{'it' if len(missing) == 1 else 'them'}, or remove {_names(named)}")
+           f"{'it' if len(missing) == 1 else 'them'}, or remove {_names(remove)}")
     if list_option in missing and list_option in holder:
         msg += f" (an empty `{list_option}:` counts as not set)"
     return named, msg
@@ -1275,7 +1277,7 @@ def d104(model: Model, _config) -> list[Finding]:
     checks = [(t["domain"], t, _missing_actions, t["actions"]) for t in dep.TEMPLATE_REQUIRED_ACTIONS]
     checks += [(g["domain"], g, _incomplete_group, g) for g in dep.TEMPLATE_OPTION_GROUPS]
     out = []
-    for item in model.of("entity") + model.of("blueprint_entity"):
+    for item in model.of("entity"):
         for domain, table, check, arg in checks:
             if item.domain != domain:
                 continue

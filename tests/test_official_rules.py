@@ -326,55 +326,22 @@ def test_d104_reads_only_template_entities_and_can_be_ignored(pkg, capsys):
     assert d104(pkg, capsys, ignored) == []
 
 
-def blueprint(body, domain="template"):
-    return f"blueprint:\n  name: B\n  domain: {domain}\n  input:\n    one: {{}}\n{body}"
-
-
-LIGHT_BP = blueprint("light:\n  turn_on: []\n  turn_off: []\n  level: !input one\n")
-
-
-def test_d104_template_blueprints_in_a_config_folder_and_on_their_own(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "configuration.yaml").write_text("default_config:\n")
-    folder = tmp_path / "blueprints" / "template" / "me"
-    folder.mkdir(parents=True)
-    # K203 and T102 would fire here if anything but D104 read a config folder's template blueprint
-    (folder / "b.yaml").write_text(LIGHT_BP + "  name: a\n  name: \"{{ states('sensor.x') | float }}\"\n")
-    (tmp_path / "hass-lint.toml").write_text('paths = ["."]\n')
-    code, lines, err = run(capsys)
-    assert code == 1 and codes(lines) == ["D104"], (lines, err)
-    assert lines[0].startswith("blueprints/template/me/b.yaml:9:") and "`level:` needs a `set_level:`" in lines[0]
-    assert "D104 alone reads the template ones" in err
-    for arg in ("blueprints/template/me/b.yaml", "blueprints"):  # named, or in a folder that is not a config folder
-        code, lines, err = run(capsys, arg)
-        assert codes(lines).count("D104") == 1 and "by D104 as a template blueprint" in err, (arg, lines, err)
-
-
-def test_d104_an_ignore_comment_in_a_config_folder_blueprint(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "configuration.yaml").write_text("default_config:\n")
-    (tmp_path / "blueprints" / "template").mkdir(parents=True)
-    (tmp_path / "blueprints" / "template" / "b.yaml").write_text(
-        LIGHT_BP.replace("level: !input one", "level: !input one  # hass-lint: ignore[D104] not used yet"))
-    (tmp_path / "blueprints" / "template" / "broken.yaml").write_text("a: [\n")
-    code, lines, err = run(capsys, ".")
-    assert code == 0 and lines == [], (lines, err)
-    assert "broken.yaml" in err and "D104 did not read it" in err
-
-
-@pytest.mark.parametrize("options, named", [
-    # `!input` may hold an empty list, so report only what HA reports either way
-    (["preset_modes"], None),
-    (["preset_mode", "preset_modes"], "`preset_mode:` is set without `set_preset_mode:`"),
-    (["preset_modes", "set_preset_mode"], None),
-    (["preset_mode", "preset_modes", "set_preset_mode"], None),
+@pytest.mark.parametrize("options, named, remove", [
+    # a list it cannot read may be empty or not, so report only what HA reports either way
+    (["preset_modes"], None, None),
+    (["preset_modes", "set_preset_mode"], None, None),
+    (["preset_mode", "preset_modes", "set_preset_mode"], None, None),
+    # removing `preset_mode:` alone would leave HA's repair on a list with items
+    (["preset_mode", "preset_modes"], "`preset_mode:` is set without `set_preset_mode:`",
+     "add it, or remove `preset_mode:` and `preset_modes:`."),
 ])
-def test_d104_a_list_from_an_input(tmp_path, monkeypatch, capsys, options, named):
-    monkeypatch.chdir(tmp_path)
-    body = "fan:\n  turn_on: []\n  turn_off: []\n" + "".join(f"  {o}: !input one\n" for o in options)
-    (tmp_path / "b.yaml").write_text(blueprint(body))
-    code, lines, _ = run(capsys, "b.yaml")
-    assert (lines == []) if named is None else (len(lines) == 1 and named in lines[0]), lines
+def test_d104_a_list_it_cannot_read(pkg, capsys, options, named, remove):
+    values = {"preset_mode": "'{{ 1 }}'", "preset_modes": "!secret modes", "set_preset_mode": "[]"}
+    lines = d104(pkg, capsys, one_entity("fan", *(f"{o}: {values[o]}" for o in options)))
+    if named is None:
+        assert lines == []
+    else:
+        assert len(lines) == 1 and named in lines[0] and remove in lines[0], lines
 
 
 def test_d103_template_actions_without_trigger(pkg, capsys):

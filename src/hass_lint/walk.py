@@ -421,13 +421,6 @@ class _Walker:
                         if isinstance(value, list) and any(isinstance(x, dict) for x in value):
                             self.actions(value)
 
-    def template_blueprint(self, body):
-        """A template blueprint's body is one `template:` block. Only D104 reads its entities."""
-        for domain, items in body.items():
-            for item in _as_list(items):
-                if isinstance(item, dict):
-                    self.item("blueprint_entity", item, domain)
-
     # --- declarations -----------------------------------------------------
 
     def declare(self, entity_id):
@@ -556,16 +549,11 @@ class _Walker:
 def walk(files, blueprints=()) -> Model:
     """files: iterable of (relative path, loaded data). blueprints: (relative path, "automation"
     or "script", loaded data): a blueprint body is walked like one automation or one script,
-    but declares nothing, and its ids are left to `!input`. A "template" blueprint only gives D104
-    its entities."""
+    but declares nothing, and its ids are left to `!input`."""
     model = Model()
     for path, data in files:
         _Walker(path, model).package(data)
     for path, kind, data in blueprints:
-        if kind == "template":
-            if isinstance(data, dict):
-                _Walker(path, model).template_blueprint(data)
-            continue
         model.blueprint_files.add(path)
         if isinstance(data, dict):
             w = _Walker(path, model)
