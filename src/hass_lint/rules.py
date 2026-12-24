@@ -18,7 +18,7 @@ from . import docscan
 from . import integrations as integ_mod
 from . import reload as rl
 from .loader import Placeholder
-from .walk import ENTITY_ID, Model, is_disabled
+from .walk import CREATES, ENTITY_ID, Model, is_disabled
 
 # The docs are not versioned; they are read at the HA release the deprecation table
 # was generated from (tools/gen_deprecations.py).
@@ -497,6 +497,54 @@ def r302(model: Model, config) -> list[Finding]:
                    f"{test.where} never matches it.{hint} Use an option, or add {ignore} (HA 2026.12.0 refuses "
                    "a state outside an enum sensor's or a select's options)")
             out.append(Finding(file, line, col, "R302", "impossible-state", msg))
+    return out
+
+
+# --- R303 unknown-action -----------------------------------------------------------
+# Official: core `ServiceRegistry.async_call` lowercases the name and raises ServiceNotFound, "Action x.y not
+# found" (homeassistant/core.py, components/homeassistant/strings.json). A script run stops there even with
+# `continue_on_error` (helpers/script.py CONFIGURATION_ERRORS), and an automation raises the repair
+# "<name> uses an unknown action" (components/automation/entity.py). An alert logs it and moves on
+# (components/alert/entity.py). HA 2026.12.0, the same in 2026.12.3.
+
+
+def r303(model: Model, config) -> list[Finding]:
+    if not config.actions:
+        return []
+    scripts = {e for e in model.declared if e.startswith("script.")}
+    known = config.actions | model.actions | scripts
+    listed = {action.split(".", 1)[0] for action in config.actions}
+    calls = [(c.name, c.file, c.line, c.col, c.key) for c in model.calls + model.other_calls
+             if not c.templated and not c.off]
+    calls += [(name, file, line, col, "tap") for code, file, line, col, name in model.usages if code == "R303"]
+    out = []
+    for name, file, line, col, key in calls:
+        action = name.lower()
+        if not ENTITY_ID.fullmatch(action) or action in known or action.startswith(tuple(model.action_prefixes)):
+            continue  # a name that is not `domain.action` fails HA's config check instead
+        domain = action.split(".", 1)[0]
+        if domain in model.unread or ("*" in model.unread and domain in CREATES):
+            continue
+        # No action of this domain in the list: it may be older than the integration the YAML sets up, or the
+        # blueprint may have a branch for an integration its user does not run. The config holds its scripts.
+        if domain != "script" and domain not in listed and (domain in model.domains or file in model.blueprint_files):
+            continue
+        near = [a for a in known if a.startswith(domain + ".")] or known
+        close = difflib.get_close_matches(action, sorted(near), n=1, cutoff=0.8)
+        hint = f" Did you mean `{close[0]}`?" if close else ""
+        if key == "notifiers":
+            what = (f"HA logs \"Failed to call {action}, retrying at next notification interval\" and this "
+                    f"notifier gets nothing")
+        elif key == "tap":
+            what = f"HA refuses the tap with \"Action {action} not found\""
+        else:
+            what = (f"HA loads the config, and when the step runs it raises \"Action {action} not found\" and the "
+                    f"run stops, even with `continue_on_error: true`; in an automation HA also raises the repair "
+                    f"\"uses an unknown action\"")
+        msg = (f"`{name}` is not an action HA has: it is not in {config.actions_name} and the config creates none "
+               f"by that name.{hint} {what}. Correct the name, make the list again if the action is new, or add "
+               f"{_ignore_hint('R303')} (HA core 2026.12.0, core.py `ServiceRegistry.async_call`)")
+        out.append(Finding(file, line, col, "R303", "unknown-action", msg))
     return out
 
 
@@ -1314,6 +1362,7 @@ REGISTRY = (
     ("A201", "route-via-script", "house", a201),
     ("R301", "unknown-entity", "official", r301),
     ("R302", "impossible-state", "official", r302),
+    ("R303", "unknown-action", "official", r303),
     ("T102", "conversion-needs-default", "official", t102),
     ("T103", "states-dot-state", "official", t103),
     ("T104", "template-mutation", "official", t104),

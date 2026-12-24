@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .walk import ENTITY_ID
 
-KNOWN_KEYS = {"paths", "inventory", "options", "routes", "select", "ignore", "severity", "templates", "dashboards", "integrations"}
+KNOWN_KEYS = {"paths", "inventory", "options", "actions", "routes", "select", "ignore", "severity", "templates", "dashboards", "integrations"}
 # Off unless selected: K202 is a recommendation HA says it has no plans to enforce, and on
 # older configs it fires on nearly every automation (5,417 times on the Dec 2026 corpus).
 DEFAULT_OFF = {"K202"}
@@ -35,6 +36,9 @@ class Config:
     # Each entity's fixed states, from the options file (R302); None: no file, so the rule does not run.
     options: dict[str, list[str]] | None = None
     options_name: str = ""
+    # The actions a running HA has, from the actions file (R303); None: no file, so the rule does not run.
+    actions: set[str] | None = None
+    actions_name: str = ""
     routes: dict = field(default_factory=dict)
     select: list[str] | None = None  # None: the default set
     ignore: list[str] = field(default_factory=list)
@@ -83,6 +87,31 @@ def read_options(path: Path) -> dict[str, list[str]]:
     return out
 
 
+# Any one dot and no space: a python_script file may be named with a character no config could call.
+ACTION_LINE = re.compile(r"[^\s.]+\.\S+")
+
+
+def read_actions(path: Path) -> set[str]:
+    """One `<domain>.<action>` per line; blank lines and `#` comments are skipped."""
+    if not path.is_file():
+        raise ConfigError(f"actions file not found: {path}")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: the actions file is not UTF-8 text") from None
+    except OSError as err:
+        raise ConfigError(f"{path}: the actions file cannot be read ({type(err).__name__})") from None
+    out = set()
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not ACTION_LINE.fullmatch(line):
+            raise ConfigError(f"{path}:{n}: expected `<domain>.<action>`, one action per line")
+        out.add(line.lower())
+    return out
+
+
 def _routes(raw) -> dict:
     if not isinstance(raw, dict):
         raise ConfigError('`routes` must be a table of `"pattern" = "script.x"` or `{via = ..., allow = {...}}`')
@@ -128,7 +157,8 @@ def _severity(raw, where) -> dict:
     return dict(raw)
 
 
-def load(config_path: Path | None, inventory_override: Path | None, options_override: Path | None = None) -> Config:
+def load(config_path: Path | None, inventory_override: Path | None, options_override: Path | None = None,
+         actions_override: Path | None = None) -> Config:
     if config_path is None:
         default = Path("hass-lint.toml")
         config_path = default if default.is_file() else None
@@ -166,10 +196,17 @@ def load(config_path: Path | None, inventory_override: Path | None, options_over
             if not isinstance(raw["options"], str):
                 raise ConfigError(f"{config_path}: `options` is the path of one file")
             options_override = cfg.root / raw["options"]
+        if "actions" in raw and actions_override is None:
+            if not isinstance(raw["actions"], str):
+                raise ConfigError(f"{config_path}: `actions` is the path of one file")
+            actions_override = cfg.root / raw["actions"]
     if inventory_override is not None:
         cfg.inventory = read_inventory(inventory_override)
         cfg.inventory_name = inventory_override.name
     if options_override is not None:
         cfg.options = read_options(options_override)
         cfg.options_name = options_override.name
+    if actions_override is not None:
+        cfg.actions = read_actions(actions_override)
+        cfg.actions_name = actions_override.name
     return cfg

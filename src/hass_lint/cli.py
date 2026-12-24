@@ -401,6 +401,8 @@ def run(cfg, paths) -> list[Finding]:
     for tree in trees:
         files.update(tree.files)
     model = walk(loaded, blueprints)
+    # A custom integration in the config folder may register actions under its own domain (R303).
+    model.domains.update(p.name for folder, _ in config_dirs for p in (folder / "custom_components").glob("*") if p.is_dir())
     model.usages += docscan.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints])
     model.usages += docscan.duplicates(d for tree in trees for d in tree.duplicates)
     scanned = templates.scan(list(loaded) + [(p, d) for p, _kind, d in blueprints], files)
@@ -459,10 +461,11 @@ def main(argv=None) -> int:
     chk.add_argument("--inventory", type=Path, help="entity id list, one per line (overrides the config)")
     chk.add_argument("--options", type=Path, help="each entity's states, `<entity_id> <option>` per line (overrides the config)")
     chk.add_argument("--format", choices=("text", "github"), default="text")
+    chk.add_argument("--actions", type=Path, help="the actions HA has, `<domain>.<action>` per line (overrides the config)")
     args = ap.parse_args(argv)
 
     try:
-        cfg = config_mod.load(args.config, args.inventory, args.options)
+        cfg = config_mod.load(args.config, args.inventory, args.options, args.actions)
         findings, notes = run(cfg, args.paths or cfg.paths)
     except (config_mod.ConfigError, loader.LoadError) as err:
         print(f"hass-lint: {err}", file=sys.stderr)
@@ -476,6 +479,11 @@ def main(argv=None) -> int:
         print("hass-lint: no inventory given, so R301 unknown-entity did not run", file=sys.stderr)
     elif cfg.options is None and cfg.enabled("R302"):  # said only to those who already give HA's entity list
         print("hass-lint: no options file given, so R302 impossible-state did not run", file=sys.stderr)
+    if cfg.inventory is not None and cfg.actions is None and cfg.enabled("R303"):
+        print("hass-lint: no actions file given, so R303 unknown-action did not run", file=sys.stderr)
+    if cfg.actions == set() and cfg.enabled("R303"):
+        print(f"hass-lint: note: {cfg.actions_name} holds no actions, so R303 unknown-action checked nothing",
+              file=sys.stderr)
     if cfg.options == {} and cfg.enabled("R302"):  # a failed export looks like a pass: say it, without failing
         print(f"hass-lint: note: {cfg.options_name} holds no options, so R302 impossible-state checked nothing",
               file=sys.stderr)
