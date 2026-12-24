@@ -985,8 +985,41 @@ def _state_triggers(model: Model):
 # no longer in the `from` state), and a `for:` of zero (state.py:231 runs it at once).
 
 
+# The same rule on a state condition. `for:` there is `now - for > last_changed` (helpers/condition/conditions.py:287-289),
+# and the entity a reload makes again has a new `last_changed`, so the condition is false until the `for:` has passed.
+# HA refuses `for:` beside `attribute:`. A test of `unavailable` alone is left alone, as the trigger's hold is; so is
+# `match: any` with an entity that is not a template one, which can still answer.
+
+
+def _state_conditions_with_for(model: Model):
+    """(condition, hits): each enabled state condition with a `for:` that a template entity has to start over."""
+    known = _known(model)
+    for cond in model.conds:
+        node = cond.node
+        if cond.off or not isinstance(node, dict) or node.get("condition") != "state" or "attribute" in node:
+            continue
+        values = node.get("state")
+        values = values if isinstance(values, list) else [values]
+        if not rl.is_wait(node.get("for")) or not all(isinstance(v, str) for v in values) or set(values) <= set(rl.GAPS):
+            continue
+        ids = node.get("entity_id")
+        ids = [p.strip().lower() for i in (ids if isinstance(ids, list) else [ids]) for p in str(i).split(",")]
+        hits = [e for e in dict.fromkeys(ids) if e in known]
+        if hits and (node.get("match") != "any" or all(i in known for i in ids)):
+            yield cond, hits
+
+
 def s101(model: Model, _config) -> list[Finding]:
     out = []
+    for cond, hits in _state_conditions_with_for(model):
+        effect = ("this test is false, and it is inside a `not`, so the `not` can pass too early" if cond.nots % 2
+                  else "this condition is false")
+        msg = (f"`for:` on a state condition of {_list(hits)} starts over at every template reload: the reload makes the "
+               f"entity again with a new `last_changed`, so until the `for:` has passed once more {effect}, although "
+               f"nothing changed. A restart does this to every entity. Test what the template reads instead, or keep "
+               f"the time in an `input_datetime` or a `timer`. To accept it, add {_ignore_hint('S101')} ({_RELOAD}: "
+               f"helpers/condition/conditions.py:287-289)")
+        out.append(Finding(cond.file, cond.line, cond.col, "S101", "reload-cancels-for", msg, "warning"))
     for trig, hits, lacking in _state_triggers(model):
         node = trig.node
         if not rl.waits(node, not lacking):

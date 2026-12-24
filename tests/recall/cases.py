@@ -1503,6 +1503,11 @@ def reload_doc(trigger, template=TPL_ID):
     return template + "automation:\n  - id: recall\n    triggers:\n" + ind(trigger, 6) + "    actions: []\n"
 
 
+def reload_cond(condition, template=TPL_ID):
+    return (template + "automation:\n  - id: recall\n    triggers: []\n    conditions:\n" + ind(condition, 6)
+            + "    actions: []\n")
+
+
 def ind(text, n):
     return "".join(" " * n + line if line.strip() else line for line in text.splitlines(True))
 
@@ -1531,6 +1536,19 @@ CASES += [
     Case("S101", "reload", "a for of zero is no wait",
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:00:10"\n'),
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n  for: "00:00:00"\n')),
+    Case("S101", "reload", "a for on a state condition",
+         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n  for: "00:05:00"\n'),
+         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n')),
+    Case("S101", "reload", "a for on a condition of a trigger-based entity, under not",
+         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: binary_sensor.recall_flag\n'
+                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG),
+         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: input_boolean.recall_helper\n'
+                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG)),
+    Case("S101", "reload", "match any, every entity a template one",
+         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag]\n  match: any\n  state: "on"\n  for: 60\n',
+                     TPL_NO_ID),
+         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag, input_boolean.recall_helper]\n  match: any\n'
+                     '  state: "on"\n  for: 60\n', TPL_NO_ID)),
     # --- S102 reload-refires-trigger ------------------------------------------------------------
     Case("S102", "reload", "a condition that drops the blip is the opt-out",
          reload_doc('- trigger: state\n  entity_id: binary_sensor.recall_flag\n  to: "on"\n'),

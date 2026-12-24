@@ -53,6 +53,7 @@ class Cond:
     ctx: str = ""  # "repeat" for a loop's while/until
     nots: int = 0  # how many `not` conditions enclose it
     shared: bool = False  # inside a `not`, it sits in a block (and/or/not) with other conditions
+    off: bool = False  # it, a block around it or its step has a literal `enabled: false` (S101)
 
 
 @dataclass
@@ -315,7 +316,7 @@ class _Walker:
 
     # --- conditions -------------------------------------------------------
 
-    def conditions(self, value, ctx="", nots=0, shared=False):
+    def conditions(self, value, ctx="", nots=0, shared=False, off=False):
         for cond in _as_list(value):
             if isinstance(cond, str):
                 line, col = self._pos(cond, (0, 0))
@@ -324,7 +325,8 @@ class _Walker:
             if not isinstance(cond, dict):
                 continue
             line, col = self._pos(cond, (0, 0))
-            self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots, shared))
+            cond_off = off or is_disabled(cond)
+            self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots, shared, cond_off))
             kind = cond.get("condition")
             if kind is not None and "entity_id" in cond:
                 self.ids(cond["entity_id"], "condition", (line, col))
@@ -335,15 +337,15 @@ class _Walker:
             if kind == "state":
                 self.state_test(cond, ("state",), "condition", (line, col))
             if kind in ("and", "or", "not"):
-                self._compound(cond.get("conditions"), kind, ctx, nots, shared)
+                self._compound(cond.get("conditions"), kind, ctx, nots, shared, cond_off)
             for short in ("and", "or", "not"):  # shorthand: `- and: [...]`
                 if kind is None and short in cond:
-                    self._compound(cond[short], short, ctx, nots, shared)
+                    self._compound(cond[short], short, ctx, nots, shared, cond_off)
 
-    def _compound(self, children, kind, ctx, nots, shared):
+    def _compound(self, children, kind, ctx, nots, shared, off):
         nots += kind == "not"
         shared = shared or (nots > 0 and len(_as_list(children)) > 1)
-        self.conditions(children, ctx, nots, shared)
+        self.conditions(children, ctx, nots, shared, off)
 
     # --- actions ----------------------------------------------------------
 
@@ -372,23 +374,23 @@ class _Walker:
             if "scene" in step:
                 self.ids(step["scene"], "action", fb)
             if "condition" in step:
-                self.conditions([step])
+                self.conditions([step], off=step_off)
             if "wait_for_trigger" in step:
                 self.triggers(step["wait_for_trigger"])
             if "if" in step:
-                self.conditions(step["if"])
+                self.conditions(step["if"], off=step_off)
                 self.actions(step.get("then"), step_off)
                 self.actions(step.get("else"), step_off)
             if "choose" in step:
                 for option in _as_list(step["choose"]):
                     if isinstance(option, dict):
-                        self.conditions(option.get("conditions"))
+                        self.conditions(option.get("conditions"), off=step_off)
                         self.actions(option.get("sequence"), step_off)
                 self.actions(step.get("default"), step_off)
             if "repeat" in step and isinstance(step["repeat"], dict):
                 rep = step["repeat"]
-                self.conditions(rep.get("while"), "repeat")
-                self.conditions(rep.get("until"), "repeat")
+                self.conditions(rep.get("while"), "repeat", off=step_off)
+                self.conditions(rep.get("until"), "repeat", off=step_off)
                 self.actions(rep.get("sequence"), step_off)
             if "parallel" in step:
                 for branch in _as_list(step["parallel"]):
