@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 from . import beyond, macros
 from .loader import LStr
+from .walk import StateTest
 
 # An automation's, script's or field's `description` is text HA shows and never renders. Under an action's
 # `data:` it is a value like any other (todo.add_item, calendar.create_event) and is rendered.
@@ -49,6 +50,7 @@ class Scanned:
     usages: list = field(default_factory=list)  # (code, file, line, col, detail)
     ignores: dict = field(default_factory=dict)  # file -> {line: (codes, reason, comment-only line?)}
     imports: list = field(default_factory=list)  # macros.Import, placed in the YAML (T105, T106)
+    state_tests: list = field(default_factory=list)  # walk.StateTest (R302)
 
 
 # What a template can read as variables (T106: a macro that reads one needs `with context`). HA docs:
@@ -269,6 +271,14 @@ def scan(loaded: list, files: dict) -> Scanned:
             imp.at_import = owner | {n for n, a, b in sets if a < imp.offset < b}
             imp.line, imp.col = place(*pos(imp.offset))
             out.imports.append(imp)
+        # The literals come from the value YAML gives HA, with line breaks folded as YAML folds them; the text as
+        # written only says where each one is. If the two do not line up, a finding points at the string's start.
+        tests, written = list(beyond.state_tests(str(s))), list(beyond.state_tests(text))
+        lined_up = [(e, len(v)) for e, v in tests] == [(e, len(v)) for e, v in written]
+        for i, (entity, literals) in enumerate(tests):
+            at = [place(*pos(offset)) for offset, _ in written[i][1]] if lined_up else [(s.line, s.col)] * len(literals)
+            out.state_tests.append(
+                StateTest([entity], [(value, rel, *where_) for (_, value), where_ in zip(literals, at)], "template"))
         for u in beyond.scan_usages(text):
             line, col = place(*pos(u.offset))
             out.usages.append((u.code, rel, line, col, u.detail))

@@ -1168,6 +1168,55 @@ def _inline_subjects(spans, at) -> set[str]:
     return out
 
 
+# --- R302: literal states a template compares with --------------------------------
+# `is_state('x.y', 'a')` and `is_state('x.y', ['a', 'b'])`; `states('x.y')` or `states.x.y.state` compared with `==` or
+# `!=` to a quoted string (either way round), or tested `in` / `not in` a list of them. The comparison must stand
+# alone: with a filter, `~` or arithmetic on either side it compares something else, and is not read.
+
+_QUOTED = r"(?:'[^'\\]*'|\"[^\"\\]*\")"
+_QUOTED_LIST = r"\[\s*(?:" + _QUOTED + r"\s*(?:,\s*" + _QUOTED + r"\s*)*,?\s*)\]"
+_ONE_ID = r"[a-z0-9_]+\.[a-z0-9_]+"
+_READ = (r"(?:(?<![\w.])states\(\s*(?P<qf>['\"])(?P<fn>" + _ONE_ID + r")(?P=qf)\s*\)|(?<![\w.])states\.(?P<dot>"
+         + _ONE_ID + r")\.state\b)")
+_IS_STATE_TEST = re.compile(r"(?<![\w.])is_state\(\s*(?P<q>['\"])(?P<id>" + _ONE_ID + r")(?P=q)\s*,\s*(?P<values>"
+                            + _QUOTED + "|" + _QUOTED_LIST + r")\s*\)", re.IGNORECASE)
+_STATE_CMP = re.compile(_READ + r"\s*(?:(?:==|!=)\s*(?P<values>" + _QUOTED + r")|(?<![\w])(?:not\s+)?in\s*(?P<list>"
+                        + _QUOTED_LIST + "))", re.IGNORECASE)
+_STATE_CMP_REVERSED = re.compile(r"(?P<values>" + _QUOTED + r")\s*(?:==|!=)\s*" + _READ, re.IGNORECASE)
+# What may stand before and after a comparison for it to be the whole test.
+_STARTS = re.compile(r"(?:[(\[{,:]|(?<![=!<>+\-*/%~|])=|(?<![\w.])(?:and|or|not|if|elif|else))$")
+_ENDS = re.compile(r"\s*(?:[-+]?\s*$|[)\]},:]|(?:and|or|if|else)\b)")
+
+
+def _literals(written: str, at: int):
+    """(offset, string) for each quoted string in `written`, which starts at `at` in the text."""
+    return [(at + m.start(), m.group()[1:-1]) for m in re.finditer(_QUOTED, written)]
+
+
+def _starts(before: str) -> bool:
+    """Whether a comparison that follows `before` (a block's text up to it) starts a test of its own."""
+    before = before.rstrip()
+    return before in ("", "-", "+") or bool(_STARTS.search(before[-8:]))  # the tail holds the longest keyword
+
+
+def state_tests(text: str):
+    """(entity id, [(offset of the literal, value)]) for each literal state a template compares with."""
+    for a, b in _blocks(text):
+        block = text[a:b]
+        masked = _mask_strings(block)
+        for pattern in (_IS_STATE_TEST, _STATE_CMP, _STATE_CMP_REVERSED):
+            for m in pattern.finditer(block):
+                # The match must be code, not text inside a string: its first character survives the mask. A match
+                # that begins at a string's closing quote follows the opening one, which `_starts` refuses.
+                if masked[m.start()] != block[m.start()]:
+                    continue
+                if pattern is not _IS_STATE_TEST and not (_starts(masked[: m.start()]) and _ENDS.match(masked, m.end())):
+                    continue
+                group = "values" if m.group("values") is not None else "list"
+                entity = m.group("id") if pattern is _IS_STATE_TEST else m.group("fn") or m.group("dot")
+                yield entity.lower(), _literals(m.group(group), a + m.start(group))
+
+
 def scan_jinja(text: str, rel: str, outer: frozenset = frozenset()) -> tuple[list[Ref], list[Conversion]]:
     """`outer`: subjects guarded before the template renders at all (a template entity's availability)."""
     refs, conversions = [], []

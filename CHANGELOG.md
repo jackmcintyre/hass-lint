@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.10.0 (unreleased)
+## 0.11.0 (unreleased)
+
+- New rule R302 `impossible-state` ([#35](https://github.com/jackmcintyre/hass-lint/issues/35)): a literal state that none of the tested entities can have, such as a guard on `Running` for a dryer whose options are `Idle`, `Drying` and `Finished`. Read in the `to`, `from`, `not_to` and `not_from` of state triggers, in state conditions, and in templates that use `is_state`, or compare `states(...)` with `==`, `!=`, `in` or `not in`. It needs a new, optional options file (`options = "options.txt"`, or `--options`), one `<entity_id> <option>` per line, and does not run without it. An error by default.
+- Tested with PyYAML 6.0.5 in CI.
+
+## 0.10.0 (2026-12-23)
 
 - A blueprint file is linted where it is ([#32](https://github.com/jackmcintyre/hass-lint/issues/32)). A YAML file whose root has a `blueprint:` block with `domain: automation` or `script`, named on the command line, found in a named folder that is not a config folder, or listed in `paths`, is now walked as that kind of blueprint, and findings give its real path. Before, only its templates were read, so `hass-lint check path/mine.yaml` could pass a blueprint whose triggers, conditions and actions no rule had looked at. A repository with one blueprint and no `configuration.yaml` needs no flag and no dummy files (README, "A blueprint on its own", with a GitHub Actions example). A blueprint of another domain is not checked as a blueprint: it is read as an ordinary YAML file, as before, and a note now says so. R301 no longer runs on a lone automation or script blueprint, as it never has on a config folder's: 0.9.0 could report an unknown entity id named in one of its templates. A blueprint reached by two paths is walked once, and a config folder's own blueprints are read as before.
 - T102: two guards that covered more than they test are now reported ([#28](https://github.com/jackmcintyre/hass-lint/issues/28)); each raises in Home Assistant 2026.12.0. `not in [...]` or `!=` on a whole state object (`s not in ['unknown', 'unavailable']`) is always true, so it guards nothing; test `s.state`. `has_value('group.x')` does not guard the member read through `expand('group.x') | first`, nor `has_value('zone.x')` a person read through `expand('zone.x')`. The third shape in #28, a guard on one entity before `states('x.a') if c else states('x.b')`, is not changed and is now a Known limit, as is an inline `if` whose condition compares, which T102 does not report.

@@ -6,7 +6,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KNOWN_KEYS = {"paths", "inventory", "routes", "select", "ignore", "severity", "templates", "dashboards", "integrations"}
+from .walk import ENTITY_ID
+
+KNOWN_KEYS = {"paths", "inventory", "options", "routes", "select", "ignore", "severity", "templates", "dashboards", "integrations"}
 # Off unless selected: K202 is a recommendation HA says it has no plans to enforce, and on
 # older configs it fires on nearly every automation (5,417 times on the Dec 2026 corpus).
 DEFAULT_OFF = {"K202"}
@@ -30,6 +32,9 @@ class Config:
     integrations: list[str] = field(default_factory=list)
     inventory: set[str] | None = None
     inventory_name: str = ""
+    # Each entity's fixed states, from the options file (R302); None: no file, so the rule does not run.
+    options: dict[str, list[str]] | None = None
+    options_name: str = ""
     routes: dict = field(default_factory=dict)
     select: list[str] | None = None  # None: the default set
     ignore: list[str] = field(default_factory=list)
@@ -56,6 +61,26 @@ def read_inventory(path: Path) -> set[str]:
         if line:
             ids.add(line.lower())
     return ids
+
+
+def read_options(path: Path) -> dict[str, list[str]]:
+    """One option per line: the entity id, one space, then the option exactly as HA has it (spaces and all).
+    Blank lines and lines that start with `#` are skipped; a `#` inside an option is part of it."""
+    if not path.is_file():
+        raise ConfigError(f"options file not found: {path}")
+    try:
+        text = path.read_text(encoding="utf-8-sig")  # universal newlines: a CRLF file reads the same
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: the options file is not UTF-8 text") from None
+    out: dict[str, list[str]] = {}
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        entity, _space, option = line.partition(" ")
+        if not ENTITY_ID.fullmatch(entity) or not option:
+            raise ConfigError(f"{path}:{n}: expected `<entity_id> <option>`, one option per line")
+        out.setdefault(entity.lower(), []).append(option)
+    return out
 
 
 def _routes(raw) -> dict:
@@ -103,7 +128,7 @@ def _severity(raw, where) -> dict:
     return dict(raw)
 
 
-def load(config_path: Path | None, inventory_override: Path | None) -> Config:
+def load(config_path: Path | None, inventory_override: Path | None, options_override: Path | None = None) -> Config:
     if config_path is None:
         default = Path("hass-lint.toml")
         config_path = default if default.is_file() else None
@@ -137,7 +162,14 @@ def load(config_path: Path | None, inventory_override: Path | None) -> Config:
             cfg.severity = _severity(raw["severity"], config_path)
         if "inventory" in raw and inventory_override is None:
             inventory_override = cfg.root / raw["inventory"]
+        if "options" in raw and options_override is None:
+            if not isinstance(raw["options"], str):
+                raise ConfigError(f"{config_path}: `options` is the path of one file")
+            options_override = cfg.root / raw["options"]
     if inventory_override is not None:
         cfg.inventory = read_inventory(inventory_override)
         cfg.inventory_name = inventory_override.name
+    if options_override is not None:
+        cfg.options = read_options(options_override)
+        cfg.options_name = options_override.name
     return cfg
