@@ -1,4 +1,5 @@
-"""S101 reload-cancels-for, S102 reload-refires-trigger, S103 reload-restarts-delay, S104 reload-resets-this."""
+"""S101 reload-cancels-for, S102 reload-refires-trigger, S103 reload-restarts-delay, S104 reload-resets-this,
+S105 reload-resets-for."""
 
 from __future__ import annotations
 
@@ -900,3 +901,127 @@ def test_fires_matches_ha_for_the_none_state():
     assert not rl.fires({"from": ["off"]}, None, "on")
     assert rl.fires({"not_to": ["unavailable"]}, "on", None)
     assert not rl.fires({"to": ["on"]}, "on", None)
+
+
+# --- S105, `for:` on a state condition: the expected results are what HA 2026.12.0 did across a template.reload -------------
+
+
+def condition_on(body, template=SENSOR):
+    """A package with a template entity and a script whose steps are `body`."""
+    return template + "script:\n  s:\n    sequence:\n" + textwrap.indent(textwrap.dedent(body).strip("\n"), " " * 6) + "\n"
+
+
+FLAG_FOR = 'condition: state\nentity_id: binary_sensor.test_flag\nstate: "off"\nfor: "00:05:00"'
+
+
+def waited(run, body, template=SENSOR, toml='paths = ["packages"]\nselect = ["S105"]\n'):
+    code, lines, _ = run({"packages/a.yaml": condition_on(body, template)}, toml)
+    return code, only(lines, "S105")
+
+
+def step(*edits):
+    """FLAG_FOR as one step, with some lines replaced or added."""
+    keys = dict(line.split(": ", 1) for line in FLAG_FOR.splitlines())
+    keys.update(edit.split(": ", 1) for edit in edits)
+    return "\n".join(f"{'- ' if i == 0 else '  '}{k}: {v}" for i, (k, v) in enumerate(keys.items()))
+
+
+@pytest.mark.parametrize("template", [SENSOR, NO_ID, TRIGGER_SENSOR])
+def test_s105_for_on_a_state_condition_is_a_warning(run, template):
+    code, [line] = waited(run, step(), template)
+    assert code == 0 and "warning:" in line
+    assert "state condition of `binary_sensor.test_flag`" in line and "this condition is false" in line
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        'for: {minutes: 5}',
+        "for: 300",
+        'for: "{{ 5 }}"',
+        'state: ["off", "on"]',
+        'entity_id: [input_boolean.x, binary_sensor.test_flag]',
+        'entity_id: "input_boolean.x, binary_sensor.test_flag"',
+        "entity_id: Binary_Sensor.Test_Flag",
+        "match: all",
+        "match: All",
+    ],
+)
+def test_s105_condition_shapes(run, edit):
+    assert len(waited(run, step(edit))[1]) == 1
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "for: 0",
+        'for: "00:00:00"',
+        "entity_id: input_boolean.x",
+        "condition: numeric_state",
+        "attribute: mode",  # HA refuses `for:` beside it
+        "state: unavailable",
+        'state: ["unavailable", "unknown"]',
+        "state: !input wanted",
+        "enabled: false",
+    ],
+)
+def test_s105_condition_near_misses(run, edit):
+    assert waited(run, step(edit))[1] == []
+
+
+def test_s105_match_any_needs_every_entity_to_be_a_template_one(run):
+    for any_ in ("match: any", "match: Any", "match: ANY"):  # HA lowercases it
+        assert waited(run, step(any_, "entity_id: [binary_sensor.test_flag, input_boolean.x]"))[1] == []
+    assert len(waited(run, step("match: any"))[1]) == 1
+
+
+@pytest.mark.parametrize(
+    "body, early",
+    [
+        ("- condition: not\n  conditions:\n{c}", True),
+        ("- if:\n    - not:\n{c}\n  then: []", True),  # the `- not:` shorthand is read in a condition list only
+        ("- if:\n    - not:\n        - not:\n{c}\n  then: []", False),
+        ("- condition: or\n  conditions:\n{c}", False),
+        ("- if:\n{c}\n  then: []", False),
+        ("- choose:\n    - conditions:\n{c}\n      sequence: []", False),
+        ("- repeat:\n    while:\n{c}\n    sequence: []", False),
+        ("- repeat:\n    until:\n{c}\n    sequence: []", False),
+    ],
+)
+def test_s105_condition_places_and_not(run, body, early):
+    body = body.format(c=textwrap.indent(step(), " " * 12))
+    _, [line] = waited(run, body)
+    assert ("can pass too early" in line) is early
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- enabled: false\n  if:\n{c}\n  then: []",
+        "- enabled: false\n  choose:\n    - conditions:\n{c}\n      sequence: []",
+        "- condition: and\n  enabled: false\n  conditions:\n{c}",
+        "- enabled: false\n  sequence:\n    - if:\n{c}\n      then: []",
+        "- enabled: false\n  repeat:\n    while:\n{c}\n    sequence: []",
+        "- enabled: false\n  repeat:\n    until:\n{c}\n    sequence: []",
+    ],
+)
+def test_s105_condition_in_a_disabled_block_is_quiet(run, body):
+    assert waited(run, body.format(c=textwrap.indent(step(), " " * 8)))[1] == []
+
+
+def test_s105_a_condition_step_in_a_disabled_block_is_quiet(run):
+    inner = textwrap.indent(step(), " " * 4)
+    assert len(waited(run, f"- sequence:\n{inner}")[1]) == 1
+    assert waited(run, f"- enabled: false\n  sequence:\n{inner}")[1] == []
+
+
+def test_s105_condition_ignore_and_severity(run):
+    assert waited(run, "# hass-lint: ignore[S105] restarting is wanted\n" + step())[1] == []
+    code, [line] = waited(run, step(), toml='paths = ["packages"]\nselect = ["S105"]\n[severity]\nS105 = "error"\n')
+    assert code == 1 and "warning:" not in line
+
+
+def test_s101_does_not_read_conditions(run):
+    toml = 'paths = ["packages"]\nselect = ["S101"]\n[severity]\nS101 = "error"\n'
+    code, lines, _ = run({"packages/a.yaml": condition_on(step())}, toml)
+    assert code == 0 and lines == []

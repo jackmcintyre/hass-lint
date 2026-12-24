@@ -1,4 +1,4 @@
-"""What a `template.reload` does to a template entity, for the S rules (S101 to S104).
+"""What a `template.reload` does to a template entity, for the S rules (S101 to S105).
 
 HA 2026.12 reloads the template integration by removing every entity of its platform and creating them again
 (helpers/reload.py `_resetup_platform`, helpers/entity_platform.py `async_reset`). For the rules that matters in

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0 (unreleased)
+
+- New rule S105 `reload-resets-for` ([#44](https://github.com/jackmcintyre/hass-lint/issues/44)): a `for:` on a `condition: state` of a template entity. A template reload gives the entity a new `last_changed`, so the condition is false until the `for:` has passed again. A warning by default.
+- New rule D105 `reload-config-entry-by-target` ([#43](https://github.com/jackmcintyre/hass-lint/issues/43)): `homeassistant.reload_config_entry` given an entity, device, area, floor or label, which Home Assistant 2026.12 logs a warning for and stops accepting in 2027.4. It reads actions and dashboard tap actions. An error by default.
+
 ## 0.12.0 (2026-12-24)
 
 - New rule D104 `incomplete-template-options` ([#37](https://github.com/jackmcintyre/hass-lint/issues/37)): a template `light`, `cover`, `fan` or `vacuum` that sets an option without the action it needs, such as a light with `level:` and no `set_level:`, or a fan with `preset_mode:` and no `preset_modes:`. Home Assistant 2026.12 raises a repair for each and stops accepting them in 2027.6.0. An error by default, separate from D102, so ignoring D102 does not switch it off.

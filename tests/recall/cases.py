@@ -20,7 +20,7 @@ Kinds and where they are planted:
   action data, a template condition, a template entity's state, a script's variables, in a package and
   in a macro file that imports. Lines after `### <file>` add files.
 
-- reload: a whole YAML document with a `template:` and an `automation:` key (S101, S102), planted inline in
+- reload: a whole YAML document with a `template:` and an `automation:` key (S101, S102, S105), planted inline in
   configuration.yaml, in one package, split into two included files and split across two packages.
 
 `quiet` names places where the rule must stay silent by design, even on `bad`: T101 skips a
@@ -156,6 +156,31 @@ CASES = [
     Case("D104", "template", "vacuum fan speeds without the action",
          "- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  vacuum:\n    - name: Recall D104\n      fan_speeds: [a]\n      start: []\n",
          "- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  vacuum:\n    - name: Recall D104\n      fan_speeds: []\n      start: []\n"),
+    # --- D105 reload-config-entry-by-target ------------------------------------------------
+    Case("D105", "action", "a target:",
+         "- action: homeassistant.reload_config_entry\n  target:\n    entity_id: light.recall_a\n",
+         "- action: homeassistant.reload_config_entry\n  data:\n    entry_id: abc\n"),
+    Case("D105", "action", "a target id under data:",
+         "- action: homeassistant.reload_config_entry\n  data:\n    device_id: d1\n",
+         "- action: homeassistant.reload_config_entry\n  data:\n    entry_id: abc\n    device_id: none\n"),
+    Case("D105", "action", "entity_id beside service:",
+         "- service: homeassistant.reload_config_entry\n  entity_id: light.recall_a\n",
+         "- service: homeassistant.reload_all\n  entity_id: light.recall_a\n"),
+    Case("D105", "action", "entry_id beside a target, against an empty one",
+         "- action: homeassistant.reload_config_entry\n  data:\n    entry_id: abc\n  target:\n    area_id: kitchen\n",
+         "- action: homeassistant.reload_config_entry\n  data:\n    entry_id: abc\n  target:\n    area_id: []\n"),
+    Case("D105", "action", "a templated target with no entry_id",
+         "- action: homeassistant.reload_config_entry\n  target:\n    entity_id: \"{{ 'light.recall_a' }}\"\n",
+         "- action: homeassistant.reload_config_entry\n  data:\n    entry_id: abc\n  target:\n    entity_id: \"{{ x }}\"\n"),
+    Case("D105", "action", "a step a template enables, against a disabled one",
+         "- enabled: \"{{ true }}\"\n  action: homeassistant.reload_config_entry\n  entity_id: light.recall_a\n",
+         "- enabled: false\n  action: homeassistant.reload_config_entry\n  entity_id: light.recall_a\n"),
+    Case("D105", "card", "a tap action with a target",
+         "- type: button\n  tap_action:\n    action: perform-action\n    perform_action: homeassistant.reload_config_entry\n    target:\n      entity_id: light.recall_a\n",
+         "- type: button\n  tap_action:\n    action: perform-action\n    perform_action: homeassistant.reload_config_entry\n    data:\n      entry_id: abc\n"),
+    Case("D105", "card", "call-service with service_data:",
+         "- type: button\n  hold_action:\n    action: call-service\n    service: homeassistant.reload_config_entry\n    service_data:\n      entity_id: light.recall_a\n",
+         "- type: button\n  hold_action:\n    action: call-service\n    service: homeassistant.reload_config_entry\n    service_data:\n      entry_id: abc\n"),
     # --- D103 template-actions-need-trigger -------------------------------------------------
     Case("D103", "template", "actions with no triggers",
          "- actions:\n    - action: light.turn_on\n      target:\n        entity_id: light.recall_a\n  sensor:\n    - name: Recall D103\n      state: \"{{ 1 }}\"\n",
@@ -1466,7 +1491,7 @@ CASES += [
 ]
 
 # --- S1xx state across a template reload ----------------------------------------------------------------------
-# S101 and S102 need a template entity and an automation that triggers on it, so they are planted as whole documents
+# S101, S102 and S105 need a template entity and an automation that reads it, so they are planted as whole documents
 # (kind "reload"); S103 and S104 read one template entity (kind "template"). Entity names are generic.
 TPL_ID = 'template:\n  - binary_sensor:\n      - name: Recall flag\n        unique_id: recall_flag\n        state: "{{ true }}"\n'
 TPL_NO_ID = 'template:\n  - binary_sensor:\n      - name: Recall flag\n        state: "{{ true }}"\n'
@@ -1476,6 +1501,11 @@ TPL_TRIG = ('template:\n  - triggers:\n      - trigger: time_pattern\n        mi
 
 def reload_doc(trigger, template=TPL_ID):
     return template + "automation:\n  - id: recall\n    triggers:\n" + ind(trigger, 6) + "    actions: []\n"
+
+
+def reload_cond(condition, template=TPL_ID):
+    return (template + "automation:\n  - id: recall\n    triggers: []\n    conditions:\n" + ind(condition, 6)
+            + "    actions: []\n")
 
 
 def ind(text, n):
@@ -1542,6 +1572,20 @@ CASES += [
          '- binary_sensor:\n    - name: Recall flag\n      delay_on:\n        seconds: 30\n      state: "{{ true }}"\n',
          '- triggers:\n    - trigger: time_pattern\n      minutes: /5\n  binary_sensor:\n    - name: Recall flag\n'
          '      delay_on:\n        seconds: 30\n      state: "{{ true }}"\n'),
+    # --- S105 reload-resets-for ----------------------------------------------------------------
+    Case("S105", "reload", "a for on a state condition",
+         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n  for: "00:05:00"\n'),
+         reload_cond('- condition: state\n  entity_id: binary_sensor.recall_flag\n  state: "off"\n')),
+    Case("S105", "reload", "a for on a condition of a trigger-based entity, under not",
+         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: binary_sensor.recall_flag\n'
+                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG),
+         reload_cond('- condition: not\n  conditions:\n    - condition: state\n      entity_id: input_boolean.recall_helper\n'
+                     '      state: "off"\n      for:\n        minutes: 5\n', TPL_TRIG)),
+    Case("S105", "reload", "match any, every entity a template one",
+         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag]\n  match: any\n  state: "on"\n  for: 60\n',
+                     TPL_NO_ID),
+         reload_cond('- condition: state\n  entity_id: [binary_sensor.recall_flag, input_boolean.recall_helper]\n  match: any\n'
+                     '  state: "on"\n  for: 60\n', TPL_NO_ID)),
     # --- S104 reload-resets-this ----------------------------------------------------------------
     Case("S104", "template", "this.state in the state",
          '- binary_sensor:\n    - name: Recall flag\n      unique_id: recall_flag\n      state: "{{ this.state == \'on\' }}"\n',

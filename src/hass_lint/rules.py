@@ -1253,6 +1253,48 @@ def s104(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- S105 reload-resets-for -------------------------------------------------------------
+# Official: a state condition's `for:` is `now - for > last_changed` (helpers/condition/conditions.py:287-289), and
+# the entity a reload makes again has a new `last_changed`, so the condition is false until the `for:` has passed.
+# HA refuses `for:` beside `attribute:`. A test of `unavailable` alone is left alone, as the trigger's hold is in S101;
+# so is `match: any` with an entity that is not a template one, which can still answer.
+
+
+def _state_conditions_with_for(model: Model):
+    """(condition, hits): each enabled state condition with a `for:` that a template entity has to start over."""
+    known = _known(model)
+    for cond in model.conds:
+        node = cond.node
+        if cond.off or not isinstance(node, dict) or node.get("condition") != "state" or "attribute" in node:
+            continue
+        values = node.get("state")
+        values = values if isinstance(values, list) else [values]
+        if not rl.is_wait(node.get("for")) or not all(isinstance(v, str) for v in values) or set(values) <= set(rl.GAPS):
+            continue
+        ids = node.get("entity_id")
+        ids = [p.strip().lower() for i in (ids if isinstance(ids, list) else [ids]) for p in str(i).split(",")]
+        hits = [e for e in dict.fromkeys(ids) if e in known]
+        match = str(node.get("match")).lower()  # HA lowercases it
+        if hits and (match != "any" or all(i in known for i in ids)):
+            yield cond, hits
+
+
+def s105(model: Model, _config) -> list[Finding]:
+    out = []
+    for cond, hits in _state_conditions_with_for(model):
+        effect = ("this test is false, and it is inside a `not`, so the `not` can pass too early" if cond.nots % 2
+                  else "this condition is false")
+        msg = (f"`for:` on a state condition of {_list(hits)} starts over at every template reload: the reload makes the "
+               f"entity again with a new `last_changed`, so until the `for:` has passed once more {effect}, although "
+               f"nothing changed. A restart does this to every entity. To keep the wait across a reload, record when it "
+               f"began in an `input_datetime`, from a trigger that names real states in both `from:` and `to:` (one with "
+               f"only `to:` fires again on the reload), and test how old that is (a change during the reload "
+               f"itself is missed); or, where the template only copies an entity that is not a template one, put the `for:` on that entity. To accept it, add "
+               f"{_ignore_hint('S105')} ({_RELOAD}: helpers/condition/conditions.py:287-289)")
+        out.append(Finding(cond.file, cond.line, cond.col, "S105", "reload-resets-for", msg, "warning"))
+    return out
+
+
 # --- D1xx deprecated-with-deadline -----------------------------------------------------
 # Official: what HA core raises as a repair, with the version that removes it. The table
 # is generated from core (src/hass_lint/deprecations.py), never typed by hand.
@@ -1389,6 +1431,77 @@ def d104(model: Model, _config) -> list[Finding]:
     return out
 
 
+# --- D105 reload-config-entry-by-target -----------------------------------------------
+# Official: core components/homeassistant/services.py:269-280 logs a warning when the call holds any target id.
+# What reaches it (helpers/service.py `async_prepare_call_from_config`): `data:`, then `data_template:`, then
+# `target:`, then a step's own `entity_id:`, merged in that order. helpers/target.py `TargetSelection` counts an
+# id unless it is missing, empty or "none". A dashboard's tap action sends `data:` (or `service_data:`) and
+# `target:` only (frontend src/panels/lovelace/common/handle-action.ts).
+
+_TARGET_IDS = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
+
+
+def _counts(key: str, value) -> bool:
+    """Whether HA takes `value` under `key` as a target."""
+    if value is None or value == []:
+        return False
+    if key == "entity_id":  # HA lowercases these, and refuses "" outright
+        return not (isinstance(value, str) and value.lower() in ("none", ""))
+    return value != "none"
+
+
+def _unread(value) -> bool:
+    """A value only HA knows: a template, `!input`, `!secret`, or a custom card's own placeholder."""
+    if isinstance(value, list):
+        return all(map(_unread, value))
+    return isinstance(value, Placeholder) or docscan._placeholder(value)
+
+
+def _by_target(holders) -> list:
+    """The target fields a call holds, or [] when HA logs nothing or the YAML does not settle it. `holders` are what
+    the call sends, in HA's merge order."""
+    sent, opaque = {}, False
+    for holder, is_data in holders:
+        if isinstance(holder, dict):
+            sent.update(holder)
+        elif holder is not None and is_data:
+            opaque = True  # the whole `data:` is a template: it may hold `entry_id`
+    fields = [k for k in _TARGET_IDS if k in sent and _counts(k, sent[k])]
+    # beside an `entry_id`, a template that renders nothing leaves a good call
+    if (opaque or "entry_id" in sent) and all(_unread(sent[k]) for k in fields):
+        return []
+    return fields
+
+
+def d105(model: Model, _config) -> list[Finding]:
+    calls = []
+    for c in model.calls + model.other_calls:
+        if c.name.lower() == docscan.RELOAD_ENTRY and not c.off:
+            step = c.step
+            own = {"entity_id": step["entity_id"]} if "entity_id" in step else None
+            holders = [(step.get("data"), True), (step.get("data_template"), True),
+                       (step.get("target"), False), (own, False)]
+            calls.append((c.file, c.line, c.col, holders))
+    for code, file, line, col, tap in model.usages:
+        if code == "D105":
+            data = tap.get("data") if tap.get("data") is not None else tap.get("service_data")
+            calls.append((file, line, col, [(data, True), (tap.get("target"), False)]))
+    out = []
+    for file, line, col, holders in calls:
+        fields = _by_target(holders)
+        if not fields:
+            continue
+        msg = (f"`{docscan.RELOAD_ENTRY}` is given a target ({', '.join(f'`{k}`' for k in fields)}). Name the config "
+               f"entry instead, with `entry_id:` under `data:`, and remove the target; `entry_id:` beside a target does "
+               f"not stop the warning. In an automation or script `{{{{ config_entry_id('sensor.x') }}}}` gives the id "
+               f"(for a device or area, name one of its entities). A dashboard renders no templates: render that one in "
+               f"Settings > Tools > Template and copy the id. HA logs \"Reloading a config entry by "
+               f"target is deprecated\" on each call and {_deadline('2027.4')} "
+               f"(HA core {dep.CORE_VERSION}, components/homeassistant/services.py:269-280)")
+        out.append(Finding(file, line, col, "D105", "reload-config-entry-by-target", msg))
+    return out
+
+
 # --- Q1xx/Q2xx Integration Quality Scale (Bronze/Silver) -----------------------------
 # Official: each rule page at contributors.home-assistant.io/core/quality-scale/<rule>/, checked
 # as core checks its own integrations. See integrations.py.
@@ -1427,10 +1540,12 @@ REGISTRY = (
     ("S102", "reload-refires-trigger", "official", s102),
     ("S103", "reload-restarts-delay", "official", s103),
     ("S104", "reload-resets-this", "official", s104),
+    ("S105", "reload-resets-for", "official", s105),
     ("D101", "deprecated-trigger-behavior", "official", d101),
     ("D102", "deprecated-template-option", "official", d102),
     ("D103", "template-actions-need-trigger", "official", d103),
     ("D104", "incomplete-template-options", "official", d104),
+    ("D105", "reload-config-entry-by-target", "official", d105),
 ) + tuple((code, integ_mod.SLUGS[code], "official", _quality(code)) for code in integ_mod.RULES)
 RULES = tuple(fn for *_, fn in REGISTRY)
 CODES = tuple(code for code, *_ in REGISTRY)
