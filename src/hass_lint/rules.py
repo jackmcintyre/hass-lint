@@ -1288,8 +1288,8 @@ def s105(model: Model, _config) -> list[Finding]:
                f"entity again with a new `last_changed`, so until the `for:` has passed once more {effect}, although "
                f"nothing changed. A restart does this to every entity. To keep the wait across a reload, record when it "
                f"began in an `input_datetime`, from a trigger that names real states in both `from:` and `to:` (one with "
-               f"only `to:` fires again on the reload), and test how old that is; or, where the template only copies an "
-               f"entity that is not a template one, put the `for:` on that entity. To accept it, add "
+               f"only `to:` fires again on the reload), and test how old that is (a change during the reload "
+               f"itself is missed); or, where the template only copies an entity that is not a template one, put the `for:` on that entity. To accept it, add "
                f"{_ignore_hint('S105')} ({_RELOAD}: helpers/condition/conditions.py:287-289)")
         out.append(Finding(cond.file, cond.line, cond.col, "S105", "reload-resets-for", msg, "warning"))
     return out
@@ -1494,8 +1494,8 @@ def d105(model: Model, _config) -> list[Finding]:
         msg = (f"`{docscan.RELOAD_ENTRY}` is given a target ({', '.join(f'`{k}`' for k in fields)}). Name the config "
                f"entry instead, with `entry_id:` under `data:`, and remove the target; `entry_id:` beside a target does "
                f"not stop the warning. In an automation or script `{{{{ config_entry_id('sensor.x') }}}}` gives the id "
-               f"(for a device or area, name one of its entities). A dashboard renders no templates: pick the entry in "
-               f"Developer tools > Actions and copy the id from its YAML mode. HA logs \"Reloading a config entry by "
+               f"(for a device or area, name one of its entities). A dashboard renders no templates: render that one in "
+               f"Settings > Tools > Template and copy the id. HA logs \"Reloading a config entry by "
                f"target is deprecated\" on each call and {_deadline('2027.4')} "
                f"(HA core {dep.CORE_VERSION}, components/homeassistant/services.py:269-280)")
         out.append(Finding(file, line, col, "D105", "reload-config-entry-by-target", msg))
