@@ -2,7 +2,7 @@
 
 ## 0.13.0 (unreleased)
 
-- New rule T108 `condition-ends-in-value` ([#50](https://github.com/jackmcintyre/hass-lint/issues/50)): a template condition whose `and`/`or` chain ends in `states()`, or `state_attr()` of an attribute HA core does not hold as a boolean, so it renders that value and is not `true`. A warning by default.
+- New rule T108 `condition-ends-in-value` ([#50](https://github.com/jackmcintyre/hass-lint/issues/50)): a template condition whose `and`/`or` chain ends in `states()`, or `state_attr()` of one of a few attributes that hold text or a time, so it renders that value and is not `true`. A warning by default.
 - New rule K205 `boolean-in-mode-list` ([#48](https://github.com/jackmcintyre/hass-lint/issues/48)): a `true` or `false` in `hvac_modes`, `fan_modes`, `preset_modes` or `swing_modes`, from an unquoted `off` or `on`. A warning by default.
 - New rule L102 `unknown-icon` ([#46](https://github.com/jackmcintyre/hass-lint/issues/46)): a literal `mdi:` name Home Assistant does not draw, so the icon is an empty space. The list is built by `tools/gen_mdi_icons.py <HA version>` from the frontend that release pins, and the message names the versions. A warning by default.
 - New rule S105 `reload-resets-for` ([#44](https://github.com/jackmcintyre/hass-lint/issues/44)): a `for:` on a `condition: state` of a template entity. A template reload gives the entity a new `last_changed`, so the condition is false until the `for:` has passed again. A warning by default.

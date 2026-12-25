@@ -11,9 +11,8 @@ import textwrap
 
 import pytest
 
-from hass_lint.attributes import NOT_BOOLEAN
 from hass_lint.cli import main
-from hass_lint.rules import _ends_in_read
+from hass_lint.rules import _TEXT_ATTRIBUTES, _ends_in_read
 
 X = "states('sensor.x')"
 A = "state_attr('media_player.a', 'media_content_id')"
@@ -26,7 +25,7 @@ def expr(*bodies):
 FLAGGED = expr(
     f"y and {X}", f"n or {X}", f"y and {A}", f"y and z and {X}", f"n or y and {X}", f"(y and {X})", f"y and ({X})",
     f"y and (n or {X})", f"(n or y) and {X}", f"((y and {X}))", f"not n and {X}", f"y and z == 'a' and {X}",
-    "y and states('sensor.x', rounded=True)", "y and states(entity)", "y and state_attr(entity, 'brightness')",
+    "y and states('sensor.x', rounded=True)", "y and states(entity)", "y and state_attr(entity, 'source')",
     "[1] and y and states('sensor.x')",
 ) + [
     "{{- y and states('sensor.x') -}}",
@@ -40,7 +39,7 @@ QUIET = expr(
     f"y and {X} ~ 'x'", f"y and not {X}", f"not (y and {X})", f"(y and {X}) == 'on'", f"(y and {X}) | bool",
     f"y and {X} if z else 'true'", f"z if y else n or {X}", f"y and {X}, 1", f"iif(y and {X}, 'true')",
     f"y and has_value('sensor.x')", "y and is_state('sensor.x', 'on')", "y and states.sensor.x.state",
-    "y and states['sensor.x']", "y and state_attr('sensor.x', 'my_flag')", "y and state_attr('media_player.a', name)",
+    "y and states['sensor.x']", "y and state_attr('sensor.x', 'my_flag')", "y and state_attr('light.a', 'brightness')", "y and state_attr('media_player.a', name)",
     "y and my.states('sensor.x')", "y and states",
     "y and 'and states()'", "y and states('sensor.x').lower()", "y and states('sensor.x')[0]", "y and states(",
 ) + [
@@ -72,17 +71,26 @@ def test_a_flagged_template_does_not_pass_in_jinja(template):
     assert rendered.strip().lower() != "true" and rendered.strip() == read
 
 
-# every attribute HA core 2026.12.3 holds as a boolean, each of which passes a condition
-CORE_BOOLEANS = [
-    "all_day", "assumed_state", "auto", "auto_update", "code_arm_required", "editable", "has_date", "has_time",
-    "in_progress", "invert", "is_closed", "is_volume_muted", "motion_detection", "oscillating", "passive", "restore",
-    "restored", "rising", "shuffle", "source_value_valid", "wifi_led",
+# the only attributes read: each holds text or a time, so no chain that ends in one passes
+TEXT_ATTRIBUTES = [
+    "media_content_id", "media_content_type", "media_title", "media_artist", "media_album_name", "media_series_title",
+    "media_playlist", "media_channel", "app_id", "app_name", "source", "sound_mode", "effect", "preset_mode",
+    "fan_mode", "swing_mode", "hvac_action", "friendly_name", "entity_picture", "last_triggered",
 ]
 
 
-@pytest.mark.parametrize("name", CORE_BOOLEANS)
-def test_a_boolean_attribute_is_quiet(name):
-    assert name not in NOT_BOOLEAN
+def test_the_attributes_read_are_these():
+    assert _TEXT_ATTRIBUTES == set(TEXT_ATTRIBUTES)
+    for name in TEXT_ATTRIBUTES:
+        assert _ends_in_read(f"{{{{ y and state_attr('sensor.x', '{name}') }}}}"), name
+
+
+# core's booleans, names other integrations hold one under, and core names that are a boolean somewhere
+@pytest.mark.parametrize("name", [
+    "all_day", "is_closed", "passive", "motion_detection", "auto", "restore", "rising", "shuffle", "carbon_monoxide",
+    "pressure", "temperature", "position", "current", "status",
+])
+def test_any_other_attribute_is_quiet(name):
     assert _ends_in_read(f"{{{{ y and state_attr('sensor.x', '{name}') }}}}") is None
 
 
@@ -115,8 +123,10 @@ def test_the_finding_points_at_the_template_and_quotes_the_read(lint):
                               'media_content_id') }}
         """))
     assert code == 0 and len(got) == 1 and got[0].startswith("p/a.yaml:6:25 T108 condition-ends-in-value warning: ")
-    assert "`state_attr('media_player.a', 'media_content_id')`" in got[0] and "test `is not none` if any value should" in got[0]
-    assert "| bool" not in got[0]  # not offered for a value that is never a boolean
+    assert "`state_attr('media_player.a', 'media_content_id')`" in got[0]
+    assert "passes only if that is `true`, a boolean or the text" in got[0]
+    # `is not none` would pass a False, so it is offered only for a value that is not true/false
+    assert "If it holds true/false, add `| bool(false)`; otherwise compare it" in got[0] and "`| bool`" not in got[0]
     assert "conditions.py:462" in got[0]
 
 
@@ -128,6 +138,8 @@ def test_the_finding_points_at_the_template_and_quotes_the_read(lint):
 ])
 def test_each_spelling_of_a_condition(lint, condition):
     _, got = lint(automation(condition))
+    value = next(line for line in automation(condition).splitlines() if "states(" in line)
+    assert got[0].split(" ")[0] == f"p/a.yaml:{automation(condition).splitlines().index(value) + 1}:{value.index(chr(34)) + 1}"
     assert len(got) == 1 and "`states('sensor.x')`" in got[0]
     # a plain `| bool` raises on `unavailable`, and a state that is `true` passes
     assert "`| bool(false)`" in got[0] and "`| bool`" not in got[0] and "passes only if the state is the text `true`" in got[0]

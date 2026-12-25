@@ -13,7 +13,6 @@ import fnmatch
 import re
 from dataclasses import dataclass
 
-from . import attributes
 from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
@@ -362,12 +361,22 @@ def t101(model: Model, _config) -> list[Finding]:
 # --- T108 condition-ends-in-value -------------------------------------------------------
 # Official: a template condition passes only when the text it renders is `true` (HA core
 # helpers/condition/conditions.py:462, `value.lower() == "true"`), and Jinja's `and`/`or` hand back one of their
-# operands, not a boolean. So a chain ending in a bare read renders what was read. An attribute may be a boolean,
-# which passes, under any name an integration or a template entity gives it: only the names core does not hold as one
-# are reported (tools/gen_attributes.py). A warning: a state can be the text `true`.
+# operands, not a boolean. So a chain ending in a bare read renders what was read. A warning: a state can be the
+# text `true`. An attribute that holds `true` passes, and an integration or a template entity may hold one under
+# almost any name, so `state_attr()` is read only for the few names below. Every other name is a miss.
 # The advice must not change a condition that passes or fails rightly today: `| bool(false)` never raises and keeps
 # True, False, `true`, `false` and a missing value as they were. A plain `| bool` raises on `unavailable`.
 
+# Text or a time wherever core defines them, and nothing has reason to hold a boolean under them
+_TEXT_ATTRIBUTES = frozenset((
+    # what a media player is playing and from where: ids, titles, and app and input names
+    "media_content_id", "media_content_type", "media_title", "media_artist", "media_album_name",
+    "media_series_title", "media_playlist", "media_channel", "app_id", "app_name", "source",
+    # the mode or effect in use: one name out of the entity's own list of names
+    "sound_mode", "effect", "preset_mode", "fan_mode", "swing_mode", "hvac_action",
+    # a display name, a picture's URL and the time an automation or script last ran
+    "friendly_name", "entity_picture", "last_triggered",
+))
 _SET_TAG = re.compile(r"\{%-?\s*set\s+\w+\s*=(?:(?!%\}).)*%\}\s*", re.DOTALL)
 
 
@@ -429,7 +438,7 @@ def _ends_in_read(body: str) -> tuple[str, str] | None:
         return None  # a filter, a test or a comparison follows the call
     if last[0][1] == "state_attr":
         comma, name = last[-3], last[-2]
-        if comma[1] != "," or name[0] != "str" or name[1][1:-1] not in attributes.NOT_BOOLEAN:
+        if comma[1] != "," or name[0] != "str" or name[1][1:-1] not in _TEXT_ATTRIBUTES:
             return None  # any other attribute may be a boolean, which passes
     return last[0][1], " ".join(expr[last[0][2] : last[-1][3]].split())
 
@@ -447,8 +456,9 @@ def t108(model: Model, _config) -> list[Finding]:
             gives = ("the state itself, and passes only if the state is the text `true`. For an on/off state add "
                      "`| bool(false)`; for any other, compare it with the state that should pass")
         else:
-            gives = ("the attribute itself, and passes only if that is the text `true`. Compare it with the value that "
-                     "should pass, or test `is not none` if any value should")
+            gives = ("the attribute itself, and passes only if that is `true`, a boolean or the text. If it holds "
+                     "true/false, add `| bool(false)`; otherwise compare it with the value that should pass, or, if any "
+                     "value should, test `is not none`")
         msg = (f"this condition's `and`/`or` chain ends in `{call}`. A chain hands back one of its values, and a "
                f"template condition passes only on the text `true`, so that part renders {gives} (HA core "
                f"{dep.CORE_VERSION}, helpers/condition/conditions.py:462)")
