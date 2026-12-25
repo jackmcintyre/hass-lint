@@ -11,6 +11,7 @@ import textwrap
 
 import pytest
 
+from hass_lint.attributes import NOT_BOOLEAN
 from hass_lint.cli import main
 from hass_lint.rules import _ends_in_read
 
@@ -25,7 +26,7 @@ def expr(*bodies):
 FLAGGED = expr(
     f"y and {X}", f"n or {X}", f"y and {A}", f"y and z and {X}", f"n or y and {X}", f"(y and {X})", f"y and ({X})",
     f"y and (n or {X})", f"(n or y) and {X}", f"((y and {X}))", f"not n and {X}", f"y and z == 'a' and {X}",
-    "y and states('sensor.x', rounded=True)", "y and states(entity)", "y and state_attr(entity, 'x')",
+    "y and states('sensor.x', rounded=True)", "y and states(entity)", "y and state_attr(entity, 'brightness')",
     "[1] and y and states('sensor.x')",
 ) + [
     "{{- y and states('sensor.x') -}}",
@@ -39,8 +40,8 @@ QUIET = expr(
     f"y and {X} ~ 'x'", f"y and not {X}", f"not (y and {X})", f"(y and {X}) == 'on'", f"(y and {X}) | bool",
     f"y and {X} if z else 'true'", f"z if y else n or {X}", f"y and {X}, 1", f"iif(y and {X}, 'true')",
     f"y and has_value('sensor.x')", "y and is_state('sensor.x', 'on')", "y and states.sensor.x.state",
-    "y and states['sensor.x']", "y and state_attr('sun.sun', 'rising')", "y and state_attr('media_player.a', 'is_volume_muted')",
-    "y and state_attr('media_player.a', name)", "y and my.states('sensor.x')", "y and states",
+    "y and states['sensor.x']", "y and state_attr('sensor.x', 'my_flag')", "y and state_attr('media_player.a', name)",
+    "y and my.states('sensor.x')", "y and states",
     "y and 'and states()'", "y and states('sensor.x').lower()", "y and states('sensor.x')[0]", "y and states(",
 ) + [
     "{% if y %}{{ y and states('sensor.x') }}{% endif %}",
@@ -69,6 +70,20 @@ def test_a_flagged_template_does_not_pass_in_jinja(template):
     rendered = jinja2.Environment().from_string(template).render(
         y=True, z="a", n=False, entity="sensor.x", states=lambda *a, **k: read, state_attr=lambda *a: read)
     assert rendered.strip().lower() != "true" and rendered.strip() == read
+
+
+# every attribute HA core 2026.12.3 holds as a boolean, each of which passes a condition
+CORE_BOOLEANS = [
+    "all_day", "assumed_state", "auto", "auto_update", "code_arm_required", "editable", "has_date", "has_time",
+    "in_progress", "invert", "is_closed", "is_volume_muted", "motion_detection", "oscillating", "passive", "restore",
+    "restored", "rising", "shuffle", "source_value_valid", "wifi_led",
+]
+
+
+@pytest.mark.parametrize("name", CORE_BOOLEANS)
+def test_a_boolean_attribute_is_quiet(name):
+    assert name not in NOT_BOOLEAN
+    assert _ends_in_read(f"{{{{ y and state_attr('sensor.x', '{name}') }}}}") is None
 
 
 @pytest.fixture
@@ -100,7 +115,8 @@ def test_the_finding_points_at_the_template_and_quotes_the_read(lint):
                               'media_content_id') }}
         """))
     assert code == 0 and len(got) == 1 and got[0].startswith("p/a.yaml:6:25 T108 condition-ends-in-value warning: ")
-    assert "`state_attr('media_player.a', 'media_content_id')`" in got[0] and "is not none" in got[0]
+    assert "`state_attr('media_player.a', 'media_content_id')`" in got[0] and "test `is not none` if any value should" in got[0]
+    assert "| bool" not in got[0]  # not offered for a value that is never a boolean
     assert "conditions.py:462" in got[0]
 
 
@@ -112,11 +128,16 @@ def test_the_finding_points_at_the_template_and_quotes_the_read(lint):
 ])
 def test_each_spelling_of_a_condition(lint, condition):
     _, got = lint(automation(condition))
-    assert len(got) == 1 and "`states('sensor.x')`" in got[0] and "`on` or `playing`" in got[0]
+    assert len(got) == 1 and "`states('sensor.x')`" in got[0]
+    # a plain `| bool` raises on `unavailable`, and a state that is `true` passes
+    assert "`| bool(false)`" in got[0] and "`| bool`" not in got[0] and "passes only if the state is the text `true`" in got[0]
 
 
 @pytest.mark.parametrize("body", [
     automation("- condition: template\n  enabled: false\n  value_template: \"{{ x and states('sensor.x') }}\"\n"),
+    # a shorthand string under something disabled
+    automation("- condition: and\n  enabled: false\n  conditions:\n    - \"{{ x and states('sensor.x') }}\"\n"),
+    "automation:\n  - triggers: []\n    actions:\n      - enabled: false\n        if: \"{{ x and states('sensor.x') }}\"\n        then: []\n",
     # not conditions: a template entity's state, action data, a template trigger and a wait
     "template:\n  - sensor:\n      - name: s\n        state: \"{{ x and states('sensor.x') }}\"\n",
     "automation:\n  - triggers:\n      - trigger: template\n        value_template: \"{{ x and states('sensor.x') }}\"\n"

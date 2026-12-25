@@ -13,6 +13,7 @@ import fnmatch
 import re
 from dataclasses import dataclass
 
+from . import attributes
 from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
@@ -361,16 +362,13 @@ def t101(model: Model, _config) -> list[Finding]:
 # --- T108 condition-ends-in-value -------------------------------------------------------
 # Official: a template condition passes only when the text it renders is `true` (HA core
 # helpers/condition/conditions.py:462, `value.lower() == "true"`), and Jinja's `and`/`or` hand back one of their
-# operands, not a boolean. So a chain ending in a bare read renders what was read. A warning: a state or an
-# attribute can hold `true`.
+# operands, not a boolean. So a chain ending in a bare read renders what was read. An attribute may be a boolean,
+# which passes, under any name an integration or a template entity gives it: only the names core does not hold as one
+# are reported (tools/gen_attributes.py). A warning: a state can be the text `true`.
+# The advice must not change a condition that passes or fails rightly today: `| bool(false)` never raises and keeps
+# True, False, `true`, `false` and a missing value as they were. A plain `| bool` raises on `unavailable`.
 
 _SET_TAG = re.compile(r"\{%-?\s*set\s+\w+\s*=(?:(?!%\}).)*%\}\s*", re.DOTALL)
-# Attributes HA core holds as booleans, so a chain ending in one is a test: components/media_player/const.py,
-# fan/const.py, sun/const.py, update/const.py, alarm_control_panel/const.py, input_boolean/const.py, const.py
-_BOOLEAN_ATTRIBUTES = frozenset((
-    "is_volume_muted", "shuffle", "oscillating", "rising", "in_progress", "auto_update", "code_arm_required",
-    "assumed_state", "restored", "editable",
-))
 
 
 def _closing(toks: list, at: int) -> int:
@@ -431,8 +429,8 @@ def _ends_in_read(body: str) -> tuple[str, str] | None:
         return None  # a filter, a test or a comparison follows the call
     if last[0][1] == "state_attr":
         comma, name = last[-3], last[-2]
-        if comma[1] != "," or name[0] != "str" or name[1][1:-1] in _BOOLEAN_ATTRIBUTES:
-            return None  # an attribute not written out may be a boolean one
+        if comma[1] != "," or name[0] != "str" or name[1][1:-1] not in attributes.NOT_BOOLEAN:
+            return None  # any other attribute may be a boolean, which passes
     return last[0][1], " ".join(expr[last[0][2] : last[-1][3]].split())
 
 
@@ -446,11 +444,11 @@ def t108(model: Model, _config) -> list[Finding]:
         fn, call = found
         at = c.node if isinstance(c.node, str) else c.node.get("value_template", c.node.get("condition"))
         if fn == "states":
-            gives = ("the state itself, such as `on` or `playing`, and never passes. Compare it (`== 'on'`), test "
-                     "`has_value(...)`, or add `| bool` for an on/off state")
+            gives = ("the state itself, and passes only if the state is the text `true`. For an on/off state add "
+                     "`| bool(false)`; for any other, compare it with the state that should pass")
         else:
-            gives = ("the attribute itself, and passes only if that is a boolean `true` or the text `true`. Compare "
-                     "it, test `is not none`, or add `| bool` if it is a boolean")
+            gives = ("the attribute itself, and passes only if that is the text `true`. Compare it with the value that "
+                     "should pass, or test `is not none` if any value should")
         msg = (f"this condition's `and`/`or` chain ends in `{call}`. A chain hands back one of its values, and a "
                f"template condition passes only on the text `true`, so that part renders {gives} (HA core "
                f"{dep.CORE_VERSION}, helpers/condition/conditions.py:462)")
