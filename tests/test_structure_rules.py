@@ -740,3 +740,46 @@ def test_l102_ignore_with_a_reason(tree, capsys):
     card = "type: tile\n# hass-lint: ignore[L102] added in a newer MDI\nicon: mdi:nope-nope\n"
     _, lines, _ = tree(board(card), toml=YAML_BOARD, capsys=capsys)
     assert only(lines, "L102") == []
+
+
+# --- K205 boolean-in-mode-list ------------------------------------------------------------
+
+
+def climate(feature_type, key, modes):
+    return board(f"type: tile\nentity: climate.a\nfeatures:\n  - type: {feature_type}\n    {key}: {modes}\n")
+
+
+@pytest.mark.parametrize("key", ["hvac_modes", "fan_modes", "preset_modes", "swing_modes"])
+def test_k205_an_unquoted_off(tree, capsys, key):
+    code, lines, _ = tree(climate("x", key, "[off, heat]"), toml=YAML_BOARD, capsys=capsys)
+    got = only(lines, "K205")
+    assert code == 0 and len(got) == 1 and at(got[0]).startswith("boards/a.yaml:") and " warning: " in got[0]
+    assert f"`{key}` holds the boolean `false`" in got[0]
+    assert ("cannot be selected" in got[0]) == (key != "hvac_modes")  # no entity takes a written-out hvac list
+
+
+def test_k205_one_finding_names_each_boolean_once(tree, capsys):
+    _, lines, _ = tree(climate("x", "fan_modes", "[off, on, no, low]"), toml=YAML_BOARD, capsys=capsys)
+    got = only(lines, "K205")
+    assert len(got) == 1 and "the boolean `false` and `true`:" in got[0]
+
+
+@pytest.mark.parametrize("key, modes", [
+    ("hvac_modes", "['off', \"on\", heat]"),
+    ("hvac_modes", "off"),  # not a list
+    ("hvac_modes", "\"{{ ['off', 'heat'] }}\""),
+    ("hvac_modes", "[null, 0, heat]"),  # not what this rule is about
+    ("swing_horizontal_modes", "[off]"),
+    ("options", "[off]"),
+])
+def test_k205_quiet(tree, capsys, key, modes):
+    _, lines, _ = tree(climate("x", key, modes), toml=YAML_BOARD, capsys=capsys)
+    assert only(lines, "K205") == []
+
+
+def test_k205_in_a_package_and_can_be_made_an_error(tree, capsys):
+    code, lines, _ = tree(
+        {"configuration.yaml": "mqtt:\n  - fan:\n      name: a\n      command_topic: a/set\n      preset_mode_command_topic: a/p\n"
+                               "      preset_modes: [off, low]\n"},
+        toml='paths = ["."]\n[severity]\nK205 = "error"\n', capsys=capsys)
+    assert code == 1 and [at(g) for g in only(lines, "K205")] == ["configuration.yaml:6:21"]
