@@ -705,6 +705,8 @@ def test_l102_can_be_made_an_error(tree, capsys):
     # not written out: a template, a card's own placeholder, the start of a name, another prefix
     "\"mdi:{{ x }}\"", "\"{% if x %}mdi:nope{% endif %}\"", "mdi:battery-[[level]]", "mdi:weather-${state}",
     "mdi:battery-", "\"[[[ return 'mdi:nope' ]]]\"", "phu:nope", "hass:nope", "'mdi:'",
+    # not read (README, Known limits)
+    "'mdi:home assistant'", "mdi:bell.outline",
 ])
 def test_l102_quiet(tree, capsys, icon):
     _, lines, _ = tree(board(f"type: tile\nicon: {icon}\n"), toml=YAML_BOARD, capsys=capsys)
@@ -753,6 +755,7 @@ def test_k205_an_unquoted_off(tree, capsys, key):
     got = only(lines, "K205")
     assert code == 0 and len(got) == 1 and at(got[0]).startswith("boards/a.yaml:") and " warning: " in got[0]
     assert f"`{key}` holds the boolean `false`" in got[0]
+    assert ("cannot be selected" in got[0]) == (key != "hvac_modes")  # no entity takes a written-out hvac list
 
 
 def test_k205_one_finding_names_each_boolean_once(tree, capsys):
