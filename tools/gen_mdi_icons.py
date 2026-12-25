@@ -20,6 +20,7 @@ import urllib.request
 
 RAW = "https://raw.githubusercontent.com/home-assistant"
 NPM = "https://registry.npmjs.org/@mdi/svg/-/svg-{0}.tgz"
+MINIMUM = 7000  # @mdi/svg 7.4.47 has over 7400 names: far fewer means the file has changed shape
 
 
 def fail(msg: str):
@@ -50,13 +51,22 @@ def main(ha: str) -> None:
     if "const mdiDeprecatedIcons: DeprecatedIcon = {};" not in source:
         fail("ha-icon.ts lists renamed or removed icons; L102 has to treat them")
     block = re.search(r"^const CUSTOM_ICONS\b[^\n]*\{\n(.*?)^\};", source, re.M | re.S)
-    own = re.findall(r'^  "?([a-z0-9-]+)"?:', block.group(1), re.M) if block else []
-    if not own:
+    # every line that starts an entry, so that a key written some other way is not dropped unnoticed
+    entries = re.findall(r"^  (?![ })]|//)(.*)$", block.group(1), re.M) if block else []
+    if not entries:
         fail("no CUSTOM_ICONS in ha-icon.ts")
+    own = []
+    for entry in entries:
+        key = re.match(r'"?([a-z0-9-]+)"?:', entry)
+        if not key:
+            fail(f"a CUSTOM_ICONS key in ha-icon.ts could not be read: {entry!r}")
+        own.append(key.group(1))
     removed = [icon["name"] for icon in json.loads(fetch(f"{frontend}/build-scripts/removedIcons.json"))]
 
     with tarfile.open(fileobj=io.BytesIO(fetch(NPM.format(mdi)))) as tar:
         meta = json.load(tar.extractfile("package/meta.json"))  # read in memory; nothing is unpacked
+    if len(meta) < MINIMUM:
+        fail(f"@mdi/svg {mdi} lists only {len(meta)} names")
     names = sorted({icon["name"] for icon in meta} | set(own) | set(removed))
     if not all(re.fullmatch(r"[a-z0-9-]+", name) for name in names):
         fail("an icon name is not lower case letters, digits and -")

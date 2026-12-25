@@ -49,6 +49,7 @@ def release(monkeypatch, ha_icon=HA_ICON):
         return ha_icon.encode() if path.endswith("ha-icon.ts") else json.dumps(files[path]).encode()
 
     monkeypatch.setattr(gen, "fetch", fetch)
+    monkeypatch.setattr(gen, "MINIMUM", 2)
 
 
 def test_the_list_holds_mdi_the_frontends_own_and_the_ones_it_adds_back(monkeypatch, capsys):
@@ -63,6 +64,8 @@ def test_the_list_holds_mdi_the_frontends_own_and_the_ones_it_adds_back(monkeypa
 @pytest.mark.parametrize("source, said", [
     (HA_ICON.replace("= {};", '= { old: { removeIn: "1" } };'), "renamed or removed"),
     (HA_ICON.replace("CUSTOM_ICONS", "OWN_ICONS"), "no CUSTOM_ICONS"),
+    (HA_ICON.replace("esphome:", "'esphome':"), "could not be read"),
+    (HA_ICON.replace("esphome:", "esp_home:"), "could not be read"),
 ])
 def test_a_changed_frontend_stops_it(monkeypatch, capsys, source, said):
     release(monkeypatch, source)
@@ -70,6 +73,15 @@ def test_a_changed_frontend_stops_it(monkeypatch, capsys, source, said):
         gen.main("2030.1.0")
     out = capsys.readouterr()
     assert stop.value.code == 2 and said in out.err and out.out == ""
+
+
+def test_a_short_icon_set_stops_it(monkeypatch, capsys):
+    release(monkeypatch)
+    monkeypatch.setattr(gen, "MINIMUM", 3)
+    with pytest.raises(SystemExit) as stop:
+        gen.main("2030.1.0")
+    out = capsys.readouterr()
+    assert stop.value.code == 2 and "only 2 names" in out.err and out.out == ""
 
 
 def test_the_shipped_list_is_whole():
