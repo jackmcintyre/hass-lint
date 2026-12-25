@@ -917,9 +917,10 @@ def k205(model: Model, _config) -> list[Finding]:
             continue
         key, found = detail
         written = " and ".join(f"`{value}`" for value in found)
+        # MQTT and template entities take these as written-out lists; neither does so for `hvac_modes`
+        entity = "" if key == "hvac_modes" else ", and an MQTT or template entity gets a mode that cannot be selected"
         msg = (f"`{key}` holds the boolean {written}: YAML reads an unquoted `off`, `on`, `no` or `yes` as one, and no "
-               f"mode is a boolean. A card feature draws no button for it, and an MQTT or template entity gets a mode "
-               f"that cannot be selected. Quote the word, such as `'off'` (HA frontend "
+               f"mode is a boolean. A card feature draws no button for it{entity}. Quote the word, such as `'off'` (HA frontend "
                f"card-features/common/filter-modes.ts; HA core {dep.CORE_VERSION} components/climate/entity.py:455-466, "
                f"components/fan/entity.py:129-136)")
         out.append(Finding(file, line, col, "K205", "boolean-in-mode-list", msg, "warning"))
