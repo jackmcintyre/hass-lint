@@ -705,6 +705,8 @@ def test_l102_can_be_made_an_error(tree, capsys):
     # not written out: a template, a card's own placeholder, the start of a name, another prefix
     "\"mdi:{{ x }}\"", "\"{% if x %}mdi:nope{% endif %}\"", "mdi:battery-[[level]]", "mdi:weather-${state}",
     "mdi:battery-", "\"[[[ return 'mdi:nope' ]]]\"", "phu:nope", "hass:nope", "'mdi:'",
+    # not read (README, Known limits)
+    "'mdi:home assistant'", "mdi:bell.outline",
 ])
 def test_l102_quiet(tree, capsys, icon):
     _, lines, _ = tree(board(f"type: tile\nicon: {icon}\n"), toml=YAML_BOARD, capsys=capsys)
