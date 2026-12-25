@@ -320,7 +320,7 @@ class _Walker:
         for cond in _as_list(value):
             if isinstance(cond, str):
                 line, col = self._pos(cond, (0, 0))
-                self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots, shared))
+                self.m.conds.append(Cond(cond, self.path, line, col, ctx, nots, shared, off))
                 continue
             if not isinstance(cond, dict):
                 continue

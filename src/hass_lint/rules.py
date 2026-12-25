@@ -17,6 +17,7 @@ from . import deprecations as dep
 from . import docscan
 from . import integrations as integ_mod
 from . import mdi_icons
+from . import rawstate
 from . import reload as rl
 from .loader import Placeholder
 from .walk import CREATES, ENTITY_ID, NAMED_BY_FILES, Model, is_disabled
@@ -354,6 +355,115 @@ def t101(model: Model, _config) -> list[Finding]:
         else:
             msg = msg.rstrip(". ")
         out.append(Finding(cond.file, cond.line, cond.col, "T101", "native-first-condition", msg.rstrip(". ") + _T101_SOURCE))
+    return out
+
+
+# --- T108 condition-ends-in-value -------------------------------------------------------
+# Official: a template condition passes only when the text it renders is `true` (HA core
+# helpers/condition/conditions.py:462, `value.lower() == "true"`), and Jinja's `and`/`or` hand back one of their
+# operands, not a boolean. So a chain ending in a bare read renders what was read. A warning: a state can be the
+# text `true`. An attribute that holds `true` passes, and an integration or a template entity may hold one under
+# almost any name, so `state_attr()` is read only for the few names below. Every other name is a miss.
+# The advice must not change a condition that passes or fails rightly today: `| bool(false)` never raises and keeps
+# True, False, `true`, `false` and a missing value as they were. A plain `| bool` raises on `unavailable`.
+
+# Text or a time wherever core defines them, and nothing has reason to hold a boolean under them
+_TEXT_ATTRIBUTES = frozenset((
+    # what a media player is playing and from where: ids, titles, and app and input names
+    "media_content_id", "media_content_type", "media_title", "media_artist", "media_album_name",
+    "media_series_title", "media_playlist", "media_channel", "app_id", "app_name", "source",
+    # the mode or effect in use: one name out of the entity's own list of names
+    "sound_mode", "effect", "preset_mode", "fan_mode", "swing_mode", "hvac_action",
+    # a display name, a picture's URL and the time an automation or script last ran
+    "friendly_name", "entity_picture", "last_triggered",
+))
+_SET_TAG = re.compile(r"\{%-?\s*set\s+\w+\s*=(?:(?!%\}).)*%\}\s*", re.DOTALL)
+
+
+def _closing(toks: list, at: int) -> int:
+    """The index of the bracket that closes the one at `at`. The expression has parsed, so there is one."""
+    depth = 0
+    for i in range(at, len(toks)):
+        if toks[i][0] == "op" and toks[i][1] in ("(", "[", "{"):
+            depth += 1
+        elif toks[i][0] == "op" and toks[i][1] in (")", "]", "}"):
+            depth -= 1
+            if not depth:
+                break
+    return i
+
+
+def _last_operand(toks: list) -> list | None:
+    """The tokens of the last operand of the `and`/`or` chain `toks` is, brackets opened; None when it is no chain."""
+    chain = False
+    while toks:
+        depth, cut = 0, None
+        for i, (kind, value, *_) in enumerate(toks):
+            if kind == "op":
+                depth += value in ("(", "[", "{")
+                depth -= value in (")", "]", "}")
+            if not depth and value in ("if", ",") and kind != "str":
+                return None  # an inline `if` or a tuple: the chain is not what is rendered
+            if not depth and value in ("and", "or") and kind == "name":
+                cut = i
+        if cut is not None:
+            toks, chain = toks[cut + 1 :], True
+        elif toks[0][1] == "(" and toks[0][0] == "op" and _closing(toks, 0) == len(toks) - 1:
+            toks = toks[1:-1]
+        else:
+            return toks if chain else None
+    return None
+
+
+def _ends_in_read(body: str) -> tuple[str, str] | None:
+    """(`states` or `state_attr`, the call as written) when the whole template is one `{{ }}` (after comments and
+    `{% set %}`) holding a chain that ends in that call."""
+    body = _strip_comments(body).strip()
+    while m := _SET_TAG.match(body):
+        body = body[m.end() :]
+    m = _EXPR.fullmatch(body)
+    if not m:
+        return None
+    expr = m.group("expr")
+    try:
+        parser = rawstate._Parser(expr, 0, len(expr), set(), [], set())
+        parser.tuple_()
+        parser.done()
+    except (rawstate._Bail, RecursionError):
+        return None
+    last = _last_operand(parser.toks)
+    if not last or len(last) < 4 or last[0][1] not in ("states", "state_attr") or last[1][1] != "(":
+        return None
+    if _closing(last, 1) != len(last) - 1:
+        return None  # a filter, a test or a comparison follows the call
+    if last[0][1] == "state_attr":
+        comma, name = last[-3], last[-2]
+        if comma[1] != "," or name[0] != "str" or name[1][1:-1] not in _TEXT_ATTRIBUTES:
+            return None  # any other attribute may be a boolean, which passes
+    return last[0][1], " ".join(expr[last[0][2] : last[-1][3]].split())
+
+
+def t108(model: Model, _config) -> list[Finding]:
+    out = []
+    for c in model.conds:
+        body = _template_body(c.node)
+        found = None if body is None or c.off else _ends_in_read(body)
+        if not found:
+            continue
+        fn, call = found
+        at = c.node if isinstance(c.node, str) else c.node.get("value_template", c.node.get("condition"))
+        if fn == "states":
+            gives = ("the state itself, and passes only if the state is the text `true`. For an on/off state add "
+                     "`| bool(false)`; for any other, compare it with the state that should pass")
+        else:
+            gives = ("the attribute itself, and passes only if that is `true`, a boolean or the text. If it holds "
+                     "true/false, add `| bool(false)`; otherwise compare it with the value that should pass, or, if any "
+                     "value should, test `is not none`")
+        msg = (f"this condition's `and`/`or` chain ends in `{call}`. A chain hands back one of its values, and a "
+               f"template condition passes only on the text `true`, so that part renders {gives} (HA core "
+               f"{dep.CORE_VERSION}, helpers/condition/conditions.py:462)")
+        out.append(Finding(getattr(at, "file", "") or c.file, getattr(at, "line", 0) or c.line,
+                           getattr(at, "col", 0) or c.col, "T108", "condition-ends-in-value", msg, "warning"))
     return out
 
 
@@ -1583,6 +1693,7 @@ REGISTRY = (
     ("T105", "macro-import-not-found", "official", t105),
     ("T106", "macro-needs-context", "official", t106),
     ("T107", "raw-state-as-number", "official", t107),
+    ("T108", "condition-ends-in-value", "official", t108),
     ("K201", "mixed-keys", "official", k201),
     ("K202", "legacy-keys", "official", k202),
     ("K203", "duplicate-key", "official", k203),
