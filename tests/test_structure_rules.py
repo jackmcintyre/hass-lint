@@ -8,7 +8,7 @@ import textwrap
 
 import pytest
 
-from hass_lint import docscan
+from hass_lint import docscan, mdi_icons
 from hass_lint.cli import main
 
 
@@ -676,3 +676,67 @@ def test_k203_the_same_anchor_merged_twice_is_a_repeat_on_any_pyyaml(tree, capsy
     hass-lint flattens merges itself, so the finding does not depend on the installed PyYAML."""
     _, lines, _ = tree({"packages/a.yaml": "a: &a {k: 1}\nb:\n  <<: [*a, *a]\n"}, capsys=capsys)
     assert [at(g) for g in only(lines, "K203")] == ["packages/a.yaml:3:3"]
+
+
+# --- L102 unknown-icon --------------------------------------------------------------------
+
+
+def test_l102_a_name_that_is_not_in_the_set(tree, capsys):
+    code, lines, _ = tree(board("type: tile\nentity: light.a\nicon: mdi:bell-question-outline\n"), toml=YAML_BOARD,
+                          capsys=capsys)
+    got = only(lines, "L102")
+    assert code == 0 and len(got) == 1 and at(got[0]).startswith("boards/a.yaml:")
+    assert "`mdi:bell-question-outline`" in got[0] and " warning: " in got[0]
+    assert mdi_icons.MDI_VERSION in got[0] and mdi_icons.HA_VERSION in got[0] and "Did you mean `mdi:" in got[0]
+
+
+def test_l102_can_be_made_an_error(tree, capsys):
+    code, lines, _ = tree(board("type: tile\nicon: mdi:nope-nope\n"), toml=YAML_BOARD + '[severity]\nL102 = "error"\n',
+                          capsys=capsys)
+    assert code == 1 and len(only(lines, "L102")) == 1
+
+
+@pytest.mark.parametrize("icon", [
+    "mdi:bell-outline", "mdi:home-assistant",
+    # drawn by the frontend itself, and not in @mdi/svg
+    "mdi:music-assistant", "mdi:esphome", "mdi:matter", "mdi:mqtt",
+    "mdi:home:anything",  # ha-icon takes the text between the first two colons
+    "'mdi:bell-outline '",  # cv.icon strips it
+    # not written out: a template, a card's own placeholder, the start of a name, another prefix
+    "\"mdi:{{ x }}\"", "\"{% if x %}mdi:nope{% endif %}\"", "mdi:battery-[[level]]", "mdi:weather-${state}",
+    "mdi:battery-", "\"[[[ return 'mdi:nope' ]]]\"", "phu:nope", "hass:nope", "'mdi:'",
+    # not read (README, Known limits)
+    "'mdi:home assistant'", "mdi:bell.outline",
+])
+def test_l102_quiet(tree, capsys, icon):
+    _, lines, _ = tree(board(f"type: tile\nicon: {icon}\n"), toml=YAML_BOARD, capsys=capsys)
+    assert only(lines, "L102") == []
+
+
+@pytest.mark.parametrize("icon", ["mdi:mdi:home", "mdi:Home", "mdi:home_outline", "'mdi:nope '"])
+def test_l102_reported(tree, capsys, icon):
+    _, lines, _ = tree(board(f"type: tile\nicon: {icon}\n"), toml=YAML_BOARD, capsys=capsys)
+    assert len(only(lines, "L102")) == 1
+
+
+def test_l102_reads_keys_that_name_an_icon_and_not_prose_or_comments(tree, capsys):
+    card = (
+        "type: custom:x\nsidebar_icon: mdi:nope-a\nicon_on: mdi:nope-b\n# icon: mdi:nope-c\n"
+        "content: mdi:nope-d\nname: an icon like mdi:nope-e\nnotification_icon: mdi:nope-f\nicons: [mdi:nope-g]\n"
+    )
+    _, lines, _ = tree(board(card), toml=YAML_BOARD, capsys=capsys)
+    assert [line.split("`")[1] for line in only(lines, "L102")] == ["mdi:nope-a", "mdi:nope-b"]
+
+
+def test_l102_in_a_package_and_a_storage_dashboard(tree, capsys):
+    storage = {"version": 1, "key": "lovelace", "data": {"config": {"views": [{"icon": "mdi:nope-view"}]}}}
+    _, lines, _ = tree(
+        {"configuration.yaml": "input_boolean:\n  a:\n    icon: mdi:nope-helper\n", ".storage/lovelace": storage},
+        toml='paths = ["."]\n', capsys=capsys)
+    assert [at(g).rsplit(":", 2)[0] for g in only(lines, "L102")] == [".storage/lovelace", "configuration.yaml"]
+
+
+def test_l102_ignore_with_a_reason(tree, capsys):
+    card = "type: tile\n# hass-lint: ignore[L102] added in a newer MDI\nicon: mdi:nope-nope\n"
+    _, lines, _ = tree(board(card), toml=YAML_BOARD, capsys=capsys)
+    assert only(lines, "L102") == []

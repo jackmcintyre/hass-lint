@@ -458,6 +458,16 @@ CASES += [
     Case("L101", "card", "inside a stack",
          "- type: vertical-stack\n  cards:\n    - type: tile\n      entity: light.recall_a\n      features:\n        - type: media-player-playback\n          controls: [next]\n",
          "- type: vertical-stack\n  cards:\n    - type: tile\n      entity: light.recall_a\n      features:\n        - type: media-player-playback\n          controls: [media_next_track]\n"),
+    # --- L102 unknown-icon -------------------------------------------------------------------
+    Case("L102", "card", "a card's icon",
+         "- type: tile\n  entity: light.recall_a\n  icon: mdi:bell-question-outline\n",
+         "- type: tile\n  entity: light.recall_a\n  icon: mdi:bell-check-outline\n"),
+    Case("L102", "card", "beside a name only the frontend itself draws",
+         "- type: vertical-stack\n  cards:\n    - type: button\n      icon: mdi:music-assistent\n",
+         "- type: vertical-stack\n  cards:\n    - type: button\n      icon: mdi:music-assistant\n"),
+    Case("L102", "template", "a template entity's icon",
+         "- sensor:\n    - name: Recall L102\n      icon: mdi:mdi:home\n      state: \"{{ 1 }}\"\n",
+         "- sensor:\n    - name: Recall L102\n      icon: \"mdi:{{ 'home' }}\"\n      state: \"{{ 1 }}\"\n"),
 ]
 
 # Shapes T101 does not cover, each with the reason. Planted and expected NOT to be flagged, and counted
